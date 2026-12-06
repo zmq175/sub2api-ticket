@@ -74,7 +74,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const young = await seed(c, u.userId, 47)
     const old = await seed(c, u.userId, 49)
     const linked = await seed(c, u.userId, 49, u.session)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 1, failed: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 1, failed: 0, skipped: 0 })
     expect(await rowExists(c, old.id)).toBe(false)
     expect(await objExists(c, old.key)).toBe(false)
     for (const a of [young, linked]) {
@@ -83,28 +83,58 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     }
   })
 
-  test('keeps row when storage delete fails', async () => {
+  test('storage delete failure leaves no row, logs the key, counts failed', async () => {
     const mem = createMemoryStore()
-    let broken = true
     const store: BlobStore = {
-      ...mem,
       kind: mem.kind,
       put: (...a) => mem.put(...a),
       get: (k) => mem.get(k),
       check: () => mem.check(),
-      delete: async (k) => {
-        if (broken) throw new Error('boom')
-        await mem.delete(k)
+      delete: async () => {
+        throw new Error('boom')
       },
     }
     const c = await createTestContext({ dialect: d, storage: store })
     const u = await loginAs(c, { id: 10, email: 'u@x.com' })
     const old = await seed(c, u.userId, 49)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1 })
-    expect(await rowExists(c, old.id)).toBe(true)
-    broken = false
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 1, failed: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1, skipped: 0 })
     expect(await rowExists(c, old.id)).toBe(false)
+    expect(
+      c.logs.some((l) => l.includes('orphan blob left after purge') && l.includes(old.key)),
+    ).toBe(true)
+  })
+
+  test('linked between select and delete keeps the object and counts skipped', async () => {
+    const c = await createTestContext({ dialect: d })
+    const u = await loginAs(c, { id: 10, email: 'u@x.com' })
+    const race = await seed(c, u.userId, 49)
+    const res = await purgeOrphanAttachments(
+      c.deps,
+      {},
+      {
+        afterSelect: async () => {
+          const r = await c.app.request('/api/tickets', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${u.session}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              subject: 'Help',
+              categoryId: await seedCategory(c),
+              body: 'b',
+              attachmentIds: [race.id],
+            }),
+          })
+          expect(r.status).toBe(201)
+        },
+      },
+    )
+    expect(res).toEqual({ deleted: 0, failed: 0, skipped: 1 })
+    expect(await objExists(c, race.key)).toBe(true)
+    const row = await c.db
+      .selectFrom('attachments')
+      .select('messageId')
+      .where('id', '=', race.id)
+      .executeTakeFirstOrThrow()
+    expect(row.messageId).not.toBeNull()
   })
 
   test('respects batch size, oldest first', async () => {
@@ -112,7 +142,11 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const u = await loginAs(c, { id: 10, email: 'u@x.com' })
     const a = await seed(c, u.userId, 60)
     const b = await seed(c, u.userId, 50)
-    expect(await purgeOrphanAttachments(c.deps, { batch: 1 })).toEqual({ deleted: 1, failed: 0 })
+    expect(await purgeOrphanAttachments(c.deps, { batch: 1 })).toEqual({
+      deleted: 1,
+      failed: 0,
+      skipped: 0,
+    })
     expect(await rowExists(c, a.id)).toBe(false)
     expect(await rowExists(c, b.id)).toBe(true)
   })

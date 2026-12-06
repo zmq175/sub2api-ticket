@@ -289,11 +289,13 @@ export async function attachmentsByMessage(
 const ORPHAN_TTL_MS = 48 * 3600 * 1000
 const PURGE_BATCH = 200
 
-/** Deletes uploads never linked to a message after the TTL: object first, then the row. */
+/** Deletes uploads never linked to a message after the TTL. The row is claimed first (guarded
+ * delete), so an attachment linked meanwhile is skipped and its object is never touched. */
 export async function purgeOrphanAttachments(
   deps: AppDeps,
   opts: { olderThanMs?: number; batch?: number } = {},
-): Promise<{ deleted: number; failed: number }> {
+  hooks: { afterSelect?: () => Promise<void> } = {},
+): Promise<{ deleted: number; failed: number; skipped: number }> {
   const cutoff = deps.now() - (opts.olderThanMs ?? ORPHAN_TTL_MS)
   const rows = await deps.db
     .selectFrom('attachments')
@@ -303,22 +305,33 @@ export async function purgeOrphanAttachments(
     .orderBy('createdAt', 'asc')
     .limit(opts.batch ?? PURGE_BATCH)
     .execute()
+  await hooks.afterSelect?.()
   let deleted = 0
   let failed = 0
+  let skipped = 0
   for (const r of rows) {
     try {
-      await deps.storage.delete(r.storageKey)
-      // Guarded: an attachment linked since the SELECT keeps its row.
-      await deps.db
+      const res = await deps.db
         .deleteFrom('attachments')
         .where('id', '=', r.id)
         .where('messageId', 'is', null)
-        .execute()
-      deleted++
+        .executeTakeFirst()
+      if (Number(res.numDeletedRows) === 0) {
+        skipped++ // linked since the SELECT
+        continue
+      }
     } catch (err) {
       failed++
       deps.logger.warn('orphan attachment purge failed', { err, attachmentId: r.id })
+      continue
+    }
+    try {
+      await deps.storage.delete(r.storageKey)
+      deleted++
+    } catch (err) {
+      failed++
+      deps.logger.warn('orphan blob left after purge', { key: r.storageKey, err })
     }
   }
-  return { deleted, failed }
+  return { deleted, failed, skipped }
 }
