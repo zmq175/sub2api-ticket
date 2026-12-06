@@ -29,6 +29,9 @@ importers:
       hono:
         specifier: ^4.13.23
         version: 4.13.23
+      jose:
+        specifier: ^6.3.0
+        version: 6.3.0
       kysely:
         specifier: ^0.29.9
         version: 0.29.9
@@ -354,6 +357,9 @@ packages:
   hono@4.13.23:
     resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
     engines: {node: '>=16.9.0'}
+
+  jose@6.3.0:
+    resolution: {integrity: sha512-LlJZRLi7aBKfJWPFaikQ28HrxWWDU6a0j6zW0L/N+4rpZ5zdTWuf6QlBwGlsJufZuh/rajqt1Hx4JIZ6LaSqFg==}
 
   kysely-d1@0.4.0:
     resolution: {integrity: sha512-wUcVvQNtm30OTfuo7Ad5vYJ1qHqPXOCZc+zWchVKNyuvqY3u8OuGw4gmUx1Ypdx2wRVFLHVQC9I7v0pTmF7Nkw==}
@@ -862,6 +868,8 @@ snapshots:
     optional: true
 
   hono@4.13.23: {}
+
+  jose@6.3.0: {}
 
   kysely-d1@0.4.0(kysely@0.29.9):
     dependencies:

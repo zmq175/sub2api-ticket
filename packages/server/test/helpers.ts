@@ -8,6 +8,9 @@ import type { Db, Dialect } from '../src/db/schema'
 import type { AppDeps } from '../src/deps'
 import { parseEnv } from '../src/env'
 import { createLogger } from '../src/logging/logger'
+import { createFakeSub2api } from './fake-sub2api'
+
+export { createFakeSub2api, type FakeSub2api } from './fake-sub2api'
 
 export function migrationsDir(dialect: 'sqlite' | 'postgres'): string {
   return join(import.meta.dirname, '..', 'migrations', dialect)
@@ -64,11 +67,7 @@ export async function createTestContext({ dialect }: { dialect: Dialect }) {
   const db = await freshDb(dialect)
   const logs: string[] = []
   let t = 1_700_000_000_000
-  const sub2api = {
-    fetch: (async () => {
-      throw new Error('no fake configured')
-    }) as typeof fetch,
-  }
+  const sub2api = createFakeSub2api()
   const deps: AppDeps = {
     env: parseEnv({
       SUB2API_BASE_URL: 'https://sub2api.test',

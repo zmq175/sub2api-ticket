@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { sql } from 'kysely'
 import { ZodError } from 'zod'
+import { registerAuthRoutes } from './auth/routes'
 import type { AppDeps } from './deps'
 import { AppError } from './errors'
 import { securityHeaders } from './security/headers'
@@ -22,6 +23,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   })
 
   const api = new Hono()
+  registerAuthRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
