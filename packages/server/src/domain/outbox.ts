@@ -41,9 +41,12 @@ import {
 } from '../security/ticket-link'
 import { auditQuery, guardedAuditQuery } from './audit'
 import {
-  getDecryptedEmailConfig,
+  emailConfigProblem,
+  emailSwitchedOn,
   getNotificationSettings,
   type ResolvedEmailConfig,
+  resolveEmailConfig,
+  type StoredEmailSettings,
 } from './email-settings'
 import type { NotificationPayload } from './notify'
 
@@ -596,13 +599,22 @@ async function recordHealth(deps: AppDeps, run: RunHealth): Promise<void> {
     .execute()
 }
 
+/** A due `pending` row older than this means nothing is delivering (no cron, dead scheduler). */
+export const STALLED_AFTER_MS = 10 * MINUTE
+
 /**
- * `/healthz` email field: `disabled` unless sending is on with a method chosen; `failing` when the
- * latest delivery attempt failed and none succeeded since; otherwise `ok`. One settings read
- * (shared by every process, so it is right on Workers whichever isolate delivered).
+ * `/healthz` email field: `disabled` unless sending is on with a method chosen. `failing` when
+ * - the settings cannot be used (incomplete, or a secret that no longer opens: APP_SECRET
+ *   changed); the decrypt check is cached per value, so probes do not decrypt every time;
+ * - the latest delivery attempt failed (configuration errors included) and none succeeded since;
+ * - the oldest due `pending` row has waited more than 10 minutes: delivery is not running at all
+ *   (e.g. a Workers deployment that kept only the old 15-minute cron, or a dead Node scheduler).
+ * Otherwise `ok`. Two queries: one settings read (shared by every process, so it is right on
+ * Workers whichever isolate delivered) and one indexed read of email_outbox (status,
+ * next_attempt_at).
  */
 export async function emailHealthState(
-  deps: Pick<AppDeps, 'db'>,
+  deps: Pick<AppDeps, 'db' | 'env' | 'now'>,
 ): Promise<'disabled' | 'ok' | 'failing'> {
   const rows = await deps.db
     .selectFrom('settings')
@@ -610,15 +622,23 @@ export async function emailHealthState(
     .where('key', 'in', ['email', HEALTH_KEY])
     .execute()
   const get = (k: string) => rows.find((r) => r.key === k)?.valueJson
-  let enabled = false
+  let stored: StoredEmailSettings | null = null
   try {
-    const s = JSON.parse(get('email') ?? '{}') as { enabled?: unknown; provider?: unknown }
-    enabled = s.enabled === true && typeof s.provider === 'string' && s.provider !== ''
+    const v = JSON.parse(get('email') ?? 'null') as StoredEmailSettings | null
+    stored = v && typeof v === 'object' ? v : null
   } catch {
-    enabled = false
+    stored = null
   }
-  if (!enabled) return 'disabled'
+  if (!stored || !emailSwitchedOn(stored)) return 'disabled'
+  if (await emailConfigProblem(deps.env.APP_SECRET, stored)) return 'failing'
   if (isFailing(parseHealth(get(HEALTH_KEY)))) return 'failing'
+  const oldest = await deps.db
+    .selectFrom('emailOutbox')
+    .select((eb) => eb.fn.min('nextAttemptAt').as('due'))
+    .where('status', '=', 'pending')
+    .executeTakeFirst()
+  const due = oldest?.due === null || oldest?.due === undefined ? null : Number(oldest.due)
+  if (due !== null && due < deps.now() - STALLED_AFTER_MS) return 'failing'
   return 'ok'
 }
 
@@ -675,7 +695,8 @@ const PAUSE_MS = MINUTE
 
 /**
  * Sends due `pending` rows, oldest first. Nothing is read beyond the settings (and nothing is
- * written) while sending is off or unconfigured: mail simply waits. Leases of crashed runs are
+ * written) while sending is off: mail simply waits. Switched on but unusable (incomplete, or a
+ * secret that no longer opens) only records the reason in health. Leases of crashed runs are
  * released first. Each row is claimed (`sending` + 10-minute lease) just before its send, and only
  * if it is still exactly what was selected (pending, due, same `attempts`), so an overlapping run
  * that already sent or rescheduled it wins and the row is never sent twice or early.
@@ -697,8 +718,15 @@ export async function deliverOutbox(
 ): Promise<{ sent: number; retried: number; failed: number }> {
   const { db } = deps
   const result = { sent: 0, retried: 0, failed: 0 }
-  const cfg = await getDecryptedEmailConfig(deps)
-  if (!cfg) return result
+  const resolved = await resolveEmailConfig(deps)
+  if (resolved.state === 'disabled') return result
+  if (resolved.state === 'unusable') {
+    // Switched on but unusable (e.g. APP_SECRET rotated): nothing is claimed; health says why.
+    const at = deps.now()
+    await recordHealth(deps, { okAt: null, errorAt: at, last: 'error', error: resolved.reason })
+    return result
+  }
+  const cfg = resolved.config
 
   const start = deps.now()
   await db

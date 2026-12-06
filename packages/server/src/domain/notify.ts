@@ -7,7 +7,7 @@ import type { Db } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { uuidv7 } from '../ids'
 import { replyExcerpt } from '../mail/templates'
-import { getEmailSettings } from './email-settings'
+import { emailSwitchedOn, getEmailSettings } from './email-settings'
 import { type AllPrefs, prefsByUser } from './prefs'
 import { listAssignees, type UserRow } from './users'
 
@@ -124,8 +124,7 @@ export function notificationExcerpt(body: string): string {
 
 /** Same rule as the sender: on, with a sending method chosen. No secrets are opened. */
 export async function emailEnabled(deps: Pick<AppDeps, 'db'>): Promise<boolean> {
-  const s = await getEmailSettings(deps)
-  return s.enabled && !!s.provider
+  return emailSwitchedOn(await getEmailSettings(deps))
 }
 
 const isEmail = (s: string) => !/[\r\n]/.test(s) && z.email().safeParse(s).success

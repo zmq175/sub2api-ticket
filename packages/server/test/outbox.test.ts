@@ -894,6 +894,54 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect((await health()).email).toBe('ok')
   })
 
+  test('healthz: a pending row overdue by more than 10 minutes means failing', async () => {
+    const c = await setup()
+    const id = await pendingRow(c, { nextAttemptAt: c.now() - 9 * MIN })
+    expect(await healthEmail(c)).toBe('ok')
+    await c.db
+      .updateTable('emailOutbox')
+      .set({ nextAttemptAt: c.now() - 10 * MIN - 1 })
+      .where('id', '=', id)
+      .execute()
+    // e.g. the minute cron is missing or the Node scheduler died: nothing ever failed, yet mail is stuck
+    expect(await healthEmail(c)).toBe('failing')
+    const r = await c.app.request('/healthz')
+    expect(r.status).toBe(200)
+    expect((await j(r)).ok).toBe(true)
+    // rows waiting for their backoff are not overdue
+    await deliverOutbox(c.deps)
+    expect(await healthEmail(c)).toBe('ok')
+    await c.setEmail({ enabled: false })
+    await pendingRow(c, { nextAttemptAt: c.now() - 60 * MIN })
+    expect(await healthEmail(c)).toBe('disabled')
+  })
+
+  test('healthz: enabled with a secret that cannot be opened means failing', async () => {
+    const c = await setup()
+    const foreign = await sealSecret('another-app-secret-another-app-secret-00', API_KEY)
+    await c.setEmail({ resendApiKeySealed: foreign })
+    // no delivery has run yet: the probe itself notices (and caches the answer)
+    expect(await healthEmail(c)).toBe('failing')
+    expect(await healthEmail(c)).toBe('failing')
+    // delivery records why (and pauses: the row is not touched)
+    const id = await pendingRow(c)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    expect(await rowById(c, id)).toMatchObject({ status: 'pending', attempts: 0 })
+    const stored = await c.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'email_health')
+      .executeTakeFirstOrThrow()
+    expect(JSON.parse(stored.valueJson).lastError).toContain('cannot be opened')
+    // re-entered: ok again once delivery succeeds
+    await c.setEmail()
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
+    expect(await healthEmail(c)).toBe('ok')
+    // disabled wins over everything
+    await c.setEmail({ enabled: false, resendApiKeySealed: foreign })
+    expect(await healthEmail(c)).toBe('disabled')
+  })
+
   test('admin outbox list filters, pages and resends', async () => {
     const c = await setup()
     const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })

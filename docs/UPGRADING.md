@@ -33,12 +33,21 @@ As an admin open **Email → Settings**:
    default language for users who never chose one.
 
 Templates (Chinese and English) are under **Email → Templates**; **Email → Delivery log** shows every
-queued mail with its status, and failed mails can be re-sent there. Failed deliveries are retried
-with back-off (6 attempts over about an hour); permanent errors (for example SMTP 5xx) are not
-retried. Agents and admins choose which notifications they get under **Notification preferences**;
-requesters use the checkbox on a ticket or the unsubscribe link in the mail. "Resolved" mails are
-always sent. `/healthz` now reports `email: disabled | ok | failing`; it never changes the status
-code.
+queued mail with its status, and failed mails can be re-sent there, one by one or all at once with
+**Resend all failed**. Failed deliveries are retried with back-off (6 attempts over about an hour);
+permanent errors for one message (for example the recipient is rejected with SMTP 550) are not
+retried. Configuration problems (wrong SMTP password or API key, TLS or certificate errors, an
+unreachable server, a secret that can no longer be decrypted) do not fail any mail: delivery
+**pauses**, the waiting mails keep their attempts, the delivery log shows the error on the mail that
+hit it, and sending resumes on its own within a minute of the settings being fixed. Agents and admins choose which notifications they get under **Notification
+preferences**; requesters use the checkbox on a ticket or the unsubscribe link in the mail.
+"Resolved" mails are always sent.
+
+`/healthz` now reports `email: disabled | ok | failing`; it never changes `ok` or the status code.
+`failing` means mail is not going out: the last delivery attempt failed (and none succeeded since),
+the settings cannot be used (for example after `APP_SECRET` changed), or a mail has been due for
+more than 10 minutes without being sent (no scheduler is running: see the cron note below). Point
+your monitoring at it.
 
 `PUBLIC_URL` must be the address your users reach this app at: it is used for the links in every
 mail, for the unsubscribe link and as the host part of `Message-ID`.
@@ -56,6 +65,13 @@ mail, for the unsubscribe link and as the host part of `Message-ID`.
   rate-limit rows. They are separate because a Workers Free invocation may run at most 50 D1
   queries; each trigger stays inside that budget. 1,440 + 96 scheduled runs a day fit easily in the
   Free plan.
+
+  **After deploying, check that both triggers are there** (Cloudflare dashboard → your Worker →
+  Settings → Triggers → Cron Triggers, or the `triggers` line printed by `wrangler deploy`). A
+  deployment that kept only the old `*/15` trigger queues mail but never sends it. Once email is on,
+  `GET /healthz` shows `"email": "failing"` when mail is stuck like this (a mail has been due for
+  more than 10 minutes), so you can also verify by sending a test notification and checking that
+  `/healthz` stays `"ok"`.
 - **SMTP on Workers** can only use port **465** (`TLS`) or **587** (`STARTTLS`). `none` is not
   available (the settings page refuses it), and port 25 is blocked by the platform (sending to it
   fails at once with "port 25 is blocked on Workers").
@@ -117,7 +133,8 @@ read and answer the ticket without going through sub2api first.
   - invalidates every mailed ticket link and unsubscribe link, including mails still waiting in the
     delivery log;
   - makes the stored SMTP password and Resend API key unreadable (they are encrypted with a key
-    derived from `APP_SECRET`). Mail delivery pauses and the log says `email secret cannot be opened
+    derived from `APP_SECRET`). Mail delivery pauses, `/healthz` shows `"email": "failing"`
+    and the log says `email secret cannot be opened
     (APP_SECRET changed?)`. **Re-enter the password or API key** in **Email → Settings** and save
     (the page still shows "set", because the old encrypted value is still stored). Queued mail is
     then delivered. Cloudflare Email has no stored secret and is not affected.
@@ -149,9 +166,15 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
    以及没有选过语言的用户使用的默认语言。
 
 中英文模板在 **邮件 → 模板** 中编辑；**邮件 → 投递记录** 列出每封排队的邮件及其状态，发送失败的
-可以在这里重发。投递失败会退避重试（共 6 次，约一小时内）；永久性错误（例如 SMTP 5xx）不重试。
-客服和管理员在 **通知偏好** 中选择接收哪些通知；提交人可以用工单页上的勾选框或邮件里的退订链接。
-"已解决"邮件始终发送。`/healthz` 新增 `email: disabled | ok | failing`，它不影响状态码。
+可以在这里逐封重发，也可以点 **全部失败重发** 一次重新排队。投递失败会退避重试（共 6 次，约一小时
+内）；针对单封邮件的永久性错误（例如收件人被 SMTP 550 拒绝）不重试。配置问题（SMTP 密码或 API Key
+错误、TLS 或证书错误、服务器连不上、密钥无法解密）不会让任何邮件失败：投递会**暂停**，排队的邮件
+不消耗重试次数，投递记录里遇到错误的那封会显示原因；配置修好后一分钟内自动恢复发送。客服和管理员在 **通知偏好** 中选择接收
+哪些通知；提交人可以用工单页上的勾选框或邮件里的退订链接。"已解决"邮件始终发送。
+
+`/healthz` 新增 `email: disabled | ok | failing`，它不影响 `ok` 和状态码。`failing` 表示邮件发不
+出去：最近一次投递失败（且之后没有成功过）、配置无法使用（例如更换了 `APP_SECRET`），或者有邮件
+到期超过 10 分钟仍未发送（没有定时任务在运行，见下文的触发器说明）。建议把它接入监控。
 
 `PUBLIC_URL` 必须是用户实际访问本应用的地址：每封邮件里的链接、退订链接以及 `Message-ID` 的主机名
 都用它。
@@ -168,6 +191,11 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
   `"* * * * *"` 负责合并和投递邮件；`"*/15 * * * *"` 负责删除孤立的上传文件和过期的限流记录。
   分成两个是因为 Workers 免费套餐每次调用最多执行 50 次 D1 查询，每个触发器各自都在这个额度内。
   每天 1440 + 96 次定时调用，免费套餐完全够用。
+
+  **部署后请确认两个触发器都在**（Cloudflare 控制台 → 你的 Worker → Settings → Triggers → Cron
+  Triggers，或看 `wrangler deploy` 输出的 `triggers` 一行）。只保留旧的 `*/15` 触发器时，邮件会
+  排队但永远不会发出。开启邮件后，如果邮件这样卡住（有邮件到期超过 10 分钟未发送），
+  `GET /healthz` 会显示 `"email": "failing"`；也可以触发一封测试通知，确认 `/healthz` 保持 `"ok"`。
 - **Workers 上的 SMTP** 只能用 **465**（`TLS`）或 **587**（`STARTTLS`）端口。Workers 上不提供 `none`
   （设置页面保存时会拒绝）；平台禁止连接 25 端口（发送时立即失败，提示 "port 25 is blocked on
   Workers"）。
@@ -218,7 +246,8 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
   - 让所有人退出登录：普通会话和受限会话全部失效。嵌入 sub2api 使用的用户刷新 sub2api 页面即可；
   - 让所有已发出的工单链接和退订链接失效，包括投递记录里还在排队的邮件；
   - 让已保存的 SMTP 密码和 Resend API Key 无法解密（它们用从 `APP_SECRET` 派生的密钥加密）。邮件投递
-    会暂停，日志里出现 `email secret cannot be opened (APP_SECRET changed?)`。请在 **邮件 → 设置** 中
+    会暂停，`/healthz` 显示 `"email": "failing"`，日志里出现
+    `email secret cannot be opened (APP_SECRET changed?)`。请在 **邮件 → 设置** 中
     **重新填写密码或 API Key** 并保存（页面仍显示"已设置"，因为旧的密文还在）。之后排队的邮件会继续
     投递。Cloudflare Email 没有保存密钥，不受影响。
 

@@ -251,53 +251,111 @@ export async function putNotificationSettings(
   return body
 }
 
-/** For the sender: null when email is disabled or the configuration is incomplete or unreadable. */
-export async function getDecryptedEmailConfig(deps: AppDeps): Promise<ResolvedEmailConfig | null> {
+/**
+ * What the sender can do with the stored settings:
+ * - `disabled`: off, or no sending method chosen (mail just waits, nothing is wrong);
+ * - `unusable`: switched on but cannot be used: incomplete, or a stored secret cannot be opened
+ *   (APP_SECRET changed). Delivery pauses and health reports `failing` (ruling R15);
+ * - `ok`: the decrypted config.
+ */
+export type EmailConfigState =
+  | { state: 'disabled' }
+  | { state: 'unusable'; reason: string }
+  | { state: 'ok'; config: ResolvedEmailConfig }
+
+const SECRET_UNREADABLE = 'email secret cannot be opened (APP_SECRET changed?)'
+const INCOMPLETE = 'email settings are incomplete'
+
+/** Switched on with a sending method: the same rule as the event planner and /healthz. */
+export function emailSwitchedOn(s: Pick<StoredEmailSettings, 'enabled' | 'provider'>): boolean {
+  // Stored JSON is not validated on read: a hand-edited "" counts as no method.
+  const provider: unknown = s.provider
+  return s.enabled === true && typeof provider === 'string' && provider !== ''
+}
+
+/** The sealed secret the chosen provider needs, or a reason it is missing. */
+function requiredSecret(s: StoredEmailSettings): { sealed: string | null } | { missing: true } {
+  if (!s.fromAddress) return { missing: true }
+  if (s.provider === 'smtp') return s.smtp ? { sealed: s.smtp.passwordSealed } : { missing: true }
+  if (s.provider === 'resend') {
+    return s.resendApiKeySealed ? { sealed: s.resendApiKeySealed } : { missing: true }
+  }
+  return { sealed: null }
+}
+
+export async function resolveEmailConfig(deps: AppDeps): Promise<EmailConfigState> {
   const s = await getEmailSettings(deps)
-  if (!s.enabled || !s.provider || !s.fromAddress) return null
+  if (!emailSwitchedOn(s)) return { state: 'disabled' }
+  const need = requiredSecret(s)
+  if ('missing' in need) return { state: 'unusable', reason: INCOMPLETE }
   const secret = deps.env.APP_SECRET
+  let opened: string | null
   try {
-    if (s.provider === 'smtp') {
-      if (!s.smtp) return null
-      return {
-        provider: 'smtp',
-        fromName: s.fromName,
-        fromAddress: s.fromAddress,
-        replyTo: s.replyTo,
-        smtp: {
-          host: s.smtp.host,
-          port: s.smtp.port,
-          secure: s.smtp.secure,
-          username: s.smtp.username,
-          password: s.smtp.passwordSealed ? await openSecret(secret, s.smtp.passwordSealed) : null,
-        },
-        resendApiKey: null,
-      }
-    }
-    if (s.provider === 'resend') {
-      if (!s.resendApiKeySealed) return null
-      return {
-        provider: 'resend',
-        fromName: s.fromName,
-        fromAddress: s.fromAddress,
-        replyTo: s.replyTo,
-        smtp: null,
-        resendApiKey: await openSecret(secret, s.resendApiKeySealed),
-      }
-    }
-    return {
-      provider: 'cloudflare',
-      fromName: s.fromName,
-      fromAddress: s.fromAddress,
-      replyTo: s.replyTo,
-      smtp: null,
-      resendApiKey: null,
-    }
+    opened = need.sealed ? await openSecret(secret, need.sealed) : null
   } catch (err) {
     if (err instanceof SecretBoxError) {
-      deps.logger.error('email secret cannot be opened (APP_SECRET changed?)')
-      return null
+      deps.logger.error(SECRET_UNREADABLE)
+      return { state: 'unusable', reason: SECRET_UNREADABLE }
     }
     throw err
   }
+  const base = { fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo }
+  if (s.provider === 'smtp' && s.smtp) {
+    const { host, port, secure, username } = s.smtp
+    return {
+      state: 'ok',
+      config: {
+        provider: 'smtp',
+        ...base,
+        smtp: { host, port, secure, username, password: opened },
+        resendApiKey: null,
+      },
+    }
+  }
+  if (s.provider === 'resend') {
+    return {
+      state: 'ok',
+      config: { provider: 'resend', ...base, smtp: null, resendApiKey: opened },
+    }
+  }
+  return {
+    state: 'ok',
+    config: { provider: 'cloudflare', ...base, smtp: null, resendApiKey: null },
+  }
+}
+
+/** For the sender: null when email is disabled or the configuration is incomplete or unreadable. */
+export async function getDecryptedEmailConfig(deps: AppDeps): Promise<ResolvedEmailConfig | null> {
+  const r = await resolveEmailConfig(deps)
+  return r.state === 'ok' ? r.config : null
+}
+
+/** Whether a sealed secret opens with this APP_SECRET; answers are cached per (secret, value), so
+ *  a health probe does not decrypt every time. */
+const openable = new Map<string, Promise<boolean>>()
+const OPENABLE_CACHE_MAX = 64
+
+/**
+ * Cheap check for /healthz: why the stored settings (already read by the caller) cannot be used,
+ * or null when they can (or email is off). Same rules as `resolveEmailConfig`, without logging.
+ */
+export async function emailConfigProblem(
+  appSecret: string,
+  s: StoredEmailSettings,
+): Promise<string | null> {
+  if (!emailSwitchedOn(s)) return null
+  const need = requiredSecret(s)
+  if ('missing' in need) return INCOMPLETE
+  if (!need.sealed) return null
+  const key = `${appSecret}\u0000${need.sealed}`
+  let ok = openable.get(key)
+  if (!ok) {
+    if (openable.size >= OPENABLE_CACHE_MAX) openable.clear()
+    ok = openSecret(appSecret, need.sealed).then(
+      () => true,
+      () => false,
+    )
+    openable.set(key, ok)
+  }
+  return (await ok) ? null : SECRET_UNREADABLE
 }
