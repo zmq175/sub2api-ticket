@@ -68,6 +68,18 @@ async function closeTicket() {
   }
 }
 
+// Signed image URLs expire after ~10-15 minutes; refetch the ticket for fresh ones. At most one
+// automatic refresh per 5 minutes (a broken image must not cause a reload loop); a newly opened
+// ticket starts over.
+const AUTO_REFRESH_INTERVAL_MS = 5 * 60_000
+let lastAutoRefresh = Number.NEGATIVE_INFINITY
+async function onExpired() {
+  const now = Date.now()
+  if (now - lastAutoRefresh < AUTO_REFRESH_INTERVAL_MS) return
+  lastAutoRefresh = now
+  await load()
+}
+
 onMounted(async () => {
   loadCategories().catch(() => {})
   if (agentMode.value) {
@@ -81,7 +93,10 @@ onMounted(async () => {
   }
   await load()
 })
-watch(number, load)
+watch(number, () => {
+  lastAutoRefresh = Number.NEGATIVE_INFINITY
+  return load()
+})
 
 const isClosed = computed(() => ticket.value?.status === 'closed')
 const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
@@ -133,7 +148,7 @@ const contextEntries = computed(() =>
             </div>
           </dl>
         </header>
-        <MessageTimeline :messages="messages" />
+        <MessageTimeline :messages="messages" @expired="onExpired" />
         <p v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
           {{ $t('detail.closedNotice') }}
         </p>

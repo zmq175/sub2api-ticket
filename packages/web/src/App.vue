@@ -18,6 +18,7 @@ const links = computed(() => {
     l.push(
       { to: '/admin/team', label: t('nav.team') },
       { to: '/admin/categories', label: t('nav.categories') },
+      { to: '/admin/settings/attachments', label: t('nav.attachmentSettings') },
     )
   }
   return l

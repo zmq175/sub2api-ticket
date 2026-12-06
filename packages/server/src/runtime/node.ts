@@ -12,8 +12,13 @@ import { createApp } from '../app'
 import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
+import type { AppDeps } from '../deps'
 import { type Env, parseEnv } from '../env'
+import { startNodeScheduler } from '../jobs/scheduled'
 import { createLogger, type Logger } from '../logging/logger'
+import { createLocalStore } from '../storage/local'
+import { createS3Store } from '../storage/s3'
+import type { BlobStore } from '../storage/types'
 
 export interface NodeServer {
   url: string
@@ -54,6 +59,32 @@ function openDb(env: Env, logger: Logger): { db: Db; dialect: 'sqlite' | 'postgr
   throw new Error('DB_DRIVER=d1 is only valid on Cloudflare Workers')
 }
 
+function openStorage(env: Env): BlobStore {
+  if (env.STORAGE_DRIVER === 'local') {
+    const dir = resolve(env.STORAGE_DIR)
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch (err) {
+      throw new Error(
+        `cannot create attachment directory ${dir} for STORAGE_DIR=${env.STORAGE_DIR}: ${(err as Error).message}`,
+      )
+    }
+    return createLocalStore(dir)
+  }
+  if (env.STORAGE_DRIVER === 's3') {
+    // parseEnv guarantees the S3_* fields for s3.
+    return createS3Store({
+      endpoint: env.S3_ENDPOINT as string,
+      bucket: env.S3_BUCKET as string,
+      region: env.S3_REGION,
+      accessKeyId: env.S3_ACCESS_KEY_ID as string,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY as string,
+      forcePathStyle: env.S3_FORCE_PATH_STYLE,
+    })
+  }
+  throw new Error('STORAGE_DRIVER=r2 is only valid on Cloudflare Workers')
+}
+
 export async function startNodeServer(
   env: Env,
   opts: { webDist?: string } = {},
@@ -67,20 +98,24 @@ export async function startNodeServer(
       `index.html not found at ${indexPath}; set WEB_DIST to the built web UI (packages/web/dist)`,
     )
   }
+  const storage = openStorage(env)
   const { db, dialect } = openDb(env, logger)
   let server: ReturnType<typeof serve>
+  let scheduler: { stop(): void }
   try {
     const applied = await migrateNode(db, dialect, migrationsDir(dialect))
     if (applied.length > 0) logger.info('migrations applied', { applied })
 
-    const api = createApp({
+    const deps: AppDeps = {
       env,
       db,
       dialect,
       fetch: (input, init) => fetch(input, init),
       now: () => Date.now(),
       logger,
-    })
+      storage,
+    }
+    const api = createApp(deps)
 
     const root = relative(process.cwd(), webDist) || '.'
 
@@ -102,6 +137,7 @@ export async function startNodeServer(
       const s = serve({ fetch: app.fetch, port: env.PORT }, () => res(s))
       s.once('error', rej)
     })
+    scheduler = startNodeScheduler(deps)
   } catch (err) {
     await db.destroy()
     throw err
@@ -115,6 +151,7 @@ export async function startNodeServer(
     close() {
       // Stop accepting new requests first, then release the database.
       closing ??= (async () => {
+        scheduler.stop()
         await new Promise<void>((res) => {
           server.close(() => res())
           ;(server as Server).closeIdleConnections()

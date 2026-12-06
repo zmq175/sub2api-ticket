@@ -4,7 +4,7 @@ const MOCK = 4100
 const TICKET = 4101
 
 // The ticket server runs the production bundle (`pnpm --filter @sub2api-ticket/server build` and
-// `pnpm --filter @sub2api-ticket/web build` must have run). The database is a throwaway file.
+// `pnpm --filter @sub2api-ticket/web build` must have run). The database and attachment directory live in a throwaway .tmp directory.
 export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',
@@ -33,6 +33,8 @@ export default defineConfig({
         PORT: String(TICKET),
         DB_DRIVER: 'sqlite',
         SQLITE_PATH: './.tmp/tickets.db',
+        STORAGE_DRIVER: 'local',
+        STORAGE_DIR: './.tmp/attachments',
         WEB_DIST: '../packages/web/dist',
         SUB2API_BASE_URL: `http://localhost:${MOCK}`,
         PUBLIC_URL: `http://localhost:${TICKET}`,

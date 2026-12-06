@@ -1,10 +1,14 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
+import { resetAttachmentConfigCache } from '../src/attachments'
+import MessageTimeline from '../src/components/MessageTimeline.vue'
 import { i18n } from '../src/i18n'
 import TicketDetail from '../src/pages/TicketDetail.vue'
 import { ui } from '../src/ui'
 
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/t/1', params: { number: '1' } }) }))
+const nav = vi.hoisted(() => ({ route: { path: '/t/1', params: { number: '1' } } }))
+vi.mock('vue-router', () => ({ useRoute: () => nav.route }))
 
 const ticket = {
   id: 't',
@@ -31,7 +35,67 @@ const ticket = {
   closedAt: null,
 }
 
-afterEach(() => vi.unstubAllGlobals())
+beforeEach(() => {
+  nav.route = reactive({ path: '/t/1', params: { number: '1' } })
+  resetAttachmentConfigCache()
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+function stubApi() {
+  const f = vi.fn().mockImplementation(async (path: string) => {
+    const body = path.startsWith('/api/categories')
+      ? []
+      : path === '/api/attachments/config'
+        ? { maxBytes: 1000, maxPerMessage: 6, clientCompression: true, mimeTypes: ['image/png'] }
+        : { ticket, messages: [] }
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+  vi.stubGlobal('fetch', f)
+  return f
+}
+const ticketLoads = (f: ReturnType<typeof vi.fn>) =>
+  f.mock.calls.filter((c) => /^\/api\/tickets\/\d+$/.test(c[0] as string)).length
+
+describe('TicketDetail signed url refresh', () => {
+  it('refreshes at most once per 5 minutes, and again after navigating', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_800_000_000_000)
+    const f = stubApi()
+    const w = mount(TicketDetail, {
+      global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+    expect(ticketLoads(f)).toBe(1)
+    const expire = async () => {
+      w.findComponent(MessageTimeline).vm.$emit('expired')
+      await flushPromises()
+    }
+    await expire()
+    expect(ticketLoads(f)).toBe(2)
+    await expire()
+    vi.setSystemTime(1_800_000_000_000 + 4 * 60_000)
+    await expire()
+    expect(ticketLoads(f)).toBe(2)
+    vi.setSystemTime(1_800_000_000_000 + 5 * 60_000)
+    await expire()
+    expect(ticketLoads(f)).toBe(3)
+    await expire()
+    expect(ticketLoads(f)).toBe(3)
+    // another ticket: the first expiry there refreshes right away
+    nav.route.params.number = '2'
+    await flushPromises()
+    expect(ticketLoads(f)).toBe(4)
+    await expire()
+    expect(ticketLoads(f)).toBe(5)
+    w.unmount()
+  })
+})
 
 describe('TicketDetail context', () => {
   it.each([
@@ -43,7 +107,16 @@ describe('TicketDetail context', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async (path: string) => {
-        const body = path.startsWith('/api/categories') ? [] : { ticket, messages: [] }
+        const body = path.startsWith('/api/categories')
+          ? []
+          : path === '/api/attachments/config'
+            ? {
+                maxBytes: 1000,
+                maxPerMessage: 6,
+                clientCompression: true,
+                mimeTypes: ['image/png'],
+              }
+            : { ticket, messages: [] }
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { 'content-type': 'application/json' },

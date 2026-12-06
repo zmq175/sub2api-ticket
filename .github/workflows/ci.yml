@@ -48,6 +48,45 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sub2api-ticket/server test
+  s3:
+    runs-on: ubuntu-latest
+    env:
+      TEST_S3_ENDPOINT: http://localhost:8333
+      TEST_S3_BUCKET: test
+      TEST_S3_ACCESS_KEY_ID: ci-access
+      TEST_S3_SECRET_ACCESS_KEY: ci-secret-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      # A step, not a service container: services cannot pass the `server -s3` command.
+      # The identity file makes SeaweedFS enforce SigV4 with these credentials.
+      - name: Start SeaweedFS (S3)
+        run: |
+          mkdir -p "$RUNNER_TEMP/seaweed"
+          cat > "$RUNNER_TEMP/seaweed/s3.json" <<'JSON'
+          {"identities":[{"name":"ci","credentials":[{"accessKey":"ci-access","secretKey":"ci-secret-key"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+          JSON
+          docker run -d --name seaweed -p 8333:8333 -p 9333:9333 \
+            -v "$RUNNER_TEMP/seaweed:/etc/seaweedfs" \
+            chrislusf/seaweedfs:4.56 server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+          # Ready = the S3 port answers (unsigned requests get 403 once auth is on) AND the master
+          # can assign a file id, i.e. a volume server has registered and writes will not stall.
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ] && [ -n "$code" ] \
+              && curl -fsS http://localhost:9333/dir/assign 2>/dev/null | grep -q '"fid"'; then
+              ok=1 && break
+            fi
+            sleep 1
+          done
+          docker logs seaweed | tail -20
+          test "${ok:-0}" = 1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sub2api-ticket/server exec vitest run test/storage.test.ts
   workers:
     runs-on: ubuntu-latest
     steps:
@@ -98,12 +137,14 @@ jobs:
         run: |
           docker compose up -d --no-build
           for i in $(seq 1 30); do
-            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            body=$(curl -fsS http://localhost:8080/healthz) && ok=1 && break
             sleep 2
           done
           docker compose ps
           docker compose logs app
           test "${ok:-0}" = 1
+          echo "$body"
+          echo "$body" | grep '"storage":true'
           # SPA deep link carries the framing policy
           curl -fsSI http://localhost:8080/agent/t/1 | grep -i "frame-ancestors https://sub2api.example.com"
       - name: SQLite compose teardown
@@ -113,11 +154,13 @@ jobs:
         run: |
           docker compose -f docker-compose.postgres.yml up -d --no-build
           for i in $(seq 1 30); do
-            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            body=$(curl -fsS http://localhost:8080/healthz) && ok=1 && break
             sleep 2
           done
           docker compose -f docker-compose.postgres.yml logs app
           test "${ok:-0}" = 1
+          echo "$body"
+          echo "$body" | grep '"storage":true'
       - name: PostgreSQL compose teardown
         if: always()
         run: docker compose -f docker-compose.postgres.yml down -v

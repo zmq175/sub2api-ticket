@@ -6,6 +6,7 @@ declare global {
     interface Env {
       DB: D1Database
       ASSETS: Fetcher
+      ATTACHMENTS: R2Bucket
       TEST_MIGRATIONS: D1Migration[]
     }
   }

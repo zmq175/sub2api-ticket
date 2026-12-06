@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import BetterSqlite3 from 'better-sqlite3'
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import { parseEnv } from '../src/env'
 import { startNodeServer } from '../src/runtime/node'
 import { migrationsDir } from './helpers'
@@ -133,5 +133,42 @@ describe('node runtime', () => {
     const s = await startNodeServer(env(dbPath), { webDist })
     await s.close()
     await expect(fetch(`${s.url}/healthz`)).rejects.toThrow()
+  })
+
+  test('runs scheduled jobs 60s after start (purging old orphans) and stops on close', async () => {
+    const p = join(dir, 'sched.db')
+    const seed = new BetterSqlite3(p)
+    const old = Date.now() - 49 * 3600 * 1000
+    const insert = (id: string, tag: string) => {
+      seed
+        .prepare(
+          'INSERT INTO attachments (id, uploader_id, storage_key, mime, size, created_at) VALUES (?,?,?,?,?,?)',
+        )
+        .run(id, 'u1', `att/2026/01/${tag}`, 'image/png', 1, old)
+    }
+    const s0 = await startNodeServer(env(p), { webDist })
+    await s0.close()
+    seed
+      .prepare(
+        "INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status, created_at, updated_at) VALUES ('u1',1,'u@x.com','u','user','active',1,1)",
+      )
+      .run()
+    const count = () =>
+      (seed.prepare('SELECT count(*) AS n FROM attachments').get() as { n: number }).n
+    insert('a1', '00000000-0000-0000-0000-000000000001')
+    insert('a2', '00000000-0000-0000-0000-000000000002')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] })
+    try {
+      const s = await startNodeServer(env(p), { webDist })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.waitFor(() => expect(count()).toBe(0), { interval: 20, timeout: 5000 })
+      await s.close()
+      insert('a3', '00000000-0000-0000-0000-000000000003')
+      await vi.advanceTimersByTimeAsync(60 * 60_000)
+      expect(count()).toBe(1) // scheduler stopped with the server
+    } finally {
+      vi.useRealTimers()
+      seed.close()
+    }
   })
 })

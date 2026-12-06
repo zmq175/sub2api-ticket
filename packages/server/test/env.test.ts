@@ -40,4 +40,34 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...base, SUB2API_BASE_URL: 'ftp://a.co' })).toThrow(/SUB2API_BASE_URL/)
     expect(() => parseEnv({ ...base, PUBLIC_URL: 'ftp://a.co' })).toThrow(/PUBLIC_URL/)
   })
+
+  test('storage defaults to local ./data/attachments', () => {
+    const e = parseEnv(base)
+    expect(e.STORAGE_DRIVER).toBe('local')
+    expect(e.STORAGE_DIR).toBe('./data/attachments')
+    expect(e.S3_REGION).toBe('auto')
+    expect(e.S3_FORCE_PATH_STYLE).toBe(true)
+  })
+  test('s3 driver lists missing S3 fields', () => {
+    expect(() => parseEnv({ ...base, STORAGE_DRIVER: 's3' })).toThrow(
+      /S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/,
+    )
+  })
+  test('S3_FORCE_PATH_STYLE=0 parses to false', () => {
+    const s3 = {
+      ...base,
+      STORAGE_DRIVER: 's3',
+      S3_ENDPOINT: 'http://localhost:9000',
+      S3_BUCKET: 'b',
+      S3_ACCESS_KEY_ID: 'a',
+      S3_SECRET_ACCESS_KEY: 's',
+    }
+    expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: '0' }).S3_FORCE_PATH_STYLE).toBe(false)
+    expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: 'false' }).S3_FORCE_PATH_STYLE).toBe(false)
+    expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: '1' }).S3_FORCE_PATH_STYLE).toBe(true)
+    expect(() => parseEnv({ ...s3, S3_FORCE_PATH_STYLE: 'maybe' })).toThrow(/S3_FORCE_PATH_STYLE/)
+  })
+  test('unknown STORAGE_DRIVER rejected', () => {
+    expect(() => parseEnv({ ...base, STORAGE_DRIVER: 'ftp' })).toThrow(/STORAGE_DRIVER/)
+  })
 })

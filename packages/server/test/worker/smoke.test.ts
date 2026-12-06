@@ -3,10 +3,12 @@ import { describe, expect, test } from 'vitest'
 import { createApp } from '../../src/app'
 import { atomic } from '../../src/db/atomic'
 import { createD1Db } from '../../src/db/d1'
+import { consumeQuota, refundQuota } from '../../src/domain/rate-limit'
 import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
 import worker from '../../src/runtime/worker'
+import { createMemoryStore } from '../../src/storage/memory'
 import { createFakeSub2api } from '../fake-sub2api'
 
 const rawEnv = {
@@ -31,6 +33,7 @@ describe('workers runtime (D1)', () => {
       env: parseEnv(rawEnv),
       now: () => t++,
       logger: createLogger('error'),
+      storage: createMemoryStore(),
     })
     const login = async (id: number, email: string, role = 'user') => {
       sub2api.addUser({ token: `tok-${id}`, id, email, role })
@@ -92,6 +95,7 @@ describe('workers runtime (D1)', () => {
       env: parseEnv(rawEnv),
       now: () => now,
       logger: createLogger('error'),
+      storage: createMemoryStore(),
     })
     sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
     const ex = await app.request('/api/auth/exchange', {
@@ -175,6 +179,21 @@ describe('workers runtime (D1)', () => {
     expect(row?.createdAt).toBeGreaterThan(1_600_000_000_000)
   })
 
+  test('upload quota on d1 is check-before-add and refundable', async () => {
+    const db = createD1Db(env.DB)
+    const now = 1_800_000_000_000
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 6)).toEqual({ windowStart: now })
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 5)).toBeNull()
+    await refundQuota(db, 'q-d1', now, 2)
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 6)).toEqual({ windowStart: now })
+    const row = await db
+      .selectFrom('rateLimits')
+      .select('count')
+      .where('key', '=', 'q-d1')
+      .executeTakeFirst()
+    expect(row?.count).toBe(10)
+  })
+
   test('atomic on d1 is all-or-nothing', async () => {
     const db = createD1Db(env.DB)
     const ok = db.insertInto('counters').values({ name: 'x', value: 1 }).compile()
@@ -193,16 +212,48 @@ describe('workers runtime (D1)', () => {
   })
 
   const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
-  const workerEnv = { ...rawEnv, DB: env.DB, ASSETS: env.ASSETS } as unknown as Parameters<
-    typeof worker.fetch
-  >[1]
+  const workerEnv = {
+    ...rawEnv,
+    DB: env.DB,
+    ASSETS: env.ASSETS,
+    ATTACHMENTS: env.ATTACHMENTS,
+  } as unknown as Parameters<typeof worker.fetch>[1]
 
   test('worker entry serves healthz and api 404 through the app', async () => {
     const r = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
     expect(r.status).toBe(200)
-    expect(await j(r)).toEqual({ ok: true, db: true })
+    expect(await j(r)).toEqual({ ok: true, db: true, storage: true })
     const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
     expect(r2.status).toBe(404)
+  })
+
+  test('missing R2 binding: api and healthz are 503 STORAGE_UNAVAILABLE, SPA still served', async () => {
+    const errors: unknown[][] = []
+    const orig = console.error
+    console.error = (...a: unknown[]) => {
+      errors.push(a)
+    }
+    try {
+      const noR2 = { ...workerEnv, ATTACHMENTS: undefined } as unknown as typeof workerEnv
+      for (const p of ['/healthz', '/api/attachments/config']) {
+        const r = await worker.fetch(new Request(`https://tickets.test${p}`), noR2, ctx)
+        expect(r.status).toBe(503)
+        const body = await j(r)
+        expect(body.error.code).toBe('STORAGE_UNAVAILABLE')
+      }
+      expect(JSON.stringify(errors)).toContain('R2 binding ATTACHMENTS is not configured')
+      const spa = await worker.fetch(new Request('https://tickets.test/'), noR2, ctx)
+      expect(spa.status).toBe(200)
+      errors.length = 0
+      await worker.scheduled(
+        { scheduledTime: Date.now(), cron: '*/15 * * * *', noRetry() {} } as ScheduledController,
+        noR2,
+        ctx,
+      )
+      expect(JSON.stringify(errors)).toContain('R2 binding ATTACHMENTS is not configured')
+    } finally {
+      console.error = orig
+    }
   })
 
   test.each(['/', '/agent/t/1', '/assets/missing.png'])(

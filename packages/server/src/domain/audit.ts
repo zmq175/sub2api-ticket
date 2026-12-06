@@ -10,6 +10,7 @@ export type AuditAction =
   | 'category.update'
   | 'ticket.update'
   | 'ticket.assign'
+  | 'settings.update'
 
 export interface AuditEntry {
   actorId: string | null

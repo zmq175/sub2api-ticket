@@ -1,4 +1,10 @@
-import type { Priority, Role, TicketEventPayload, TicketStatus } from '@sub2api-ticket/shared'
+import type {
+  AttachmentDto,
+  Priority,
+  Role,
+  TicketEventPayload,
+  TicketStatus,
+} from '@sub2api-ticket/shared'
 
 export type SessionUser = { id: string; email: string; username: string; role: Role }
 export type SessionData = { session: string; expiresAt: number; user: SessionUser }
@@ -28,6 +34,7 @@ export type MessageDto = {
   body: string
   author: { id: string; username: string; isStaff: boolean } | null
   event: TicketEventPayload | null
+  attachments: AttachmentDto[]
   createdAt: number
 }
 

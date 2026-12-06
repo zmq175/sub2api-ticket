@@ -94,6 +94,21 @@ export interface SettingsTable {
   updatedAt: number
 }
 
+export interface AttachmentsTable {
+  id: string
+  uploaderId: string
+  ticketId: string | null
+  messageId: string | null
+  storageKey: string
+  mime: string
+  size: number
+  width: number | null
+  height: number | null
+  filename: string | null
+  createdAt: number
+  linkedAt: number | null
+}
+
 export interface Database {
   users: UsersTable
   teamMembers: TeamMembersTable
@@ -104,6 +119,7 @@ export interface Database {
   counters: CountersTable
   rateLimits: RateLimitsTable
   settings: SettingsTable
+  attachments: AttachmentsTable
 }
 
 export type Db = Kysely<Database>

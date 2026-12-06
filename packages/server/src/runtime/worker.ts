@@ -2,14 +2,19 @@
 import type { Hono } from 'hono'
 import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
+import type { AppDeps } from '../deps'
 import { parseEnv } from '../env'
+import { runScheduledJobs } from '../jobs/scheduled'
 import { createLogger } from '../logging/logger'
 import { securityHeaderValues } from '../security/headers'
+import { createR2Store } from '../storage/r2'
 
 export interface WorkerEnv {
   DB: D1Database
   /** Static SPA assets (wrangler `assets.binding`). */
   ASSETS: Fetcher
+  /** Private R2 bucket for attachments (wrangler `r2_buckets`). */
+  ATTACHMENTS: R2Bucket
   SUB2API_BASE_URL: string
   PUBLIC_URL: string
   /** Worker secret: `wrangler secret put APP_SECRET`. */
@@ -18,11 +23,24 @@ export interface WorkerEnv {
   LOG_LEVEL?: string
 }
 
-// One app per isolate; rebuilt only if the env object identity changes.
-let cached: { env: WorkerEnv; app: Hono } | undefined
+/** A required binding is absent from wrangler.jsonc: a deployment error, not a request error. */
+class MissingBindingError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'MissingBindingError'
+  }
+}
 
-function getApp(env: WorkerEnv): Hono {
-  if (cached?.env === env) return cached.app
+// One app per isolate; rebuilt only if the env object identity changes.
+let cached: { env: WorkerEnv; app: Hono; deps: AppDeps } | undefined
+
+function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
+  if (cached?.env === env) return cached
+  if (!env.ATTACHMENTS) {
+    throw new MissingBindingError(
+      'R2 binding ATTACHMENTS is not configured — create the bucket and add r2_buckets to wrangler.jsonc',
+    )
+  }
   const parsed = parseEnv({
     SUB2API_BASE_URL: env.SUB2API_BASE_URL,
     PUBLIC_URL: env.PUBLIC_URL,
@@ -30,27 +48,45 @@ function getApp(env: WorkerEnv): Hono {
     BOOTSTRAP_ADMIN_EMAILS: env.BOOTSTRAP_ADMIN_EMAILS,
     LOG_LEVEL: env.LOG_LEVEL,
     DB_DRIVER: 'd1',
+    STORAGE_DRIVER: 'r2',
   })
-  const app = createApp({
+  const deps: AppDeps = {
     env: parsed,
     db: createD1Db(env.DB),
     dialect: 'd1',
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
-  })
-  cached = { env, app }
-  return app
+    storage: createR2Store(env.ATTACHMENTS),
+  }
+  cached = { env, app: createApp(deps), deps }
+  return cached
 }
 
 function isApiPath(pathname: string): boolean {
   return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')
 }
 
+function logMisconfig(err: MissingBindingError): void {
+  console.error(JSON.stringify({ level: 'error', msg: err.message }))
+}
+
 export default {
   async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    const app = getApp(env)
-    if (isApiPath(new URL(req.url).pathname)) return app.fetch(req, env, ctx)
+    if (isApiPath(new URL(req.url).pathname)) {
+      let app: Hono
+      try {
+        app = getApp(env).app
+      } catch (err) {
+        if (!(err instanceof MissingBindingError)) throw err
+        logMisconfig(err)
+        return Response.json(
+          { error: { code: 'STORAGE_UNAVAILABLE', message: 'File storage is not configured' } },
+          { status: 503 },
+        )
+      }
+      return app.fetch(req, env, ctx)
+    }
     // SPA HTML is served by the assets layer, which bypasses Hono; add the same headers here
     // (CSP frame-ancestors is derived from SUB2API_BASE_URL, the single source of truth).
     const res = await env.ASSETS.fetch(req)
@@ -58,5 +94,16 @@ export default {
     const origin = new URL(env.SUB2API_BASE_URL).origin
     for (const [k, v] of Object.entries(securityHeaderValues(origin))) out.headers.set(k, v)
     return out
+  },
+  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
+    let deps: AppDeps
+    try {
+      deps = getApp(env).deps
+    } catch (err) {
+      if (!(err instanceof MissingBindingError)) throw err
+      logMisconfig(err)
+      return
+    }
+    ctx.waitUntil(runScheduledJobs(deps))
   },
 }

@@ -1,5 +1,6 @@
 import type {
   AgentPatchBody as AgentPatchBodySchema,
+  AttachmentDto,
   CreateTicketBody as CreateTicketBodySchema,
   MessageKind,
   Priority,
@@ -13,10 +14,12 @@ import { INT4_MAX } from '@sub2api-ticket/shared'
 import { type CompiledQuery, type Selectable, sql } from 'kysely'
 import type { z } from 'zod'
 import { atomic } from '../db/atomic'
+import { chunks } from '../db/chunks'
 import type { Db, MessagesTable, TicketsTable } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
+import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
 import { checkRateLimit } from './rate-limit'
 import { type TicketEvent, transition } from './state-machine'
@@ -57,6 +60,7 @@ export interface MessageDto {
   body: string
   author: { id: string; username: string; isStaff: boolean } | null
   event: TicketEventPayload | null
+  attachments: AttachmentDto[]
   createdAt: number
 }
 
@@ -77,15 +81,6 @@ function parseJson<T>(s: string | null): T | null {
   } catch {
     return null
   }
-}
-
-/** D1 rejects statements with more than 100 bound parameters; `IN (...)` lists stay well below. */
-const IN_CHUNK = 50
-
-function chunks<T>(xs: T[], size = IN_CHUNK): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size))
-  return out
 }
 
 /** Loads users by id in D1-safe chunks (ids are de-duplicated). */
@@ -144,6 +139,10 @@ async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<Message
     staff.set(a.id, (await resolveRole(deps.db, a, deps.env.BOOTSTRAP_ADMIN_EMAILS)) !== 'user')
   }
   const byId = new Map(authors.map((a) => [a.id, a]))
+  const attachments = await attachmentsByMessage(
+    deps,
+    rows.filter((r) => r.kind !== 'event').map((r) => r.id),
+  )
   return rows.map((m) => {
     const a = m.authorId ? byId.get(m.authorId) : undefined
     return {
@@ -152,6 +151,7 @@ async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<Message
       body: m.body,
       author: a ? { id: a.id, username: a.username, isStaff: staff.get(a.id) === true } : null,
       event: parseJson<TicketEventPayload>(m.eventJson),
+      attachments: attachments.get(m.id) ?? [],
       createdAt: Number(m.createdAt),
     }
   })
@@ -211,6 +211,8 @@ export async function createTicket(
     .where('active', '=', 1)
     .executeTakeFirst()
   if (!cat) throw new AppError(422, 'CATEGORY_INVALID', 'Category does not exist or is inactive')
+  const attachmentIds = [...new Set(body.attachmentIds)]
+  await validateAttachmentIds(deps, requester.id, attachmentIds)
 
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db
@@ -222,6 +224,7 @@ export async function createTicket(
   const number = Number(counter.value)
 
   const id = uuidv7()
+  const messageId = uuidv7()
   await atomic(db, deps.dialect, [
     db
       .insertInto('tickets')
@@ -248,7 +251,7 @@ export async function createTicket(
     db
       .insertInto('messages')
       .values({
-        id: uuidv7(),
+        id: messageId,
         ticketId: id,
         authorId: requester.id,
         kind: 'public',
@@ -257,6 +260,7 @@ export async function createTicket(
         createdAt: now,
       })
       .compile(),
+    ...linkQueries(db, attachmentIds, requester.id, id, messageId, now),
   ])
   const row = await db
     .selectFrom('tickets')
@@ -339,6 +343,19 @@ function guardedMessageInsert(db: Db, m: MessageRow, guard: TicketGuard): Compil
       cast(${m.kind} as text), cast(${m.body} as text), cast(${m.eventJson} as text),
       cast(${m.createdAt} as bigint)
     where ${ticketGuardSql(guard)}`.compile(db)
+}
+
+function linkQueries(
+  db: Db,
+  ids: string[],
+  uploaderId: string,
+  ticketId: string,
+  messageId: string,
+  now: number,
+): CompiledQuery[] {
+  return ids.length === 0
+    ? []
+    : [linkAttachmentsQuery(db, { ids, uploaderId, ticketId, messageId, now })]
 }
 
 interface Change {
@@ -441,6 +458,8 @@ export async function replyToTicket(
       : { type: 'user_reply' }
     next = transition(current, ev, row.assigneeId !== null)
   }
+  const attachmentIds = [...new Set(body.attachmentIds)]
+  await validateAttachmentIds(deps, viewer.user.id, attachmentIds)
   const msg: MessageRow = {
     id: uuidv7(),
     ticketId: row.id,
@@ -468,7 +487,13 @@ export async function replyToTicket(
       ? db.insertInto('messages').values(msg).compile()
       : guardedMessageInsert(db, msg, { ticketId: row.id, now, status: next })
   // Order matters: the guarded UPDATE must precede the inserts that depend on it.
-  await atomic(db, deps.dialect, [...updates.slice(0, 1), main, ...updates.slice(1)])
+  // The link goes last: it only takes effect if the message above actually landed.
+  await atomic(db, deps.dialect, [
+    ...updates.slice(0, 1),
+    main,
+    ...updates.slice(1),
+    ...linkQueries(db, attachmentIds, viewer.user.id, row.id, msg.id, now),
+  ])
   if (updates.length > 0) {
     const landed = await db
       .selectFrom('messages')

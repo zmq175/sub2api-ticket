@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { PRIORITIES } from '@sub2api-ticket/shared'
+import { type AttachmentConfig, PRIORITIES } from '@sub2api-ticket/shared'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
+import { getAttachmentConfig } from '../attachments'
 import { auth } from '../auth'
 import { categories, loadCategories } from '../categories'
+// biome-ignore lint/style/useImportType: also used as a component in the template
+import AttachmentComposer from '../components/AttachmentComposer.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { useErrorText } from '../format'
 import type { TicketDto } from '../types'
@@ -33,8 +36,19 @@ const busy = ref(false)
 const error = ref('')
 /** True once the category list has loaded and is empty: nothing can be filed yet. */
 const noCategories = ref(false)
+const attachmentConfig = ref<AttachmentConfig | null>(null)
+const attachmentIds = ref<string[]>([])
+const uploading = ref(false)
+const composer = ref<InstanceType<typeof AttachmentComposer> | null>(null)
 
 onMounted(async () => {
+  // Attachments are optional: without a config the form simply has no composer.
+  getAttachmentConfig().then(
+    (c) => {
+      attachmentConfig.value = c
+    },
+    () => {},
+  )
   try {
     await loadCategories()
     form.categoryId ||= categories.value[0]?.id ?? ''
@@ -67,6 +81,7 @@ async function submit() {
         categoryId: form.categoryId,
         priority: form.priority,
         body: form.body,
+        attachmentIds: attachmentIds.value,
         context: buildContext(),
       }),
     })
@@ -119,7 +134,17 @@ async function submit() {
       </label>
       <div>
         <span class="label">{{ $t('newTicket.body') }}</span>
-        <MarkdownEditor v-model="form.body" required :maxlength="20000" :rows="10" />
+        <div @paste="composer?.onPaste($event)">
+          <MarkdownEditor v-model="form.body" required :maxlength="20000" :rows="10" />
+        </div>
+        <AttachmentComposer
+          v-if="attachmentConfig"
+          ref="composer"
+          v-model="attachmentIds"
+          class="mt-2"
+          :config="attachmentConfig"
+          @busy="uploading = $event"
+        />
       </div>
       <div>
         <button
@@ -161,7 +186,7 @@ async function submit() {
         <RouterLink to="/" class="btn-ghost">{{ $t('common.cancel') }}</RouterLink>
         <button
           class="btn-primary"
-          :disabled="busy || !form.body.trim() || !form.subject.trim() || subjectTooLong"
+          :disabled="busy || uploading || !form.body.trim() || !form.subject.trim() || subjectTooLong"
         >
           {{ busy ? $t('newTicket.submitting') : $t('newTicket.submit') }}
         </button>

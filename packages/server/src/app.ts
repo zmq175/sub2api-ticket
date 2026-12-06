@@ -8,6 +8,7 @@ import type { AppDeps } from './deps'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
+import { registerAttachmentRoutes } from './routes/attachments'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
@@ -20,30 +21,44 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   app.use('*', securityHeaders(new URL(deps.env.SUB2API_BASE_URL).origin))
 
   app.get('/healthz', async (c) => {
-    try {
-      await sql`select 1`.execute(deps.db)
-      return c.json({ ok: true, db: true })
-    } catch (err) {
-      deps.logger.error('healthz db check failed', { err })
-      return c.json({ ok: false, db: false }, 503)
-    }
+    // Both checks always run so the response (and logs) show every failing dependency.
+    const [db, storage] = await Promise.all([
+      sql`select 1`.execute(deps.db).then(
+        () => true,
+        (err) => {
+          deps.logger.error('healthz db check failed', { err })
+          return false
+        },
+      ),
+      deps.storage.check().then(
+        () => true,
+        (err) => {
+          deps.logger.error('healthz storage check failed', { err })
+          return false
+        },
+      ),
+    ])
+    const ok = db && storage
+    return c.json({ ok, db, storage }, ok ? 200 : 503)
   })
 
   const api = new Hono()
   // Before any route reads the body (including unauthenticated /auth/exchange): reject oversized
   // requests by Content-Length, or abort streaming once the limit is crossed.
-  api.use(
-    '*',
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) =>
-        c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
-    }),
+  const jsonLimit = bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: (c) =>
+      c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
+  })
+  // Uploads carry raw image bytes and have their own (larger) limit in the route.
+  api.use('*', (c, next) =>
+    c.req.method === 'POST' && c.req.path === '/api/attachments' ? next() : jsonLimit(c, next),
   )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
+  registerAttachmentRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
