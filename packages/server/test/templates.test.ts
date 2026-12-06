@@ -229,6 +229,8 @@ describe('renderTemplate', () => {
         expect(out.html).not.toContain('{{')
         expect(out.subject.length).toBeGreaterThan(0)
         if (kind !== 'test') expect(tpl.body.trimEnd()).toMatch(/\{\{link\}\}\)$/)
+        // No hard-coded URL: every link in a default mail must point at this deployment.
+        expect(tpl.body).not.toMatch(/https?:\/\//)
       }
     }
     expect(DEFAULT_TEMPLATES.digest.en.subject).toMatch(/updates/i)

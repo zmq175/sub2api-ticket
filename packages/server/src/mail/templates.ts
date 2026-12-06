@@ -292,11 +292,11 @@ export const DEFAULT_TEMPLATES: Record<TemplateKind, Copy> = {
   test: {
     zh: {
       subject: `${S} 测试邮件`,
-      body: '这是一封来自 {{site.name}} 的测试邮件。\n\n收到它说明邮件发送配置正常，你可以放心启用通知了。\n\n[打开站点](https://example.com)',
+      body: '这是一封来自 {{site.name}} 的测试邮件。\n\n收到它说明邮件发送配置正常，你可以放心启用通知了。',
     },
     en: {
       subject: `${S} Test email`,
-      body: 'This is a test email from {{site.name}}.\n\nIf you can read it, your email settings work and notifications are ready to go.\n\n[Open site](https://example.com)',
+      body: 'This is a test email from {{site.name}}.\n\nIf you can read it, your email settings work and notifications are ready to go.',
     },
   },
 }
