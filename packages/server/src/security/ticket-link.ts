@@ -155,12 +155,12 @@ export async function signTicketLink(
   return encodeText(`${head}.${await mac(secret, 'ticket-link', head, LINK_MAC_BYTES)}`)
 }
 
-/** `{ ticketId, userId }` when valid, `'expired'` when authentic but past `exp`, else null. */
+/** `{ ticketId, userId, exp }` when valid, `'expired'` when authentic but past `exp`, else null. */
 export async function verifyTicketLink(
   secret: string,
   k: string,
   now: number,
-): Promise<{ ticketId: string; userId: string } | 'expired' | null> {
+): Promise<{ ticketId: string; userId: string; exp: number } | 'expired' | null> {
   const parts = decodeSegments(k, 4)
   if (!parts) return null
   const [exp36, ticketId, userId, m] = parts as [string, string, string, string]
@@ -169,7 +169,7 @@ export async function verifyTicketLink(
   if (!Number.isSafeInteger(exp)) return null
   const head = `${exp36}.${ticketId}.${userId}`
   if (!(await macMatches(secret, 'ticket-link', head, m, LINK_MAC_BYTES))) return null
-  return now > exp ? 'expired' : { ticketId, userId }
+  return now > exp ? 'expired' : { ticketId, userId, exp }
 }
 
 function isPref(v: string): v is UnsubscribePref {

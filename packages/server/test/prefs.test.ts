@@ -1,5 +1,12 @@
 import { afterAll, describe, expect, test } from 'vitest'
-import { closeAll, createTestContext, dialectsUnderTest, loginAs } from './helpers'
+import {
+  closeAll,
+  createTestContext,
+  dialectsUnderTest,
+  linkSession,
+  loginAs,
+  seedCategory,
+} from './helpers'
 
 afterAll(closeAll)
 
@@ -88,6 +95,25 @@ describe.each(dialectsUnderTest())('notification prefs (%s)', (d) => {
     expect((await c.req(null, 'PUT', { replies: false })).status).toBe(401)
   })
 
-  // Ruling R1: scoped (link) sessions arrive in Task 8, which adds this test.
-  test.todo('prefs endpoint is 403 SCOPE_RESTRICTED for a scoped session')
+  // Ruling R1: link sessions cannot read or change notification prefs.
+  test('prefs endpoint is 403 SCOPE_RESTRICTED for a scoped session', async () => {
+    const c = await setup()
+    const categoryId = await seedCategory(c)
+    for (const who of [c.user, c.agent]) {
+      const created = await c.app.request('/api/tickets', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${c.user.session}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ subject: 'S', categoryId, body: 'b' }),
+      })
+      const t = await j(created)
+      const scoped = await linkSession(c, { ticketId: t.id, number: t.number, userId: who.userId })
+      for (const [method, body] of [['GET'], ['PUT', { replies: false }]] as const) {
+        const r = await c.req(scoped, method, body)
+        expect(r.status).toBe(403)
+        expect((await j(r)).error.code).toBe('SCOPE_RESTRICTED')
+      }
+    }
+    // nothing was written
+    expect(await j(await c.req(c.user, 'GET'))).toEqual({ replies: true })
+  })
 })

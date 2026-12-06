@@ -1,7 +1,7 @@
 import { CategoryBody, INT4_MAX, TeamMemberBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { z } from 'zod'
-import { requireAuth, requireRole } from '../auth/middleware'
+import { allowScoped, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import { createCategory, listCategories, updateCategory } from '../domain/categories'
 import { addMember, listTeam, removeMember, updateMember } from '../domain/team'
@@ -56,7 +56,8 @@ export function registerAdminRoutes(api: Hono, deps: AppDeps): void {
     return c.json(await updateCategory(deps, c.get('user').id, c.req.param('id'), body))
   })
 
-  api.get('/categories', auth, async (c) =>
+  // Ruling R5: category names are not sensitive; link sessions show the ticket's category.
+  api.get('/categories', requireAuth(deps, allowScoped()), async (c) =>
     c.json(await listCategories(deps.db, { activeOnly: true })),
   )
 }

@@ -9,7 +9,7 @@ import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
 import worker from '../../src/runtime/worker'
-import { signUnsubscribe } from '../../src/security/ticket-link'
+import { LINK_TTL_MS, signTicketLink, signUnsubscribe } from '../../src/security/ticket-link'
 import { createMemoryStore } from '../../src/storage/memory'
 import { createFakeSub2api } from '../fake-sub2api'
 
@@ -433,4 +433,101 @@ describe('workers runtime (D1)', () => {
       expect(r.headers.get('x-content-type-options')).toBe('nosniff')
     },
   )
+
+  test('deep link: scoped session on D1 reaches its ticket only', async () => {
+    const sub2api = createFakeSub2api()
+    const db = createD1Db(env.DB)
+    let t = 1_900_000_000_000
+    const deps = {
+      db,
+      dialect: 'd1' as const,
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => t++,
+      logger: createLogger('error'),
+      storage: createMemoryStore(),
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: {},
+      clientIpSource: 'cf-connecting-ip' as const,
+    }
+    const app = createApp(deps)
+    const login = async (id: number, email: string, role = 'user') => {
+      sub2api.addUser({ token: `tok-${id}`, id, email, role })
+      const r = await app.request('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: `tok-${id}` }),
+      })
+      const b = await j(r)
+      return { session: b.session as string, id: b.user.id as string }
+    }
+    const call = (session: string | null, method: string, path: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: {
+          ...(session ? { authorization: `Bearer ${session}` } : {}),
+          'content-type': 'application/json',
+          'cf-connecting-ip': '198.51.100.9',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    const admin = await login(51, 'admin51@x.com', 'admin')
+    const user = await login(52, 'user52@x.com')
+    const newTicket = async (subject: string) => {
+      const r = await call(user.session, 'POST', '/api/tickets', {
+        subject,
+        categoryId: '00000000-0000-7000-8000-000000000001',
+        body: 'help',
+      })
+      expect(r.status).toBe(201)
+      return await j(r)
+    }
+    const a = await newTicket('A')
+    const b = await newTicket('B')
+    const k = await signTicketLink(rawEnv.APP_SECRET, {
+      ticketId: a.id,
+      userId: user.id,
+      exp: t + LINK_TTL_MS,
+    })
+    const ex = await call(null, 'POST', '/api/auth/link', { number: a.number, k })
+    expect(ex.status).toBe(200)
+    const linked = await j(ex)
+    expect(linked.scope).toEqual({ ticketNumber: a.number })
+    const s = linked.session as string
+
+    expect((await j(await call(s, 'GET', '/api/me'))).scope).toEqual({ ticketNumber: a.number })
+    expect((await call(s, 'GET', `/api/tickets/${a.number}`)).status).toBe(200)
+    expect((await call(s, 'GET', '/api/categories')).status).toBe(200)
+    expect(
+      (await call(s, 'POST', `/api/tickets/${a.number}/messages`, { body: 'via link' })).status,
+    ).toBe(201)
+    for (const [method, path] of [
+      ['GET', `/api/tickets/${b.number}`],
+      ['GET', '/api/tickets'],
+      ['GET', '/api/me/notifications'],
+      ['GET', '/api/agent/tickets'],
+    ] as const) {
+      const r = await call(s, method, path)
+      expect([path, r.status, (await j(r)).error.code]).toEqual([path, 403, 'SCOPE_RESTRICTED'])
+    }
+    // anonymous site info
+    expect(await j(await call(null, 'GET', '/api/public/site'))).toEqual({
+      siteName: '工单中心',
+      openInSiteUrl: 'https://sub2api.test',
+    })
+    // the switch kills issued sessions and the exchange
+    const off = await call(admin.session, 'PUT', '/api/admin/email/notifications', {
+      linksEnabled: false,
+      coalesceSeconds: 120,
+      siteName: '工单中心',
+      openInSiteUrl: 'https://sub2api.test',
+      defaultLocale: 'zh',
+    })
+    expect(off.status).toBe(200)
+    const dead = await call(s, 'GET', `/api/tickets/${a.number}`)
+    expect([dead.status, (await j(dead)).error.code]).toEqual([403, 'LINKS_DISABLED'])
+    const exOff = await call(null, 'POST', '/api/auth/link', { number: a.number, k })
+    expect([exOff.status, (await j(exOff)).error.code]).toEqual([403, 'LINKS_DISABLED'])
+    await db.deleteFrom('settings').where('key', '=', 'email.notifications').execute()
+  })
 })

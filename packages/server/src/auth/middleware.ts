@@ -1,14 +1,40 @@
 import type { Role } from '@sub2api-ticket/shared'
 import type { MiddlewareHandler } from 'hono'
 import type { AppDeps } from '../deps'
+import { getNotificationSettings } from '../domain/email-settings'
 import { getUserById, resolveRole, type UserRow } from '../domain/users'
 import { AppError } from '../errors'
-import { verifySession } from './session'
+import { type SessionScope, verifySession } from './session'
 
-export type AuthVars = { user: UserRow; role: Role }
+/** `scope` is set for link sessions (POST /api/auth/link) and null for ordinary ones. */
+export type AuthVars = { user: UserRow; role: Role; scope: SessionScope | null }
 export type AuthEnv = { Variables: AuthVars }
 
-export function requireAuth(deps: AppDeps): MiddlewareHandler<AuthEnv> {
+/**
+ * Which link (scoped) sessions a route admits. Unmarked routes admit none (default deny):
+ * - `session`: any scoped session (e.g. /me, attachments, categories).
+ * - `ticket`: only when the route's `:number` is exactly the session's ticket number.
+ */
+export type ScopedAccess = 'session' | 'ticket'
+export interface AuthOptions {
+  scoped?: ScopedAccess
+}
+
+/** Route mark for the scoped-session whitelist: `requireAuth(deps, allowScoped('ticket'))`. */
+export function allowScoped(access: ScopedAccess = 'session'): AuthOptions {
+  return { scoped: access }
+}
+
+export const scopeRestricted = () =>
+  new AppError(403, 'SCOPE_RESTRICTED', 'This link only grants access to a single ticket')
+
+/**
+ * The single enforcement point for link sessions: every authenticated route goes through here, so
+ * a route that is not marked with `allowScoped` can never be reached with a scoped session.
+ * Scoped sessions are revalidated on every request: user active (USER_DISABLED), links still
+ * enabled (LINKS_DISABLED; one settings read, scoped sessions only). The role stays live.
+ */
+export function requireAuth(deps: AppDeps, opts: AuthOptions = {}): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
     const m = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')
     const session = m ? await verifySession(deps.env.APP_SECRET, m[1] as string, deps.now()) : null
@@ -16,7 +42,19 @@ export function requireAuth(deps: AppDeps): MiddlewareHandler<AuthEnv> {
     const user = await getUserById(deps.db, session.userId)
     if (!user) throw new AppError(401, 'SESSION_INVALID', 'Session missing or invalid')
     if (user.status !== 'active') throw new AppError(403, 'USER_DISABLED', 'Account is disabled')
+    const scope = session.scope ?? null
+    if (scope) {
+      if (!(await getNotificationSettings(deps)).linksEnabled) {
+        throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
+      }
+      if (!opts.scoped) throw scopeRestricted()
+      // Exact string match: no other spelling of the number (e.g. leading zeros) is admitted.
+      if (opts.scoped === 'ticket' && c.req.param('number') !== String(scope.number)) {
+        throw scopeRestricted()
+      }
+    }
     c.set('user', user)
+    c.set('scope', scope)
     c.set('role', await resolveRole(deps.db, user, deps.env.BOOTSTRAP_ADMIN_EMAILS))
     await next()
   }
