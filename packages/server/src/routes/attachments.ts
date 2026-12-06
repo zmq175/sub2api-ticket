@@ -2,7 +2,7 @@ import {
   ATTACHMENT_MAX_BYTES_CEILING,
   ATTACHMENT_MIME_TYPES,
   type AttachmentConfig,
-  AttachmentSettings,
+  AttachmentSettingsPut,
 } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -67,7 +67,7 @@ export function registerAttachmentRoutes(api: Hono, deps: AppDeps): void {
     c.json(await getAttachmentSettings(deps.db)),
   )
   api.put('/admin/settings/attachments', auth, admin, async (c) => {
-    const body = AttachmentSettings.parse(await c.req.json())
+    const body = AttachmentSettingsPut.parse(await c.req.json())
     return c.json(await putAttachmentSettings(deps, c.get('user'), body))
   })
 }

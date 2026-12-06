@@ -47,6 +47,27 @@ describe.each(dialectsUnderTest())('attachment settings (%s)', (d) => {
     expect(await getAttachmentSettings(db)).toEqual({ ...DEFAULTS, maxPerMessage: 3 })
   })
 
+  test('put requires the complete settings object: no defaults, no unknown keys', async () => {
+    const { db, req, admin } = await setup()
+    const full = {
+      maxBytes: 5 * MiB,
+      maxPerMessage: 4,
+      dailyBytesPerUser: 50 * MiB,
+      clientCompression: false,
+    }
+    expect((await req(admin, 'PUT', full)).status).toBe(200)
+    for (const k of Object.keys(full)) {
+      const partial: Record<string, unknown> = { ...full, maxPerMessage: 9 }
+      delete partial[k]
+      const r = await req(admin, 'PUT', partial)
+      expect(r.status).toBe(400)
+      expect(((await r.json()) as { error: { code: string } }).error.code).toBe('VALIDATION_FAILED')
+    }
+    const extra = await req(admin, 'PUT', { ...full, maxPerMessage: 9, extra: 1 })
+    expect(extra.status).toBe(400)
+    expect(await getAttachmentSettings(db)).toEqual(full)
+  })
+
   test('put validates bounds and writes audit', async () => {
     const { db, req, admin } = await setup()
     const bad = await req(admin, 'PUT', { ...DEFAULTS, maxBytes: 26 * MiB })

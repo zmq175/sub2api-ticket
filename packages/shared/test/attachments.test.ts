@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest'
-import { AttachmentSettings, attachmentIdsSchema, MiB, ReplyBody } from '../src/index'
+import {
+  AttachmentSettings,
+  AttachmentSettingsPut,
+  attachmentIdsSchema,
+  MiB,
+  ReplyBody,
+} from '../src/index'
 
 const id = '0190a5c0-0000-7000-8000-000000000001'
 
@@ -34,4 +40,21 @@ test('AttachmentSettings defaults and bounds', () => {
   expect(AttachmentSettings.safeParse({ dailyBytesPerUser: 10 * 1024 * MiB + 1 }).success).toBe(
     false,
   )
+})
+
+test('AttachmentSettingsPut is strict: all fields, no defaults, no unknown keys', () => {
+  const full = {
+    maxBytes: 10 * MiB,
+    maxPerMessage: 6,
+    dailyBytesPerUser: 100 * MiB,
+    clientCompression: true,
+  }
+  expect(AttachmentSettingsPut.parse(full)).toEqual(full)
+  expect(AttachmentSettingsPut.safeParse({}).success).toBe(false)
+  expect(AttachmentSettingsPut.safeParse({ ...full, clientCompression: undefined }).success).toBe(
+    false,
+  )
+  expect(AttachmentSettingsPut.safeParse({ ...full, x: 1 }).success).toBe(false)
+  expect(AttachmentSettingsPut.safeParse({ ...full, maxBytes: 25 * MiB + 1 }).success).toBe(false)
+  expect(AttachmentSettings.parse({})).toEqual(full)
 })
