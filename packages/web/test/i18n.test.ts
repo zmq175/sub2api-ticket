@@ -15,3 +15,12 @@ describe('i18n', () => {
     expect(flatten(zh).sort()).toEqual(flatten(en).sort())
   })
 })
+
+describe('server error codes', () => {
+  it('have messages for codes the API emits', () => {
+    for (const code of ['VALIDATION_FAILED', 'TICKET_CHANGED', 'NETWORK_TIMEOUT', 'RATE_LIMITED']) {
+      expect(Object.keys(en.errors)).toContain(code)
+      expect(Object.keys(zh.errors)).toContain(code)
+    }
+  })
+})

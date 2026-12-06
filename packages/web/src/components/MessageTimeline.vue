@@ -2,13 +2,13 @@
 import { useI18n } from 'vue-i18n'
 import { fmtTime } from '../format'
 import type { MessageDto } from '../types'
+import { ui } from '../ui'
 import MarkdownView from './MarkdownView.vue'
 
 defineProps<{ messages: MessageDto[] }>()
 const { t, te } = useI18n()
 
-const label = (ns: 'status' | 'priority', v: unknown) =>
-  typeof v === 'string' && te(`${ns}.${v}`) ? t(`${ns}.${v}`) : String(v ?? '')
+const label = (ns: 'status' | 'priority', v: string) => (te(`${ns}.${v}`) ? t(`${ns}.${v}`) : v)
 
 function eventText(m: MessageDto): string {
   const e = m.event
@@ -21,12 +21,13 @@ function eventText(m: MessageDto): string {
         from: label('priority', e.from),
         to: label('priority', e.to),
       })
-    case 'category':
-      return t('detail.eventCategory')
+    case 'category': {
+      const name = (c: { nameZh: string; nameEn: string } | null) =>
+        c ? (ui.locale === 'zh-CN' ? c.nameZh : c.nameEn) : t('common.none')
+      return t('detail.eventCategory', { from: name(e.from), to: name(e.to) })
+    }
     case 'assignee':
-      return t('detail.eventAssignee', {
-        to: typeof e.to === 'string' && e.to ? e.to : t('common.unassigned'),
-      })
+      return t('detail.eventAssignee', { to: e.to?.username ?? t('common.unassigned') })
     default:
       return t('detail.eventGeneric')
   }

@@ -3,16 +3,17 @@ import App from './App.vue'
 import { api, setSessionInvalidHandler } from './api'
 import { auth } from './auth'
 import { i18n } from './i18n'
-import { router } from './router'
+import { createAppRouter } from './router'
 import { bootstrapSession } from './session'
 import './styles.css'
 import { ui } from './ui'
 
 async function main() {
+  let router: ReturnType<typeof createAppRouter> | undefined
   setSessionInvalidHandler(() => {
     auth.user = null
     auth.error = 'EXPIRED'
-    router.replace('/session-error')
+    router?.replace('/session-error')
   })
   const res = await bootstrapSession(window.location, sessionStorage, api)
   i18n.global.locale.value = ui.locale
@@ -23,6 +24,7 @@ async function main() {
     auth.user = res.user
     auth.role = res.role
   }
+  router = createAppRouter()
   createApp(App).use(i18n).use(router).mount('#app')
 }
 

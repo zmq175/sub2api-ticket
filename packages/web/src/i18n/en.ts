@@ -40,7 +40,8 @@ export default {
     expiredTitle: 'Session expired. Please refresh the page',
     expiredHint: 'Refresh the parent page to sign in again.',
     noTokenTitle: 'Unable to sign in',
-    noTokenHint: 'Please open this page from the Tickets menu item of your site.',
+    noTokenHint:
+      'Please refresh the parent page, or open this page from the Tickets menu item of your site.',
     exchangeFailedTitle: 'Sign-in failed',
     exchangeFailedHint: 'We could not verify your identity. Please refresh the page and try again.',
   },
@@ -96,7 +97,7 @@ export default {
     noContext: 'No related info',
     eventStatus: 'Status changed from "{from}" to "{to}"',
     eventPriority: 'Priority changed from "{from}" to "{to}"',
-    eventCategory: 'Category changed',
+    eventCategory: 'Category changed from "{from}" to "{to}"',
     eventAssignee: 'Assignee changed to "{to}"',
     eventGeneric: 'Ticket updated',
     systemAuthor: 'System',
@@ -159,6 +160,8 @@ export default {
     MEMBER_EXISTS: 'This member already exists',
     SUB2API_UNAVAILABLE: 'Cannot reach the site. Please try again later',
     SUB2API_TOKEN_INVALID: 'Invalid sign-in token',
-    VALIDATION_ERROR: 'Some input is invalid',
+    VALIDATION_FAILED: 'Some input is invalid',
+    TICKET_CHANGED: 'This ticket was changed by someone else. Reload and try again',
+    NETWORK_TIMEOUT: 'The request timed out. Please try again',
   },
 }

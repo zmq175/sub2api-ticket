@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootstrapSession, SESSION_KEY } from '../src/session'
+import { ui } from '../src/ui'
 
 const user = { id: 'u1', email: 'a@b.c', username: 'alice', role: 'user' }
 const exchangeResult = { session: 'sess', expiresAt: Date.now() + 3600_000, user }
@@ -50,6 +51,14 @@ describe('bootstrapSession', () => {
     })
     await bootstrapSession(window.location, sessionStorage, api)
     expect(seen).toBe('?theme=dark')
+  })
+
+  it('falls back to the browser language when no lang param or saved preference', async () => {
+    setUrl('/')
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN')
+    await bootstrapSession(window.location, sessionStorage, vi.fn())
+    expect(ui.locale).toBe('zh-CN')
+    vi.restoreAllMocks()
   })
 
   it('reuses unexpired session without token', async () => {

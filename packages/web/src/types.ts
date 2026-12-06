@@ -1,4 +1,4 @@
-import type { Priority, Role, TicketStatus } from '@sub2api-ticket/shared'
+import type { Priority, Role, TicketEventPayload, TicketStatus } from '@sub2api-ticket/shared'
 
 export type SessionUser = { id: string; email: string; username: string; role: Role }
 export type SessionData = { session: string; expiresAt: number; user: SessionUser }
@@ -27,7 +27,7 @@ export type MessageDto = {
   kind: 'public' | 'internal' | 'event'
   body: string
   author: { id: string; username: string; isStaff: boolean } | null
-  event: { type: string; field?: string; from?: unknown; to?: unknown } | null
+  event: TicketEventPayload | null
   createdAt: number
 }
 

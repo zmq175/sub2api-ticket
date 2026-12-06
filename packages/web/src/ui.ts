@@ -24,7 +24,7 @@ export function applyUiParams(loc: Location, storage: Storage) {
     saved = {}
   }
   const theme = q.get('theme') ?? saved.theme
-  const lang = q.get('lang') ?? saved.lang
+  const lang = q.get('lang') ?? saved.lang ?? navigator.language
   const mode = q.get('ui_mode') ?? saved.ui_mode
   const next: Record<string, string> = {}
   if (theme) next.theme = theme
