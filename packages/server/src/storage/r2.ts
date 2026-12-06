@@ -18,7 +18,9 @@ export function createR2Store(bucket: R2Bucket): BlobStore {
       await bucket.delete(key)
     },
     async check() {
-      await bucket.list({ limit: 1 })
+      // A missing probe object is fine (null); only a thrown error means R2 is unusable.
+      // head needs no list permission and is cheaper than list().
+      await bucket.head('healthz/probe')
     },
   }
 }

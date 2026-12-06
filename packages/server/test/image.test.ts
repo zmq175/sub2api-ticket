@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { ImageCorruptError, inspectImage, stripMetadata } from '../src/media/image'
+import {
+  assertSaneDimensions,
+  ImageCorruptError,
+  inspectImage,
+  stripMetadata,
+} from '../src/media/image'
 
 const enc = new TextEncoder()
 const str = (s: string) => enc.encode(s)
@@ -385,3 +390,35 @@ describe('stripMetadata', () => {
 function ascii4(b: Uint8Array, at: number) {
   return String.fromCharCode(...b.subarray(at, at + 4))
 }
+
+describe('assertSaneDimensions', () => {
+  const pngOf = (w: number, h: number) =>
+    cat(PNG_SIG, pngChunk('IHDR', [...u32(w), ...u32(h), 8, 2, 0, 0, 0]), idat, iend)
+  test('rejects huge sides and pixel bombs', () => {
+    for (const [w, h] of [
+      [0xffffffff, 1],
+      [1, 0xffffffff],
+      [65536, 1],
+      [20_000, 5_001],
+    ] as const) {
+      const info = inspectImage(pngOf(w, h))
+      expect(info).toMatchObject({ width: w, height: h })
+      expect(() => assertSaneDimensions(info as NonNullable<typeof info>)).toThrow(
+        ImageCorruptError,
+      )
+    }
+  })
+  test('accepts normal and unknown sizes', () => {
+    for (const [w, h] of [
+      [65535, 1],
+      [10_000, 10_000],
+      [3, 2],
+    ] as const) {
+      const info = inspectImage(pngOf(w, h))
+      expect(() => assertSaneDimensions(info as NonNullable<typeof info>)).not.toThrow()
+    }
+    expect(() =>
+      assertSaneDimensions({ mime: 'image/jpeg', width: null, height: null }),
+    ).not.toThrow()
+  })
+})

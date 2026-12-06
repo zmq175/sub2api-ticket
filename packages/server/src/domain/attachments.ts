@@ -5,7 +5,12 @@ import type { AttachmentsTable, Db } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
-import { ImageCorruptError, inspectImage, stripMetadata } from '../media/image'
+import {
+  assertSaneDimensions,
+  ImageCorruptError,
+  inspectImage,
+  stripMetadata,
+} from '../media/image'
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
 import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
@@ -73,6 +78,7 @@ export async function uploadAttachment(
   }
   let clean: Uint8Array
   try {
+    assertSaneDimensions(info)
     clean = stripMetadata(bytes, info.mime)
   } catch (err) {
     if (err instanceof ImageCorruptError) {

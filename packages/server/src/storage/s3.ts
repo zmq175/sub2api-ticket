@@ -8,6 +8,8 @@ export interface S3Options {
   accessKeyId: string
   secretAccessKey: string
   forcePathStyle: boolean
+  /** Health check timeout (default 5 s). */
+  checkTimeoutMs?: number
 }
 
 /** S3-compatible store (AWS S3, MinIO, ...). Workers-safe: only fetch + WebCrypto. */
@@ -19,14 +21,17 @@ export function createS3Store(o: S3Options, fetchImpl: typeof fetch = fetch): Bl
     region: o.region,
   })
   const base = new URL(o.endpoint)
+  // Keep any endpoint path prefix (e.g. a gateway mounted at /s3), minus trailing slashes.
+  const prefix = base.pathname.replace(/\/+$/, '')
   const bucketUrl = o.forcePathStyle
-    ? `${base.origin}/${o.bucket}`
-    : `${base.protocol}//${o.bucket}.${base.host}`
+    ? `${base.protocol}//${base.host}${prefix}/${o.bucket}`
+    : `${base.protocol}//${o.bucket}.${base.host}${prefix}`
   const urlOf = (key: string) => {
     assertStorageKey(key)
     return `${bucketUrl}/${key}`
   }
-  const send = async (url: string, init: RequestInit) => fetchImpl(await client.sign(url, init))
+  const send = async (url: string, init: RequestInit, signal?: AbortSignal) =>
+    fetchImpl(await client.sign(url, init), signal ? { signal } : undefined)
   const fail = (op: string, res: Response) => new Error(`s3 ${op} failed: ${res.status}`)
 
   return {
@@ -58,7 +63,10 @@ export function createS3Store(o: S3Options, fetchImpl: typeof fetch = fetch): Bl
       if (!res.ok && res.status !== 404) throw fail('delete', res)
     },
     async check() {
-      const res = await send(bucketUrl, { method: 'HEAD' })
+      // HEAD bucket: the access key needs s3:ListBucket (or bucket-level HEAD) permission.
+      const signal = AbortSignal.timeout(o.checkTimeoutMs ?? 5000)
+      const res = await send(bucketUrl, { method: 'HEAD' }, signal)
+      await res.body?.cancel()
       if (!res.ok) throw fail('check', res)
     },
   }

@@ -227,6 +227,35 @@ describe('workers runtime (D1)', () => {
     expect(r2.status).toBe(404)
   })
 
+  test('missing R2 binding: api and healthz are 503 STORAGE_UNAVAILABLE, SPA still served', async () => {
+    const errors: unknown[][] = []
+    const orig = console.error
+    console.error = (...a: unknown[]) => {
+      errors.push(a)
+    }
+    try {
+      const noR2 = { ...workerEnv, ATTACHMENTS: undefined } as unknown as typeof workerEnv
+      for (const p of ['/healthz', '/api/attachments/config']) {
+        const r = await worker.fetch(new Request(`https://tickets.test${p}`), noR2, ctx)
+        expect(r.status).toBe(503)
+        const body = await j(r)
+        expect(body.error.code).toBe('STORAGE_UNAVAILABLE')
+      }
+      expect(JSON.stringify(errors)).toContain('R2 binding ATTACHMENTS is not configured')
+      const spa = await worker.fetch(new Request('https://tickets.test/'), noR2, ctx)
+      expect(spa.status).toBe(200)
+      errors.length = 0
+      await worker.scheduled(
+        { scheduledTime: Date.now(), cron: '*/15 * * * *', noRetry() {} } as ScheduledController,
+        noR2,
+        ctx,
+      )
+      expect(JSON.stringify(errors)).toContain('R2 binding ATTACHMENTS is not configured')
+    } finally {
+      console.error = orig
+    }
+  })
+
   test.each(['/', '/agent/t/1', '/assets/missing.png'])(
     'SPA html at %s carries security headers',
     async (p) => {

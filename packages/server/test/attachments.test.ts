@@ -218,6 +218,16 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect(keys).toHaveLength(0)
   })
 
+  test('absurd dimensions are 422 ATTACHMENT_CORRUPT', async () => {
+    const { upload, user, keys } = await setup()
+    const png = makePng()
+    new DataView(png.buffer).setUint32(16, 0xffffffff) // IHDR width
+    const r = await upload(user, png)
+    expect(r.status).toBe(422)
+    expect((await j(r)).error.code).toBe('ATTACHMENT_CORRUPT')
+    expect(keys).toHaveLength(0)
+  })
+
   test('sanitizes filename', async () => {
     const { upload, user } = await setup()
     const name = async (h: string | null) => {

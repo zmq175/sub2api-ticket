@@ -47,9 +47,12 @@ export function createLocalStore(dir: string): BlobStore {
       })
     },
     async check() {
-      const file = pathOf('healthz/probe')
+      // A unique name per call: concurrent health checks must not race on one file.
+      const file = join(dir, 'healthz', `probe-${randomBytes(6).toString('hex')}`)
       await write(file, new Uint8Array([1]))
-      await unlink(file)
+      await unlink(file).catch((err) => {
+        if (!isNotFound(err)) throw err
+      })
     },
   }
 }

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'vitest'
 import { createLocalStore } from '../src/storage/local'
 import { createMemoryStore } from '../src/storage/memory'
+import { createR2Store } from '../src/storage/r2'
 import { createS3Store } from '../src/storage/s3'
 import { newKey, storeContract } from './storage-contract'
 
@@ -45,6 +46,40 @@ describe('local store', () => {
     chmodSync(ro, 0o500)
     await expect(createLocalStore(ro).check()).rejects.toThrow()
     expect(existsSync(join(ro, 'healthz'))).toBe(false)
+  })
+  test('concurrent health checks do not race and leave nothing behind', async () => {
+    const dir = tmp()
+    const store = createLocalStore(dir)
+    await Promise.all(Array.from({ length: 20 }, () => store.check()))
+    expect(readdirSync(join(dir, 'healthz'))).toEqual([])
+  })
+})
+
+describe('r2 store check', () => {
+  const fakeBucket = (head: () => Promise<unknown>) => {
+    const calls: string[] = []
+    const bucket = {
+      head: async (k: string) => {
+        calls.push(`head:${k}`)
+        return head()
+      },
+      list: async () => {
+        calls.push('list')
+        return { objects: [] }
+      },
+    }
+    return { calls, bucket: bucket as unknown as R2Bucket }
+  }
+  test('a missing probe object is healthy; uses head, not list', async () => {
+    const { calls, bucket } = fakeBucket(async () => null)
+    await createR2Store(bucket).check()
+    expect(calls).toEqual(['head:healthz/probe'])
+  })
+  test('a thrown error is unhealthy', async () => {
+    const { bucket } = fakeBucket(async () => {
+      throw new Error('r2 down')
+    })
+    await expect(createR2Store(bucket).check()).rejects.toThrow('r2 down')
   })
 })
 
@@ -96,6 +131,32 @@ describe('s3 store (fake fetch)', () => {
     await expect(s500.put(newKey(), new Uint8Array([1]), 'image/png')).rejects.toThrow()
     await expect(s500.get(newKey())).rejects.toThrow()
     await expect(s500.check()).rejects.toThrow()
+  })
+  test('an endpoint path prefix is kept (path and virtual-hosted style)', async () => {
+    const key = newKey()
+    for (const [endpoint, forcePathStyle, url] of [
+      ['http://gw.test:9000/s3/', true, `http://gw.test:9000/s3/bkt/${key}`],
+      ['http://gw.test:9000/s3//', true, `http://gw.test:9000/s3/bkt/${key}`],
+      ['http://gw.test:9000/s3', false, `http://bkt.gw.test:9000/s3/${key}`],
+      ['http://gw.test:9000/', true, `http://gw.test:9000/bkt/${key}`],
+    ] as const) {
+      const { calls, f } = recorder(() => 200)
+      await createS3Store({ ...o, endpoint, forcePathStyle }, f).put(
+        key,
+        new Uint8Array([1]),
+        'image/png',
+      )
+      expect(calls[0]?.url).toBe(url)
+    }
+  })
+  test('check times out instead of hanging', async () => {
+    const hang = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+      })) as typeof fetch
+    const t0 = Date.now()
+    await expect(createS3Store({ ...o, checkTimeoutMs: 30 }, hang).check()).rejects.toThrow()
+    expect(Date.now() - t0).toBeLessThan(2000)
   })
   test('virtual-hosted style puts the bucket in the host', async () => {
     const { calls, f } = recorder(() => 200)

@@ -22,6 +22,8 @@ services:
       # Attachments default to the local disk under /data (same volume as the database). To use an
       # S3-compatible object store instead (MinIO, Cloudflare R2, Alibaba Cloud OSS, ...), uncomment
       # and fill in the following. The bucket MUST be private: files are only served via signed URLs.
+      # /healthz checks the bucket with HEAD bucket, so the access key needs s3:ListBucket (or
+      # bucket-level HEAD) permission in addition to object get/put/delete.
       # STORAGE_DRIVER: s3
       # S3_ENDPOINT: https://s3.example.com
       # S3_BUCKET: sub2api-ticket-attachments

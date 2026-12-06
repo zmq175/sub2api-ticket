@@ -353,6 +353,21 @@ function stripWebp(b: Uint8Array): Uint8Array {
   return out
 }
 
+const MAX_SIDE = 65535
+const MAX_PIXELS = 100_000_000
+
+/**
+ * Rejects sides over 65535 or more than 100 megapixels: such headers are corrupt or decompression
+ * bombs (and would overflow the INTEGER width/height columns). Unknown sizes pass.
+ */
+export function assertSaneDimensions(info: ImageInfo): void {
+  const { width: w, height: h } = info
+  if (w === null || h === null) return
+  if (w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS) {
+    throw new ImageCorruptError('image dimensions out of range')
+  }
+}
+
 /**
  * Remove location/identifying metadata. JPEG keeps only the Exif Orientation; GIF is returned as is.
  * Throws ImageCorruptError when the container structure is invalid.
