@@ -1,0 +1,23 @@
+# Single container, SQLite stored in ./data. Create a .env next to this file (see README) with:
+#   SUB2API_BASE_URL=https://your-sub2api.example.com
+#   PUBLIC_URL=https://tickets.example.com
+#   APP_SECRET=<at least 32 random characters>
+#   BOOTSTRAP_ADMIN_EMAILS=you@example.com
+services:
+  app:
+    build: .
+    image: sub2api-ticket:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DB_DRIVER: sqlite
+      SQLITE_PATH: /data/tickets.db
+      SUB2API_BASE_URL: ${SUB2API_BASE_URL:?set SUB2API_BASE_URL}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL}
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET (>= 32 chars)}
+      BOOTSTRAP_ADMIN_EMAILS: ${BOOTSTRAP_ADMIN_EMAILS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      # The image runs as uid 1000 (user `node`); the host directory must be writable by it.
+      - ./data:/data

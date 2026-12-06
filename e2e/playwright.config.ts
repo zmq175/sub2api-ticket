@@ -1,0 +1,45 @@
+import { defineConfig, devices } from '@playwright/test'
+
+const MOCK = 4100
+const TICKET = 4101
+
+// The ticket server runs the production bundle (`pnpm --filter @sub2api-ticket/server build` and
+// `pnpm --filter @sub2api-ticket/web build` must have run). The database is a throwaway file.
+export default defineConfig({
+  testDir: '.',
+  testMatch: '*.spec.ts',
+  fullyParallel: false,
+  workers: 1,
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  use: { trace: 'retain-on-failure', ...devices['Desktop Chrome'] },
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  webServer: [
+    {
+      command: 'tsx mock-sub2api.ts',
+      url: `http://localhost:${MOCK}/api/v1/user/profile`,
+      // 401 is a fine "it is up" signal.
+      ignoreHTTPSErrors: true,
+      env: { MOCK_PORT: String(MOCK), TICKET_URL: `http://localhost:${TICKET}` },
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+    {
+      command: 'rm -rf .tmp && mkdir -p .tmp && node ../packages/server/dist/node.js',
+      url: `http://localhost:${TICKET}/healthz`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: {
+        PORT: String(TICKET),
+        DB_DRIVER: 'sqlite',
+        SQLITE_PATH: './.tmp/tickets.db',
+        WEB_DIST: '../packages/web/dist',
+        SUB2API_BASE_URL: `http://localhost:${MOCK}`,
+        PUBLIC_URL: `http://localhost:${TICKET}`,
+        APP_SECRET: 'e2e-secret-e2e-secret-e2e-secret-0123456789',
+        BOOTSTRAP_ADMIN_EMAILS: 'admin@e2e.test',
+        LOG_LEVEL: 'warn',
+      },
+    },
+  ],
+})

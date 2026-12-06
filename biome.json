@@ -6,6 +6,8 @@
       "!**/node_modules",
       "!**/dist",
       "!**/coverage",
+      "!**/test-results",
+      "!**/playwright-report",
       "!pnpm-lock.yaml",
       "!.superpowers",
       "!.claude",

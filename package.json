@@ -10,7 +10,8 @@
     "lint": "biome check .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "build": "pnpm -r build"
+    "build": "pnpm -r build",
+    "test:e2e": "pnpm --filter @sub2api-ticket/web build && pnpm --filter @sub2api-ticket/server build && pnpm --filter @sub2api-ticket/e2e e2e"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

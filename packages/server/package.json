@@ -4,12 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "tsup",
+    "start": "node dist/node.js",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:workers": "vitest run -c vitest.workers.config.ts",
     "deploy:cf": "pnpm --filter @sub2api-ticket/web build && wrangler d1 migrations apply DB --remote && wrangler deploy"
   },
   "dependencies": {
+    "@hono/node-server": "^2.1.11",
     "@sub2api-ticket/shared": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "hono": "^4.13.23",
@@ -25,6 +28,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.15.5",
+    "tsup": "^9.0.0",
     "typescript": "6.0.3",
     "vitest": "4.1.12",
     "wrangler": "^4.171.0"
