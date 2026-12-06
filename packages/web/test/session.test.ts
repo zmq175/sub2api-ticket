@@ -41,6 +41,17 @@ describe('bootstrapSession', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull()
   })
 
+  it('scrubs the URL before the exchange request is awaited', async () => {
+    setUrl('/?user_id=1&token=abc&theme=dark&src_host=x&src_url=y')
+    let seen = ''
+    const api = vi.fn().mockImplementation(async () => {
+      seen = window.location.search
+      return exchangeResult
+    })
+    await bootstrapSession(window.location, sessionStorage, api)
+    expect(seen).toBe('?theme=dark')
+  })
+
   it('reuses unexpired session without token', async () => {
     setUrl('/?theme=light')
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(exchangeResult))

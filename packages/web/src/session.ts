@@ -42,6 +42,8 @@ export async function bootstrapSession(
   applyUiParams(loc, storage)
   const token = new URLSearchParams(loc.search).get('token')
   if (token) {
+    // Scrub before the (possibly slow) exchange so the token never lingers in the address bar.
+    scrubUrl(loc)
     try {
       const data = await api<SessionData>('/api/auth/exchange', {
         method: 'POST',
@@ -52,8 +54,6 @@ export async function bootstrapSession(
     } catch (e) {
       const code = (e as { code?: string }).code
       return code ? { error: 'EXCHANGE_FAILED', code } : { error: 'EXCHANGE_FAILED' }
-    } finally {
-      scrubUrl(loc)
     }
   }
   const existing = readSession(storage)

@@ -39,6 +39,24 @@ describe('api', () => {
     expect(window.location.pathname).toBe('/session-error')
   })
 
+  it('maps a request timeout to NETWORK_TIMEOUT', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_u: string, init: RequestInit) => {
+        return new Promise((_res, rej) => {
+          init.signal?.addEventListener('abort', () =>
+            rej(new DOMException('aborted', 'AbortError')),
+          )
+        })
+      }),
+    )
+    const p = api('/api/me').catch((e) => e)
+    await vi.advanceTimersByTimeAsync(15_001)
+    expect(await p).toMatchObject({ status: 0, code: 'NETWORK_TIMEOUT' })
+    vi.useRealTimers()
+  })
+
   it('throws ApiError with code for other errors', async () => {
     mockFetch(409, { error: { code: 'TOO_MANY_OPEN', message: 'full' } })
     await expect(api('/api/tickets', { method: 'POST', body: '{}' })).rejects.toMatchObject({

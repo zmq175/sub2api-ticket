@@ -1,5 +1,7 @@
 import { clearSession, readSession } from './session'
 
+const REQUEST_TIMEOUT_MS = 15_000
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -27,12 +29,18 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   if (s) headers.set('Authorization', `Bearer ${s.session}`)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   let res: Response
+  let text: string
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
   try {
-    res = await fetch(path, { ...init, headers })
+    res = await fetch(path, { ...init, headers, signal: ctrl.signal })
+    text = await res.text()
   } catch {
+    if (ctrl.signal.aborted) throw new ApiError(0, 'NETWORK_TIMEOUT', 'Request timed out')
     throw new ApiError(0, 'NETWORK_ERROR', 'Network error')
+  } finally {
+    clearTimeout(timer)
   }
-  const text = await res.text()
   let json: unknown = null
   try {
     json = text ? JSON.parse(text) : null
