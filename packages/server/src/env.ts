@@ -41,6 +41,14 @@ const schema = z.object({
   /** Node only: behind a reverse proxy, key per-IP limits on the rightmost X-Forwarded-For hop. */
   TRUST_PROXY: boolFlag('false'),
   LOG_LEVEL: z.preprocess(emptyToUndef, z.enum(['debug', 'info', 'warn', 'error']).default('info')),
+  /**
+   * Node only: scheduler tick. At the default (60000) jobs run on wall-clock minutes; any other
+   * value counts ticks as minutes (tests and advanced tuning). Workers use the cron trigger.
+   */
+  SCHEDULER_INTERVAL_MS: z.preprocess(
+    emptyToUndef,
+    z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+  ),
 })
 
 const S3_REQUIRED = [

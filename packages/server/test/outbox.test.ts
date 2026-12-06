@@ -1,0 +1,660 @@
+import { afterAll, describe, expect, test } from 'vitest'
+import { NODE_MAIL_CAPABILITIES } from '../src/deps'
+import {
+  coalesceNotifications,
+  deliverOutbox,
+  MAX_ATTEMPTS,
+  SKIPPED_OUTBOX_ID,
+} from '../src/domain/outbox'
+import { uuidv7 } from '../src/ids'
+import { sealSecret } from '../src/security/secret-box'
+import { verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
+import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
+
+afterAll(closeAll)
+
+// biome-ignore lint/suspicious/noExplicitAny: test helper for loosely-typed JSON
+const j = async (r: Response): Promise<any> => r.json()
+
+const MIN = 60_000
+
+function must<T>(v: T | null | undefined): T {
+  if (v === null || v === undefined) throw new Error('expected a value')
+  return v
+}
+const API_KEY = 're_live_SECRET_KEY_123456'
+const RESEND = 'https://api.resend.com/emails'
+
+interface ResendCall {
+  from: string
+  to: string[]
+  subject: string
+  html: string
+  text: string
+  headers: Record<string, string>
+}
+
+describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
+  async function setup({ coalesceSeconds = 120 }: { coalesceSeconds?: number } = {}) {
+    const c = await createTestContext({
+      dialect: d,
+      mailCapabilities: { ...NODE_MAIL_CAPABILITIES, cloudflare: true },
+    })
+    // Resend is faked at the fetch seam: every other URL still goes to the fake sub2api.
+    const calls: ResendCall[] = []
+    let respond: () => Response = () => Response.json({ id: `re-${calls.length}` })
+    const passthrough = c.deps.fetch
+    c.deps.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url !== RESEND) return passthrough(input, init)
+      calls.push(JSON.parse(String(init?.body)))
+      return respond()
+    }
+    const user = await loginAs(c, { id: 10, email: 'u@x.com' })
+    const agent = await loginAs(c, { id: 12, email: 'a@x.com', role: 'agent' })
+    const categoryId = await seedCategory(c)
+    const putSetting = async (key: string, value: unknown) => {
+      const now = c.deps.now()
+      const valueJson = JSON.stringify(value)
+      await c.db
+        .insertInto('settings')
+        .values({ key, valueJson, updatedAt: now })
+        .onConflict((oc) => oc.column('key').doUpdateSet({ valueJson, updatedAt: now }))
+        .execute()
+    }
+    const sealed = await sealSecret(c.deps.env.APP_SECRET, API_KEY)
+    const emailConfig = {
+      enabled: true,
+      provider: 'resend',
+      fromName: 'Support',
+      fromAddress: 'support@x.com',
+      replyTo: '',
+      smtp: null,
+      resendApiKeySealed: sealed,
+    }
+    const setEmail = (patch: Record<string, unknown> = {}) =>
+      putSetting('email', { ...emailConfig, ...patch })
+    await setEmail()
+    const notif = {
+      linksEnabled: true,
+      coalesceSeconds,
+      siteName: 'Help Desk',
+      openInSiteUrl: 'https://sub2api.test/tickets',
+      defaultLocale: 'en',
+    }
+    const setNotif = (patch: Record<string, unknown> = {}) =>
+      putSetting('email.notifications', { ...notif, ...patch })
+    await setNotif()
+    const req = (s: { session: string }, method: string, path: string, body?: unknown) =>
+      c.app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${s.session}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    const create = async (subject = 'Help') => {
+      const r = await req(user, 'POST', '/api/tickets', { subject, categoryId, body: 'first' })
+      expect(r.status).toBe(201)
+      return (await j(r)) as { id: string; number: number }
+    }
+    const reply = async (s: { session: string }, number: number, body: string, extra = {}) => {
+      const r = await req(s, 'POST', `/api/tickets/${number}/messages`, { body, ...extra })
+      expect(r.status).toBe(201)
+    }
+    const outbox = async () =>
+      (
+        await c.db
+          .selectFrom('emailOutbox')
+          .selectAll()
+          .orderBy('createdAt')
+          .orderBy('id')
+          .execute()
+      ).map((r) => ({
+        ...r,
+        attempts: Number(r.attempts),
+        nextAttemptAt: r.nextAttemptAt === null ? null : Number(r.nextAttemptAt),
+        headers: JSON.parse(r.headersJson) as Record<string, string>,
+      }))
+    const mailsTo = async (recipientId: string) =>
+      (await outbox()).filter((r) => r.recipientId === recipientId)
+    let clock = c.deps.now()
+    const setTime = (t: number) => {
+      c.advance(t - clock)
+      clock = t
+    }
+    const advance = (ms: number) => setTime(clock + ms)
+    return {
+      ...c,
+      user,
+      agent,
+      calls,
+      setRespond: (f: () => Response) => {
+        respond = f
+      },
+      setEmail,
+      setNotif,
+      req,
+      create,
+      reply,
+      outbox,
+      mailsTo,
+      setTime,
+      advance,
+      now: () => clock,
+    }
+  }
+
+  /** Inserts a ready-to-send outbox row directly. */
+  async function pendingRow(c: Awaited<ReturnType<typeof setup>>, patch = {}) {
+    const id = uuidv7()
+    const now = c.deps.now()
+    await c.db
+      .insertInto('emailOutbox')
+      .values({
+        id,
+        kind: 'agent_replied',
+        ticketId: null,
+        recipientId: c.user.userId,
+        toEmail: 'u@x.com',
+        locale: 'en',
+        subject: 'Hello',
+        textBody: 'text',
+        htmlBody: '<p>html</p>',
+        headersJson: JSON.stringify({ References: '<ticket-x@tickets.test>' }),
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: now,
+        leaseUntil: null,
+        lastError: null,
+        providerMessageId: null,
+        createdAt: now,
+        sentAt: null,
+        updatedAt: now,
+        ...patch,
+      })
+      .execute()
+    return id
+  }
+
+  const rowById = async (c: Awaited<ReturnType<typeof setup>>, id: string) =>
+    must((await c.outbox()).find((r) => r.id === id))
+
+  test('coalesces per recipient and ticket within the window', async () => {
+    const c = await setup()
+    const t = await c.create()
+    const t0 = c.now()
+    await c.reply(c.agent, t.number, 'one')
+    c.setTime(t0 + 30_000)
+    await c.reply(c.agent, t.number, 'two <img src=x onerror=alert(1)>')
+    c.setTime(t0 + 90_000)
+    await c.reply(c.agent, t.number, 'three')
+
+    c.setTime(t0 + 119_000)
+    await coalesceNotifications(c.deps)
+    expect(await c.mailsTo(c.user.userId)).toHaveLength(0)
+
+    c.setTime(t0 + 120_000)
+    await coalesceNotifications(c.deps)
+    const first = await c.mailsTo(c.user.userId)
+    expect(first).toHaveLength(1)
+    const m1 = must(first[0])
+    // the recipient's own locale (set at sign-in) wins over defaultLocale
+    expect(m1).toMatchObject({
+      kind: 'digest',
+      status: 'pending',
+      toEmail: 'u@x.com',
+      locale: 'zh',
+    })
+    expect(m1.nextAttemptAt).toBe(t0 + 120_000)
+    for (const s of ['one', 'two', 'three']) expect(m1.textBody).toContain(s)
+    expect(m1.htmlBody).not.toContain('<img')
+    expect(m1.htmlBody).toContain('&lt;img')
+
+    c.setTime(t0 + 240_000)
+    await c.reply(c.agent, t.number, 'four')
+    c.setTime(t0 + 359_000)
+    await coalesceNotifications(c.deps)
+    expect(await c.mailsTo(c.user.userId)).toHaveLength(1)
+    c.setTime(t0 + 360_000)
+    await coalesceNotifications(c.deps)
+    const both = await c.mailsTo(c.user.userId)
+    expect(both).toHaveLength(2)
+    const m2 = must(both[1])
+    // a single event uses its own template
+    expect(m2.kind).toBe('agent_replied')
+    expect(m2.textBody).toContain('four')
+    expect(m2.headers.References).toBe(`<ticket-${t.id}@tickets.test>`)
+    expect(m2.headers.References).toBe(m1.headers.References)
+    expect(m2.headers['In-Reply-To']).toBe(m1.headers['In-Reply-To'])
+
+    // Message-ID is per outbox row; threading headers are per ticket
+    await deliverOutbox(c.deps)
+    const sent = c.calls.filter((x) => x.to[0] === 'u@x.com')
+    expect(sent).toHaveLength(2)
+    expect(sent.map((x) => x.headers['Message-ID']).sort()).toEqual(
+      [`<${m1.id}@tickets.test>`, `<${m2.id}@tickets.test>`].sort(),
+    )
+    expect(new Set(sent.map((x) => x.headers.References)).size).toBe(1)
+  })
+
+  test('different recipients and tickets are separate mails', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const a = await c.create('A')
+    const b = await c.create('B')
+    await c.reply(c.agent, a.number, 'to A')
+    await c.reply(c.agent, b.number, 'to B')
+    expect(await coalesceNotifications(c.deps)).toEqual({ created: 4, skipped: 0 })
+    const rows = await c.outbox()
+    const pairs = rows.map((r) => `${r.recipientId}/${r.ticketId}`)
+    expect(new Set(pairs).size).toBe(4)
+    expect(pairs.sort()).toEqual(
+      [
+        `${c.agent.userId}/${a.id}`,
+        `${c.agent.userId}/${b.id}`,
+        `${c.user.userId}/${a.id}`,
+        `${c.user.userId}/${b.id}`,
+      ].sort(),
+    )
+  })
+
+  test('coalesceSeconds=0 mails on next run', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'quick')
+    // no locale of their own: defaultLocale
+    await c.db.updateTable('users').set({ locale: null }).where('id', '=', c.user.userId).execute()
+    await coalesceNotifications(c.deps)
+    const mails = await c.mailsTo(c.user.userId)
+    expect(mails).toHaveLength(1)
+    expect(mails[0]).toMatchObject({
+      locale: 'en',
+      subject: expect.stringContaining('[Help Desk]'),
+    })
+    // nothing left to claim
+    expect(await coalesceNotifications(c.deps)).toEqual({ created: 0, skipped: 0 })
+  })
+
+  test('large groups are claimed in chunks and stay one mail', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    const now = c.deps.now()
+    await c.db
+      .insertInto('notificationEvents')
+      .values(
+        Array.from({ length: 60 }, (_, i) => ({
+          id: uuidv7(),
+          ticketId: t.id,
+          recipientId: c.user.userId,
+          kind: 'agent_replied',
+          actorId: c.agent.userId,
+          messageId: null,
+          payloadJson: JSON.stringify({
+            messageId: null,
+            actorName: 'agent',
+            excerpt: `update ${i}`,
+            fromStatus: 'open',
+            toStatus: 'in_progress',
+          }),
+          createdAt: now,
+          outboxId: null,
+        })),
+      )
+      .execute()
+    await coalesceNotifications(c.deps)
+    const mails = await c.mailsTo(c.user.userId)
+    expect(mails).toHaveLength(1)
+    const mail = must(mails[0])
+    expect(mail.textBody).toContain('update 59')
+    const claimed = await c.db
+      .selectFrom('notificationEvents')
+      .select('id')
+      .where('outboxId', '=', mail.id)
+      .execute()
+    expect(claimed).toHaveLength(60)
+  })
+
+  test('concurrent coalesce claims once', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'one')
+    await c.reply(c.agent, t.number, 'two')
+    let inner: { created: number; skipped: number } | undefined
+    const outer = await coalesceNotifications(
+      c.deps,
+      { limitGroups: 1 },
+      {
+        afterRead: async () => {
+          if (inner) return
+          inner = { created: 0, skipped: 0 }
+          inner = await coalesceNotifications(c.deps)
+        },
+      },
+    )
+    expect(inner?.created).toBeGreaterThanOrEqual(1)
+    expect(outer).toEqual({ created: 0, skipped: 1 })
+    expect(await c.mailsTo(c.user.userId)).toHaveLength(1)
+    // no event is claimed by an outbox row that does not exist
+    const orphans = await c.db
+      .selectFrom('notificationEvents as e')
+      .leftJoin('emailOutbox as o', 'o.id', 'e.outboxId')
+      .select('e.id')
+      .where('e.outboxId', 'is not', null)
+      .where('e.outboxId', '!=', SKIPPED_OUTBOX_ID)
+      .where('o.id', 'is', null)
+      .execute()
+    expect(orphans).toEqual([])
+    const unclaimed = await c.db
+      .selectFrom('notificationEvents')
+      .select('id')
+      .where('outboxId', 'is', null)
+      .execute()
+    expect(unclaimed).toEqual([])
+  })
+
+  test('disabled or address-less recipients are claimed without a mail', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'hello')
+    await c.db
+      .updateTable('users')
+      .set({ status: 'disabled' })
+      .where('id', '=', c.user.userId)
+      .execute()
+    const r = await coalesceNotifications(c.deps)
+    expect(r.skipped).toBe(1)
+    expect(await c.mailsTo(c.user.userId)).toHaveLength(0)
+    const ev = await c.db
+      .selectFrom('notificationEvents')
+      .select('outboxId')
+      .where('recipientId', '=', c.user.userId)
+      .execute()
+    expect(ev.map((e) => e.outboxId)).toEqual([SKIPPED_OUTBOX_ID])
+  })
+
+  test('mails carry a valid link code and unsubscribe header; resolved mails have none', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'hi there')
+    await coalesceNotifications(c.deps)
+    const toUser = must((await c.mailsTo(c.user.userId))[0])
+    const toAgent = must((await c.mailsTo(c.agent.userId))[0])
+
+    const link = toUser.textBody.match(/https:\/\/tickets\.test\/t\/(\d+)\?k=([A-Za-z0-9_-]+)/)
+    expect(link?.[1]).toBe(String(t.number))
+    expect(await verifyTicketLink(c.deps.env.APP_SECRET, must(link?.[2]), c.deps.now())).toEqual({
+      ticketId: t.id,
+      userId: c.user.userId,
+    })
+    // valid for 14 days, not longer
+    expect(
+      await verifyTicketLink(
+        c.deps.env.APP_SECRET,
+        must(link?.[2]),
+        c.deps.now() + 14 * 24 * 3600_000 + 1,
+      ),
+    ).toBe('expired')
+    const unsub = toUser.headers['List-Unsubscribe']?.match(
+      /^<https:\/\/tickets\.test\/unsubscribe\?t=([A-Za-z0-9_-]+)>$/,
+    )
+    expect(await verifyUnsubscribe(c.deps.env.APP_SECRET, must(unsub?.[1]))).toEqual({
+      userId: c.user.userId,
+      pref: 'replies',
+    })
+    expect(toUser.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click')
+    expect(toUser.headers['In-Reply-To']).toBe(`<ticket-${t.id}@tickets.test>`)
+
+    // staff get the agent route and their own switch
+    expect(toAgent.kind).toBe('ticket_created')
+    expect(toAgent.textBody).toMatch(new RegExp(`https://tickets\\.test/agent/t/${t.number}\\?k=`))
+    const agentUnsub = toAgent.headers['List-Unsubscribe']?.match(/t=([A-Za-z0-9_-]+)>$/)
+    expect((await verifyUnsubscribe(c.deps.env.APP_SECRET, must(agentUnsub?.[1])))?.pref).toBe(
+      'newTicket',
+    )
+
+    // links switched off: the site URL, no code
+    await c.setNotif({ linksEnabled: false })
+    await c.reply(c.agent, t.number, 'again')
+    await coalesceNotifications(c.deps)
+    const last = must((await c.mailsTo(c.user.userId)).at(-1))
+    expect(last.textBody).toContain('https://sub2api.test/tickets')
+    expect(last.textBody).not.toContain('?k=')
+    await c.setNotif()
+
+    // resolved: no unsubscribe header
+    const r = await c.req(c.agent, 'PATCH', `/api/agent/tickets/${t.number}`, {
+      status: 'resolved',
+    })
+    expect(r.status).toBe(200)
+    await coalesceNotifications(c.deps)
+    const resolved = must(
+      (await c.mailsTo(c.user.userId)).find((m) => m.kind === 'ticket_resolved'),
+    )
+    expect(resolved.headers['List-Unsubscribe']).toBeUndefined()
+    expect(resolved.headers['List-Unsubscribe-Post']).toBeUndefined()
+    expect(resolved.headers.References).toBe(`<ticket-${t.id}@tickets.test>`)
+
+    // delivered with the stored headers and the Message-ID
+    await deliverOutbox(c.deps)
+    const call = must(
+      c.calls.find((x) => x.headers['Message-ID'] === `<${toUser.id}@tickets.test>`),
+    )
+    expect(call.headers).toMatchObject({
+      'Message-ID': `<${toUser.id}@tickets.test>`,
+      'In-Reply-To': `<ticket-${t.id}@tickets.test>`,
+      References: `<ticket-${t.id}@tickets.test>`,
+      'List-Unsubscribe': toUser.headers['List-Unsubscribe'],
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    })
+    expect(call.from).toBe('Support <support@x.com>')
+  })
+
+  test('retries with backoff and gives up after 6', async () => {
+    const c = await setup()
+    const id = await pendingRow(c)
+    c.setRespond(() =>
+      Response.json({ message: `upstream broke for key ${API_KEY}` }, { status: 500 }),
+    )
+    const offsets: number[] = []
+    // MAX_ATTEMPTS retries: the first send plus 6 retries, waiting 2…64 minutes in between
+    for (let i = 1; i <= MAX_ATTEMPTS + 1; i++) {
+      const res = await deliverOutbox(c.deps)
+      const row = await rowById(c, id)
+      expect(row.attempts).toBe(i)
+      if (i <= MAX_ATTEMPTS) {
+        expect(res).toEqual({ sent: 0, retried: 1, failed: 0 })
+        expect(row.status).toBe('pending')
+        offsets.push((must(row.nextAttemptAt) - c.now()) / MIN)
+        // not due yet
+        c.setTime(must(row.nextAttemptAt) - 1)
+        expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+        c.setTime(must(row.nextAttemptAt))
+      } else {
+        expect(res).toEqual({ sent: 0, retried: 0, failed: 1 })
+        expect(row.status).toBe('failed')
+        expect(row.nextAttemptAt).toBeNull()
+      }
+    }
+    expect(offsets).toEqual([2, 4, 8, 16, 32, 64])
+    const failed = await rowById(c, id)
+    expect(failed.lastError).toContain('resend rejected the message (500')
+    expect(failed.lastError).not.toContain(API_KEY)
+    expect(must(failed.lastError).length).toBeLessThanOrEqual(500)
+
+    // admin resend → pending again, then sent
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    const r = await c.req(admin, 'POST', `/api/admin/email/outbox/${id}/resend`)
+    expect(r.status).toBe(200)
+    expect(await j(r)).toMatchObject({ id, status: 'pending', attempts: 0, nextAttemptAt: c.now() })
+    c.setRespond(() => Response.json({ id: 'prov-1' }))
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
+    const sent = await rowById(c, id)
+    expect(sent).toMatchObject({ status: 'sent', providerMessageId: 'prov-1', lastError: null })
+    expect(Number(sent.sentAt)).toBe(c.now())
+    const audit = await c.db
+      .selectFrom('auditLogs')
+      .selectAll()
+      .where('action', '=', 'email.outbox.resend')
+      .execute()
+    expect(audit.map((a) => a.targetId)).toEqual([id])
+  })
+
+  test('backoff follows the attempt count and stops at MAX_ATTEMPTS', async () => {
+    const c = await setup()
+    const id = await pendingRow(c, { attempts: 6 })
+    c.setRespond(() => Response.json({ message: 'down' }, { status: 503 }))
+    // a 7th failure exhausts the 6 retries: failed
+    await deliverOutbox(c.deps)
+    expect((await rowById(c, id)).status).toBe('failed')
+    expect(await rowById(c, id)).toMatchObject({ attempts: 7, nextAttemptAt: null })
+    const id2 = await pendingRow(c, { attempts: 5 })
+    await deliverOutbox(c.deps)
+    const row = await rowById(c, id2)
+    expect(row.status).toBe('pending')
+    expect((must(row.nextAttemptAt) - c.now()) / MIN).toBe(64)
+  })
+
+  test('permanent errors fail fast', async () => {
+    const c = await setup()
+    const id = await pendingRow(c)
+    c.setRespond(() => Response.json({ message: 'invalid to' }, { status: 422 }))
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 1 })
+    expect(await rowById(c, id)).toMatchObject({ status: 'failed', attempts: 1 })
+
+    // a stored provider this runtime cannot use fails each row and does not crash the run
+    await c.setEmail({ provider: 'cloudflare' })
+    const a = await pendingRow(c)
+    const b = await pendingRow(c)
+    // (createTestContext wires no cloudflareSend)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 2 })
+    for (const x of [a, b]) {
+      expect(await rowById(c, x)).toMatchObject({
+        status: 'failed',
+        lastError: 'transport not available in this runtime',
+      })
+    }
+  })
+
+  test('stale sending rows are released', async () => {
+    const c = await setup()
+    const stale = await pendingRow(c, { status: 'sending', leaseUntil: c.now() - 1 })
+    const live = await pendingRow(c, { status: 'sending', leaseUntil: c.now() + MIN })
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
+    expect((await rowById(c, stale)).status).toBe('sent')
+    expect((await rowById(c, live)).status).toBe('sending')
+  })
+
+  test('disabled config pauses delivery without losing mail', async () => {
+    const c = await setup()
+    const id = await pendingRow(c)
+    await c.setEmail({ enabled: false })
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    const row = await rowById(c, id)
+    expect(row).toMatchObject({ status: 'pending', attempts: 0, leaseUntil: null })
+    expect(row.nextAttemptAt).toBe(c.now() + 15 * MIN)
+    expect(c.calls).toHaveLength(0)
+
+    await c.setEmail()
+    c.advance(15 * MIN)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
+    expect((await rowById(c, id)).status).toBe('sent')
+  })
+
+  test('deliver honours the per-run limit, oldest due first', async () => {
+    const c = await setup()
+    const a = await pendingRow(c, { nextAttemptAt: c.now() - 2 })
+    const b = await pendingRow(c, { nextAttemptAt: c.now() - 1 })
+    expect(await deliverOutbox(c.deps, { limit: 1 })).toEqual({ sent: 1, retried: 0, failed: 0 })
+    expect((await rowById(c, a)).status).toBe('sent')
+    expect((await rowById(c, b)).status).toBe('pending')
+  })
+
+  test('healthz reports email state without failing ok', async () => {
+    const c = await setup()
+    const health = async () => {
+      const r = await c.app.request('/healthz')
+      expect(r.status).toBe(200)
+      return j(r)
+    }
+    await c.setEmail({ enabled: false })
+    expect(await health()).toEqual({ ok: true, db: true, storage: true, email: 'disabled' })
+    await c.setEmail()
+    expect((await health()).email).toBe('ok')
+
+    await pendingRow(c)
+    c.setRespond(() => Response.json({ message: 'down' }, { status: 503 }))
+    await deliverOutbox(c.deps)
+    expect(await health()).toEqual({ ok: true, db: true, storage: true, email: 'failing' })
+    // persisted for other processes / isolates
+    const stored = await c.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'email_health')
+      .executeTakeFirstOrThrow()
+    expect(JSON.parse(stored.valueJson).lastErrorAt).toBe(c.now())
+
+    c.setRespond(() => Response.json({ id: 'ok' }))
+    await pendingRow(c)
+    await deliverOutbox(c.deps)
+    expect((await health()).email).toBe('ok')
+  })
+
+  test('admin outbox list filters, pages and resends', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    const t = await c.create()
+    const ids: string[] = []
+    for (const status of ['failed', 'sent', 'pending', 'sending']) {
+      c.advance(1000)
+      ids.push(await pendingRow(c, { status, ticketId: t.id, kind: 'digest' }))
+    }
+    const list = async (q: string) => {
+      const r = await c.req(admin, 'GET', `/api/admin/email/outbox${q}`)
+      expect(r.status).toBe(200)
+      return j(r)
+    }
+    const all = await list('?status=&page=1&pageSize=20')
+    expect(all.total).toBe(4)
+    // newest first
+    expect(all.items.map((x: { id: string }) => x.id)).toEqual([...ids].reverse())
+    expect(all.items[0]).toEqual({
+      id: ids[3],
+      toEmail: 'u@x.com',
+      subject: 'Hello',
+      kind: 'digest',
+      ticketNumber: t.number,
+      status: 'sending',
+      attempts: 0,
+      lastError: null,
+      nextAttemptAt: expect.any(Number),
+      createdAt: expect.any(Number),
+      sentAt: null,
+    })
+    expect((await list('')).total).toBe(4)
+    const failed = await list('?status=failed')
+    expect(failed.total).toBe(1)
+    expect(failed.items[0].id).toBe(ids[0])
+    const page2 = await list('?page=2&pageSize=3')
+    expect(page2.total).toBe(4)
+    expect(page2.items.map((x: { id: string }) => x.id)).toEqual([ids[0]])
+    expect((await c.req(admin, 'GET', '/api/admin/email/outbox?status=bogus')).status).toBe(400)
+
+    // a row being sent right now is left alone (no-op, current state returned)
+    const busy = await c.req(admin, 'POST', `/api/admin/email/outbox/${ids[3]}/resend`)
+    expect(busy.status).toBe(200)
+    expect(await j(busy)).toMatchObject({ id: ids[3], status: 'sending' })
+    // sent rows can be sent again
+    const again = await c.req(admin, 'POST', `/api/admin/email/outbox/${ids[1]}/resend`)
+    expect(await j(again)).toMatchObject({ status: 'pending', attempts: 0, sentAt: null })
+    const missing = await c.req(admin, 'POST', `/api/admin/email/outbox/${uuidv7()}/resend`)
+    expect(missing.status).toBe(404)
+    expect((await j(missing)).error.code).toBe('OUTBOX_NOT_FOUND')
+    const audits = await c.db
+      .selectFrom('auditLogs')
+      .select('targetId')
+      .where('action', '=', 'email.outbox.resend')
+      .execute()
+    expect(audits.map((a) => a.targetId)).toEqual([ids[1]])
+
+    // staff who are not admins cannot see the outbox
+    expect((await c.req(c.agent, 'GET', '/api/admin/email/outbox')).status).toBe(403)
+  })
+})

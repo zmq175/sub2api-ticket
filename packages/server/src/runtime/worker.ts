@@ -118,7 +118,7 @@ export default {
     for (const [k, v] of Object.entries(securityHeaderValues(origin))) out.headers.set(k, v)
     return out
   },
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
     let deps: AppDeps
     try {
       deps = getApp(env).deps
@@ -127,6 +127,8 @@ export default {
       logMisconfig(err)
       return
     }
-    ctx.waitUntil(runScheduledJobs(deps))
+    // Cron runs every minute; scheduledTime picks the jobs due this minute. Cron invocations may
+    // run up to 15 min of wall time; one run delivers at most 10 mails × 45 s deadline.
+    ctx.waitUntil(runScheduledJobs(deps, controller.scheduledTime))
   },
 }

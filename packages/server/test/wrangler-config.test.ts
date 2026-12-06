@@ -51,8 +51,8 @@ describe('wrangler.jsonc', () => {
     ])
   })
 
-  test('declares cron trigger and R2 binding', () => {
-    expect(config.triggers).toEqual({ crons: ['*/15 * * * *'] })
+  test('declares a one-minute cron trigger (mail) and R2 binding', () => {
+    expect(config.triggers).toEqual({ crons: ['* * * * *'] })
     expect(config.r2_buckets.map((b: { binding: string }) => b.binding)).toContain('ATTACHMENTS')
   })
 })

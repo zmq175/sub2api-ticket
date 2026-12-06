@@ -19,6 +19,7 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
+import { listOutbox, OutboxQuery, resendOutbox } from '../domain/outbox'
 import { getPrefs, putPrefs, setPref } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
 import type { UserRow } from '../domain/users'
@@ -216,4 +217,11 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
       renderTemplate(body, sampleVars(t.kind, t.locale), { kind: t.kind, locale: t.locale }),
     )
   })
+
+  api.get('/admin/email/outbox', auth, admin, async (c) =>
+    c.json(await listOutbox(deps, OutboxQuery.parse(c.req.query()))),
+  )
+  api.post('/admin/email/outbox/:id/resend', auth, admin, async (c) =>
+    c.json(await resendOutbox(deps, c.get('user').id, c.req.param('id'))),
+  )
 }

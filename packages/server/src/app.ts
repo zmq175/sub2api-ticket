@@ -5,6 +5,7 @@ import { sql } from 'kysely'
 import { ZodError } from 'zod'
 import { registerAuthRoutes } from './auth/routes'
 import type { AppDeps } from './deps'
+import { emailHealthState } from './domain/outbox'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
@@ -23,7 +24,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
 
   app.get('/healthz', async (c) => {
     // Both checks always run so the response (and logs) show every failing dependency.
-    const [db, storage] = await Promise.all([
+    const [db, storage, email] = await Promise.all([
       sql`select 1`.execute(deps.db).then(
         () => true,
         (err) => {
@@ -38,9 +39,14 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
           return false
         },
       ),
+      // Informational only: never affects `ok` or the status code.
+      emailHealthState(deps).catch((err) => {
+        deps.logger.error('healthz email check failed', { err })
+        return 'failing' as const
+      }),
     ])
     const ok = db && storage
-    return c.json({ ok, db, storage }, ok ? 200 : 503)
+    return c.json({ ok, db, storage, email }, ok ? 200 : 503)
   })
 
   const api = new Hono()

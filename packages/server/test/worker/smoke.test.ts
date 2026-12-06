@@ -313,7 +313,10 @@ describe('workers runtime (D1)', () => {
   test('worker entry serves healthz and api 404 through the app', async () => {
     const r = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
     expect(r.status).toBe(200)
-    expect(await j(r)).toEqual({ ok: true, db: true, storage: true })
+    const body = await j(r)
+    expect(body).toMatchObject({ ok: true, db: true, storage: true })
+    // earlier tests in this file may have switched email on; the field is informational only
+    expect(['disabled', 'ok']).toContain(body.email)
     const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
     expect(r2.status).toBe(404)
   })

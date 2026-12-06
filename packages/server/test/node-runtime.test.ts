@@ -181,7 +181,7 @@ describe('node runtime', () => {
     await expect(fetch(`${s.url}/healthz`)).rejects.toThrow()
   })
 
-  test('runs scheduled jobs 60s after start (purging old orphans) and stops on close', async () => {
+  test('runs scheduled jobs from SCHEDULER_INTERVAL_MS (purging old orphans) and stops on close', async () => {
     const p = join(dir, 'sched.db')
     const seed = new BetterSqlite3(p)
     const old = Date.now() - 49 * 3600 * 1000
@@ -205,8 +205,10 @@ describe('node runtime', () => {
     insert('a2', '00000000-0000-0000-0000-000000000002')
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] })
     try {
-      const s = await startNodeServer(env(p), { webDist })
-      await vi.advanceTimersByTimeAsync(60_000)
+      // A non-default interval counts ticks as minutes: the first tick (minute 0) runs every job,
+      // including the 15-minute purge, independent of the wall clock.
+      const s = await startNodeServer({ ...env(p), SCHEDULER_INTERVAL_MS: 1000 }, { webDist })
+      await vi.advanceTimersByTimeAsync(1000)
       await vi.waitFor(() => expect(count()).toBe(0), { interval: 20, timeout: 5000 })
       await s.close()
       insert('a3', '00000000-0000-0000-0000-000000000003')

@@ -1,8 +1,9 @@
 import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
 import { purgeOrphanAttachments } from '../src/domain/attachments'
 import { sweepRateLimits } from '../src/domain/rate-limit'
+import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
-import { runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
+import { jobs, runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import {
@@ -18,6 +19,7 @@ afterAll(closeAll)
 afterEach(() => vi.useRealTimers())
 
 const HOUR = 3600 * 1000
+const MINUTE = 60_000
 const bytes = new Uint8Array([1, 2, 3])
 
 async function seed(
@@ -180,7 +182,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
   test('the default job list sweeps rate_limits', async () => {
     const c = await createTestContext({ dialect: d })
     await c.db.insertInto('rateLimits').values({ key: 'k', windowStart: 0, count: 1 }).execute()
-    await runScheduledJobs(c.deps)
+    await runScheduledJobs(c.deps, 0)
     expect(await c.db.selectFrom('rateLimits').selectAll().execute()).toEqual([])
     expect(c.logs.some((l) => l.includes('sweepRateLimits') && l.includes('"deleted":1'))).toBe(
       true,
@@ -191,7 +193,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const c = await createTestContext({ dialect: d })
     const u = await loginAs(c, { id: 10, email: 'u@x.com' })
     const old = await seed(c, u.userId, 49)
-    await runScheduledJobs(c.deps)
+    await runScheduledJobs(c.deps, 0)
     expect(await rowExists(c, old.id)).toBe(false)
     expect(
       c.logs.some((l) => l.includes('purgeOrphanAttachments') && l.includes('"deleted":1')),
@@ -206,15 +208,17 @@ describe('scheduled jobs', () => {
     const old = await seed(c, u.userId, 49)
     const ran: string[] = []
     await expect(
-      runScheduledJobs(c.deps, [
+      runScheduledJobs(c.deps, 0, [
         {
           name: 'bad',
+          everyMinutes: 1,
           run: async () => {
             throw new Error('nope')
           },
         },
         {
           name: 'good',
+          everyMinutes: 1,
           run: async () => {
             ran.push('good')
             return {}
@@ -225,34 +229,104 @@ describe('scheduled jobs', () => {
     expect(ran).toEqual(['good'])
     expect(c.logs.some((l) => l.includes('"level":"error"') && l.includes('bad'))).toBe(true)
     // default registry (with the purge) still runs on its own
-    await runScheduledJobs(c.deps)
+    await runScheduledJobs(c.deps, 0)
     expect(await rowExists(c, old.id)).toBe(false)
   })
 
-  test('node scheduler runs after 60s, never overlaps, and stops', async () => {
+  test('scheduler runs minute jobs every tick and purge every 15th', async () => {
+    const c = await createTestContext({ dialect: 'sqlite' })
+    const ran: string[] = []
+    const job = (name: string, everyMinutes: number) => ({
+      name,
+      everyMinutes,
+      run: async () => {
+        ran.push(name)
+        return {}
+      },
+    })
+    const list = [job('coalesce', 1), job('deliver', 1), job('purge', 15)]
+    const base = 1_933_334 * 15 * MINUTE // a multiple of 15 minutes (2025-02-14)
+    const perMinute: string[][] = []
+    for (let m = 0; m < 31; m++) {
+      ran.length = 0
+      // any time inside the minute counts as that minute
+      await runScheduledJobs(c.deps, base + m * MINUTE + 59_999, list)
+      perMinute.push([...ran])
+    }
+    for (const [m, names] of perMinute.entries()) {
+      expect(names).toEqual(
+        m % 15 === 0 ? ['coalesce', 'deliver', 'purge'] : ['coalesce', 'deliver'],
+      )
+    }
+    // the default registry: mail every minute (coalesce before deliver), cleanup every 15
+    expect(jobs.map((j) => [j.name, j.everyMinutes])).toEqual([
+      ['coalesceNotifications', 1],
+      ['deliverOutbox', 1],
+      ['purgeOrphanAttachments', 15],
+      ['sweepRateLimits', 15],
+    ])
+  })
+
+  test('node scheduler at 60s ticks uses the wall clock minute', async () => {
     vi.useFakeTimers()
     const c = await createTestContext({ dialect: 'sqlite' })
-    let calls = 0
+    const ats: number[] = []
+    const s = startNodeScheduler(c.deps, 60_000, async (_d, at) => {
+      ats.push(at)
+    })
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(ats).toEqual([])
+    await vi.advanceTimersByTimeAsync(1_000)
+    c.advance(60_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    s.stop()
+    expect(ats).toEqual([c.deps.now() - 60_000, c.deps.now()])
+  })
+
+  test('node scheduler with a short interval counts ticks as minutes, never overlaps, stops', async () => {
+    vi.useFakeTimers()
+    const c = await createTestContext({ dialect: 'sqlite' })
+    const ats: number[] = []
     let release!: () => void
-    const run = vi.fn(async () => {
-      calls++
+    const run = vi.fn(async (_d: unknown, at: number) => {
+      ats.push(at)
       await new Promise<void>((r) => {
         release = r
       })
     })
     const s = startNodeScheduler(c.deps, 1000, run)
-    await vi.advanceTimersByTimeAsync(59_000)
-    expect(calls).toBe(0)
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(ats).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ats).toEqual([0])
     await vi.advanceTimersByTimeAsync(5_000) // still running: no re-entry
-    expect(calls).toBe(1)
+    expect(ats).toEqual([0])
     release()
     await vi.advanceTimersByTimeAsync(1_000)
-    expect(calls).toBe(2)
+    expect(ats).toEqual([0, MINUTE])
+    release()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(ats).toEqual([0, MINUTE, 2 * MINUTE])
     release()
     s.stop()
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(calls).toBe(2)
+    expect(ats).toHaveLength(3)
+  })
+
+  test('SCHEDULER_INTERVAL_MS defaults to 60000 and is bounded', () => {
+    const base = {
+      SUB2API_BASE_URL: 'https://s.test',
+      PUBLIC_URL: 'https://t.test',
+      APP_SECRET: 'x'.repeat(32),
+      DB_DRIVER: 'sqlite',
+    }
+    expect(parseEnv(base).SCHEDULER_INTERVAL_MS).toBe(60_000)
+    expect(parseEnv({ ...base, SCHEDULER_INTERVAL_MS: '1000' }).SCHEDULER_INTERVAL_MS).toBe(1000)
+    expect(() => parseEnv({ ...base, SCHEDULER_INTERVAL_MS: '999' })).toThrow(
+      'SCHEDULER_INTERVAL_MS',
+    )
+    expect(() => parseEnv({ ...base, SCHEDULER_INTERVAL_MS: '3600001' })).toThrow(
+      'SCHEDULER_INTERVAL_MS',
+    )
   })
 })

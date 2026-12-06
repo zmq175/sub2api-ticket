@@ -141,7 +141,7 @@ export async function startNodeServer(
       const s = serve({ fetch: app.fetch, port: env.PORT }, () => res(s))
       s.once('error', rej)
     })
-    scheduler = startNodeScheduler(deps)
+    scheduler = startNodeScheduler(deps, env.SCHEDULER_INTERVAL_MS)
   } catch (err) {
     await db.destroy()
     throw err

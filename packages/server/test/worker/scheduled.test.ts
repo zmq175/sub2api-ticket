@@ -38,7 +38,8 @@ describe('worker scheduled()', () => {
 
     const ctx = createExecutionContext()
     await worker.scheduled(
-      createScheduledController({ scheduledTime: now, cron: '*/15 * * * *' }),
+      // a multiple of 15 minutes: the 15-minute cleanup jobs run on this tick
+      createScheduledController({ scheduledTime: 0, cron: '* * * * *' }),
       workerEnv,
       ctx,
     )
@@ -54,5 +55,77 @@ describe('worker scheduled()', () => {
     }>()
     expect(keys.results.map((r) => r.key)).toContain('live')
     expect(keys.results.map((r) => r.key)).not.toContain('stale')
+  })
+
+  test('scheduled delivers a pending mail via fake cloudflare binding', async () => {
+    const now = Date.now()
+    await env.DB.prepare('INSERT INTO settings (key, value_json, updated_at) VALUES (?,?,?)')
+      .bind(
+        'email',
+        JSON.stringify({
+          enabled: true,
+          provider: 'cloudflare',
+          fromName: 'Support',
+          fromAddress: 'support@x.com',
+          replyTo: '',
+          smtp: null,
+          resendApiKeySealed: null,
+        }),
+        now,
+      )
+      .run()
+    const id = '0190a000-0000-7000-8000-0000000000aa'
+    await env.DB.prepare(
+      `INSERT INTO email_outbox (id, kind, to_email, locale, subject, text_body, html_body,
+        headers_json, status, attempts, next_attempt_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+      .bind(
+        id,
+        'agent_replied',
+        'u@x.com',
+        'en',
+        'Hello from the outbox',
+        'text',
+        '<p>html</p>',
+        JSON.stringify({
+          'In-Reply-To': '<ticket-t1@tickets.test>',
+          References: '<ticket-t1@tickets.test>',
+        }),
+        'pending',
+        0,
+        now - 1000,
+        now,
+        now,
+      )
+      .run()
+
+    const sent: { to: string; subject: string; headers: Record<string, string> }[] = []
+    const fakeEmail = {
+      send: async (m: { to: string; subject: string; headers: Record<string, string> }) => {
+        sent.push(m)
+        return { messageId: 'cf-msg-1' }
+      },
+    } as unknown as SendEmail
+    const ctx = createExecutionContext()
+    await worker.scheduled(
+      createScheduledController({ scheduledTime: now, cron: '* * * * *' }),
+      { ...workerEnv, EMAIL: fakeEmail },
+      ctx,
+    )
+    await waitOnExecutionContext(ctx)
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      to: 'u@x.com',
+      subject: 'Hello from the outbox',
+      headers: { References: '<ticket-t1@tickets.test>' },
+    })
+    const row = await env.DB.prepare(
+      'SELECT status, provider_message_id, attempts FROM email_outbox WHERE id = ?',
+    )
+      .bind(id)
+      .first()
+    expect(row).toMatchObject({ status: 'sent', provider_message_id: 'cf-msg-1', attempts: 0 })
   })
 })
