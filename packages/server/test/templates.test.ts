@@ -4,6 +4,7 @@ import { AppError } from '../src/errors'
 import {
   DEFAULT_TEMPLATES,
   escapeMarkdown,
+  markdownListItem,
   renderTemplate,
   sampleVars,
   templateVariables,
@@ -83,12 +84,84 @@ describe('renderTemplate', () => {
     ]) {
       expect(() => renderTemplate(tpl, { 'site.name': 'S' }, { kind: 'test' })).toThrow(AppError)
     }
+    expect.assertions(4)
     try {
       renderTemplate({ subject: 'x', body: '{{bad.var}}' }, baseVars, { kind: 'agent_replied' })
     } catch (e) {
       expect((e as AppError).status).toBe(422)
       expect((e as AppError).code).toBe('TEMPLATE_INVALID')
     }
+  })
+
+  test('user values cannot create headings, code blocks or quote escapes', () => {
+    const r = (v: string, body = '{{ticket.subject}}') =>
+      renderTemplate(
+        { subject: 's', body },
+        { ...baseVars, 'ticket.subject': v, 'reply.excerpt': v },
+        { kind: 'agent_replied' },
+      ).html
+    for (const v of [
+      'Title\n===',
+      'Title\n---',
+      'a\n\n    code',
+      'ok\n# x',
+      '    indented',
+      '\n\n- item',
+    ]) {
+      const html = r(v)
+      expect(html, v).not.toMatch(/<h[1-6]|<pre|<code|<ul|<ol|<li/)
+    }
+    const q = r('line1\n\nATTACKER TEXT', '> {{reply.excerpt}}\n\nTEMPLATE')
+    expect(q).toContain('<blockquote>')
+    expect(q.match(/<blockquote>[\s\S]*<\/blockquote>/)?.[0]).toContain('ATTACKER TEXT')
+  })
+
+  test('bare urls and autolinks in values are not links', () => {
+    for (const v of ['https://evil.com/phish', '<https://evil.com>', 'www.evil.com', 'a@b.com']) {
+      const out = renderTemplate(
+        { subject: 's', body: 'x {{ticket.subject}}' },
+        { ...baseVars, 'ticket.subject': v },
+        { kind: 'agent_replied' },
+      )
+      const content = out.html.slice(out.html.indexOf('x '))
+      expect(content, v).not.toContain('<a ')
+      expect(out.text).toBe(`x ${v}`)
+    }
+  })
+
+  test('text part has no escape backslashes', () => {
+    const out = renderTemplate(
+      { subject: 's', body: '{{ticket.subject}} {{link}}' },
+      { ...baseVars, 'ticket.subject': 'a*b_c [d](e) #f\n=g' },
+      { kind: 'agent_replied' },
+    )
+    expect(out.text).not.toContain('\\')
+    expect(out.text).toBe('a*b_c [d](e) #f =g https://x.com/t/123')
+  })
+
+  test('link must be absolute http(s)', () => {
+    for (const link of [
+      'javascript:alert(1)',
+      '/relative',
+      'https://x.com/a b',
+      'https://x.com/a)b',
+      'https://x.com/<a>',
+      'ftp://x.com',
+    ]) {
+      expect(() =>
+        renderTemplate(
+          { subject: 's', body: '[go]({{link}})' },
+          { ...baseVars, link },
+          { kind: 'agent_replied' },
+        ),
+      ).toThrow()
+    }
+  })
+
+  test('markdownListItem escapes and flattens parts', () => {
+    expect(markdownListItem(['10:02', 'Sam *x*\n# y', 'replied'])).toBe(
+      '- 10:02 · Sam \\*x\\* \\# y · replied',
+    )
   })
 
   test('subject newlines are removed', () => {
@@ -108,7 +181,7 @@ describe('renderTemplate', () => {
       { kind: 'agent_replied' },
     )
     expect(out.subject).toBe('a_b')
-    expect(out.text).toBe('a\\_b https://x.com/t/123')
+    expect(out.text).toBe('a_b https://x.com/t/123')
   })
 
   test('html layout has no external resources', () => {

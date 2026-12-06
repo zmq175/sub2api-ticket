@@ -71,13 +71,29 @@ export function validateTemplate(tpl: TemplateText, kind: TemplateKind): void {
 
 // ---------------------------------------------------------------- rendering
 
-const MD_SPECIAL = new Set([...'\\`*_{}[]()#+-.!|<>~'])
+const MD_SPECIAL = new Set([...'\\`*_{}[]()#+-.!|<>~='])
 
 /** Backslash-escape every Markdown-significant character of a user-supplied value. */
 export function escapeMarkdown(s: string): string {
   let out = ''
   for (const ch of s) out += MD_SPECIAL.has(ch) ? `\\${ch}` : ch
   return out
+}
+
+/** One line, single spaces, trimmed: a value can never start a block (heading, code, quote). */
+export function flattenValue(s: string): string {
+  return s
+    .replace(/[\r\n\t\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * One Markdown list item for the digest `updates` variable. `updates` is substituted raw, so the
+ * caller must build it only from this helper (every part is flattened and escaped).
+ */
+export function markdownListItem(parts: string[]): string {
+  return `- ${parts.map((p) => escapeMarkdown(flattenValue(p))).join(' · ')}`
 }
 
 const HTML_ESC: Record<string, string> = {
@@ -97,6 +113,11 @@ const isHttp = (href: string) => /^https?:\/\//i.test(href.trim())
 const md = new Marked({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    // No bare-URL / <url> autolinks: user text never becomes a link. `[t](url)` still works.
+    url: () => undefined,
+    autolink: () => undefined,
+  },
   renderer: {
     html(token) {
       return escapeHtml(token.text)
@@ -142,17 +163,32 @@ function layout(siteName: string, bodyHtml: string, locale: Locale): string {
 </body></html>`
 }
 
+const SAFE_LINK = /^https?:\/\/[^\s()<>]+$/i
+
+/**
+ * `link` is substituted raw and must be an absolute http(s) URL built by the server; anything else
+ * is a programming error and throws. `updates` is also raw: build it with `markdownListItem`.
+ */
 export function renderTemplate(
   tpl: TemplateText,
   vars: Record<string, string>,
   opts: { kind: TemplateKind; locale?: Locale },
 ): { subject: string; text: string; html: string } {
   validateTemplate({ subject: tpl.subject.replace(/[\r\n]+/g, ' '), body: tpl.body }, opts.kind)
-  const subject = substitute(tpl.subject, vars, (_n, v) => v)
+  if (vars.link !== undefined && !SAFE_LINK.test(vars.link)) {
+    throw new Error(
+      'renderTemplate: link must be an absolute http(s) URL without whitespace or ()<>',
+    )
+  }
+  const subject = substitute(tpl.subject, vars, (_n, v) => flattenValue(v))
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .trim()
-  const text = substitute(tpl.body, vars, (n, v) => (RAW_VARS.has(n) ? v : escapeMarkdown(v)))
-  const bodyHtml = md.parse(text, { async: false })
+  const flat = (n: string, v: string) => (RAW_VARS.has(n) ? v : flattenValue(v))
+  const text = substitute(tpl.body, vars, flat)
+  const markdown = substitute(tpl.body, vars, (n, v) =>
+    RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
+  )
+  const bodyHtml = md.parse(markdown, { async: false })
   return {
     subject,
     text,
