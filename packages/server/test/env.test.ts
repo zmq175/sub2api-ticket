@@ -31,4 +31,13 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...base, APP_SECRET: 'short' })).toThrow(/APP_SECRET/)
     expect(() => parseEnv({ ...base, DB_DRIVER: 'postgres' })).toThrow(/DATABASE_URL/)
   })
+  test('postgres without DATABASE_URL is listed alongside other failures', () => {
+    expect(() => parseEnv({ SUB2API_BASE_URL: 'https://a.co', DB_DRIVER: 'postgres' })).toThrow(
+      /PUBLIC_URL.*APP_SECRET.*DATABASE_URL/,
+    )
+  })
+  test('non-http schemes rejected', () => {
+    expect(() => parseEnv({ ...base, SUB2API_BASE_URL: 'ftp://a.co' })).toThrow(/SUB2API_BASE_URL/)
+    expect(() => parseEnv({ ...base, PUBLIC_URL: 'ftp://a.co' })).toThrow(/PUBLIC_URL/)
+  })
 })
