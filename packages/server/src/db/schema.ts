@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely'
+import type { Generated, Kysely } from 'kysely'
 
 export type Dialect = 'sqlite' | 'postgres' | 'd1'
 
@@ -20,7 +20,7 @@ export interface TeamMembersTable {
   sub2apiUserId: number | null
   emailLower: string | null
   role: string
-  active: number
+  active: Generated<number>
   createdBy: string | null
   createdAt: number
 }
@@ -31,8 +31,8 @@ export interface CategoriesTable {
   nameEn: string
   descriptionZh: string | null
   descriptionEn: string | null
-  sort: number
-  active: number
+  sort: Generated<number>
+  active: Generated<number>
   createdAt: number
   updatedAt: number
 }

@@ -6,6 +6,9 @@ import type { Database, Db } from './schema'
 
 export { createD1Db } from './d1'
 
+// int8 (bigint) arrives as a string by default; timestamps/counters fit in a double.
+pg.types.setTypeParser(20, Number)
+
 export function createSqliteDb(path: string): Db {
   const sqlite = new BetterSqlite3(path)
   sqlite.pragma('journal_mode = WAL')
@@ -17,8 +20,6 @@ export function createSqliteDb(path: string): Db {
 }
 
 export function createPostgresDb(url: string, opts: { searchPath?: string } = {}): Db {
-  // int8 (bigint) arrives as a string by default; timestamps/counters fit in a double.
-  pg.types.setTypeParser(20, Number)
   const pool = new pg.Pool({
     connectionString: url,
     ...(opts.searchPath ? { options: `-c search_path=${opts.searchPath}` } : {}),
