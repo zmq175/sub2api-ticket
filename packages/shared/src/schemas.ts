@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { attachmentIdsSchema } from './attachments'
 import { PRIORITIES, TICKET_STATUSES } from './enums'
 
 const codePointLength = (min: number, max: number) =>
@@ -27,6 +28,7 @@ export const CreateTicketBody = z.object({
   categoryId: z.string(),
   priority: prioritySchema.default('normal'),
   body: bodySchema,
+  attachmentIds: attachmentIdsSchema,
   context: z
     .object({
       apiKeyName: contextString,
@@ -38,11 +40,17 @@ export const CreateTicketBody = z.object({
     .optional(),
 })
 
-export const ReplyBody = z.object({
-  body: bodySchema,
-  kind: z.enum(['public', 'internal']).default('public'),
-  setStatus: z.enum(['in_progress', 'waiting_user', 'resolved']).optional(),
-})
+export const ReplyBody = z
+  .object({
+    body: z.string().max(20000),
+    attachmentIds: attachmentIdsSchema,
+    kind: z.enum(['public', 'internal']).default('public'),
+    setStatus: z.enum(['in_progress', 'waiting_user', 'resolved']).optional(),
+  })
+  .refine((v) => v.body.length >= 1 || v.attachmentIds.length > 0, {
+    message: 'body is required unless attachments are present',
+    path: ['body'],
+  })
 
 export const AgentPatchBody = z
   .object({

@@ -264,7 +264,7 @@ describe.each(dialectsUnderTest())('tickets (%s)', (d) => {
         c.deps,
         { user: agentUser, role: 'agent' },
         t.number,
-        { body: 'late', kind: 'public' },
+        { body: 'late', attachmentIds: [], kind: 'public' },
         {
           // the requester closes after the agent has read the (open) ticket
           afterRead: async () => {
