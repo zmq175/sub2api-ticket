@@ -68,6 +68,14 @@ async function closeTicket() {
   }
 }
 
+// Signed image URLs expire after ~10-15 minutes; refetch the ticket for fresh ones, once per page session.
+let refreshedOnExpiry = false
+async function onExpired() {
+  if (refreshedOnExpiry) return
+  refreshedOnExpiry = true
+  await load()
+}
+
 onMounted(async () => {
   loadCategories().catch(() => {})
   if (agentMode.value) {
@@ -133,7 +141,7 @@ const contextEntries = computed(() =>
             </div>
           </dl>
         </header>
-        <MessageTimeline :messages="messages" />
+        <MessageTimeline :messages="messages" @expired="onExpired" />
         <p v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
           {{ $t('detail.closedNotice') }}
         </p>

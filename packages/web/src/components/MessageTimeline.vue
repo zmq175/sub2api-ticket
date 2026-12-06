@@ -3,9 +3,11 @@ import { useI18n } from 'vue-i18n'
 import { fmtTime } from '../format'
 import type { MessageDto } from '../types'
 import { ui } from '../ui'
+import AttachmentGallery from './AttachmentGallery.vue'
 import MarkdownView from './MarkdownView.vue'
 
 defineProps<{ messages: MessageDto[] }>()
+defineEmits<{ expired: [] }>()
 const { t, te } = useI18n()
 
 const label = (ns: 'status' | 'priority', v: string) => (te(`${ns}.${v}`) ? t(`${ns}.${v}`) : v)
@@ -72,7 +74,8 @@ function eventText(m: MessageDto): string {
           </span>
           <span class="ml-auto">{{ fmtTime(m.createdAt) }}</span>
         </div>
-        <MarkdownView :source="m.body" />
+        <MarkdownView v-if="m.body" :source="m.body" />
+        <AttachmentGallery :attachments="m.attachments ?? []" @expired="$emit('expired')" />
       </div>
     </li>
   </ol>
