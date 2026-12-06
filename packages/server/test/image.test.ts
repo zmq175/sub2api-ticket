@@ -251,6 +251,90 @@ describe('stripMetadata', () => {
     expect(inspectImage(out)).toEqual({ mime: 'image/webp', width: 10, height: 5 })
   })
 
+  test('drops a trailer after EOI (MPF secondary image, motion photo) and ends at EOI', () => {
+    const trailer = cat([0xff, 0xd8], exifApp1({ orientation: null, le: true }), [0xff, 0xd9])
+    const input = cat(jpeg(jfif), trailer, str('MotionPhoto_Data GPSLAT-SENTINEL'))
+    expect(has(input, 'GPSLAT-SENTINEL')).toBe(true)
+    const out = stripMetadata(input, 'image/jpeg')
+    expect(has(out, 'GPSLAT-SENTINEL')).toBe(false)
+    expect(out).toEqual(jpeg(jfif))
+    expect(Array.from(out.subarray(-2))).toEqual([0xff, 0xd9])
+  })
+
+  test('app segments use an allow-list', () => {
+    const mpf = seg(0xe2, cat(str('MPF\0'), str('MM\0*MPF-SENTINEL')))
+    const icc = seg(0xe2, cat(str('ICC_PROFILE\0'), [1, 1, 9, 9]))
+    const jfxx = seg(0xe0, cat(str('JFXX\0'), [0x10, 1, 2]))
+    const avi = seg(0xe0, cat(str('AVI1'), str('APP0-SENTINEL')))
+    const app11 = seg(0xeb, cat(str('JP'), str('JUMBF-SENTINEL')))
+    const app12 = seg(0xec, cat(str('Ducky'), str('APP12-SENTINEL')))
+    const app15 = seg(0xef, str('APP15-SENTINEL'))
+    const notAdobe = seg(0xee, str('Other-APP14-SENTINEL'))
+    const app3 = seg(0xe3, str('APP3-SENTINEL'))
+    const dqt = seg(0xdb, [0, ...new Array(64).fill(1)])
+    const dri = seg(0xdd, u16(4))
+    const out = stripMetadata(
+      jpeg(jfif, jfxx, avi, mpf, icc, app11, app12, app15, notAdobe, app3, dqt, dri),
+      'image/jpeg',
+    )
+    for (const s of ['MPF', 'APP0-', 'JUMBF', 'APP12', 'APP15', 'APP14', 'APP3'])
+      expect(has(out, s)).toBe(false)
+    expect(out).toEqual(jpeg(jfif, jfxx, icc, dqt, dri))
+  })
+
+  test('scan data keeps RST markers, stuffed zeros and fill bytes byte-exact', () => {
+    const scan = cat(
+      [0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0],
+      [0x12, 0xff, 0xd0, 0x34, 0xff, 0x00, 0xff, 0xff, 0xff, 0xd1, 0x56, 0x78],
+      [0xff, 0xff, 0xd9],
+    )
+    const input = cat([0xff, 0xd8], jfif, sof0, scan)
+    expect(stripMetadata(input, 'image/jpeg')).toEqual(input)
+  })
+
+  test('progressive jpeg: metadata between scans is dropped, scans stay intact', () => {
+    const sof2 = seg(0xc2, [8, ...u16(7), ...u16(5), 1, 1, 0x11, 0])
+    const dht = seg(0xc4, [0, ...new Array(16).fill(0)])
+    const scan1 = cat([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0], [1, 2, 0xff, 0x00, 3])
+    const scan2 = cat([0xff, 0xda, 0, 8, 1, 1, 0, 1, 0x3f, 0], [4, 0xff, 0xd3, 5])
+    const xmp = seg(0xe1, cat(str('http://ns.adobe.com/xap/1.0/\0'), str('XMP-SENTINEL')))
+    const com = seg(0xfe, str('COMMENT-SENTINEL'))
+    const input = cat([0xff, 0xd8], jfif, sof2, dht, scan1, xmp, com, dht, scan2, [0xff, 0xd9])
+    const out = stripMetadata(input, 'image/jpeg')
+    expect(has(out, 'XMP-SENTINEL')).toBe(false)
+    expect(has(out, 'COMMENT-SENTINEL')).toBe(false)
+    expect(out).toEqual(cat([0xff, 0xd8], jfif, sof2, dht, scan1, dht, scan2, [0xff, 0xd9]))
+  })
+
+  test('malformed exif is dropped instead of rejecting the image', () => {
+    const bad = [
+      seg(0xe1, cat(str('Exif\0\0'), str('MM'), u16(42), u32(0x1000), [0, 0, 0, 0])),
+      seg(0xe1, cat(str('Exif\0\0'), str('XX'), u16(42), u32(8), [0, 0, 0, 0])),
+      seg(0xe1, cat(str('Exif\0\0'), [1, 2])),
+    ]
+    for (const b of bad) {
+      const out = stripMetadata(jpeg(jfif, b), 'image/jpeg')
+      expect(indexOfSeq(out, [0xff, 0xe1])).toBe(-1)
+      expect(out).toEqual(jpeg(jfif))
+    }
+  })
+
+  test('strips vendor png exif chunk names', () => {
+    const out = stripMetadata(
+      png(pngChunk('exIf', str('EXIF1-SENTINEL')), pngChunk('zxIf', str('EXIF2-SENTINEL'))),
+      'image/png',
+    )
+    expect(has(out, 'SENTINEL')).toBe(false)
+    expect(out).toEqual(png())
+  })
+
+  test('webp output is never larger than the input', () => {
+    const input = webp(vp8xFlags(0x08), vp8, riffChunk('EXIF', [...str('EXIF-SENTINEL')]))
+    const out = stripMetadata(input, 'image/webp')
+    expect(out.length).toBeLessThan(input.length)
+    expect(stripMetadata(webp(vp8), 'image/webp')).toEqual(webp(vp8))
+  })
+
   test('returns gif unchanged', () => {
     const gif = cat(str('GIF89a'), u16(1, true), u16(1, true), [0, 0, 0, 0x3b])
     expect(stripMetadata(gif, 'image/gif')).toEqual(gif)
@@ -279,11 +363,16 @@ describe('stripMetadata', () => {
         cat(str('RIFF'), u32(30, true), str('WEBP'), str('VP8 '), u32(4, true), [1, 2]),
         'image/webp',
       ],
-      // exif with IFD offset out of range
+      // jpeg without EOI
       [
-        jpeg(seg(0xe1, cat(str('Exif\0\0'), str('MM'), u16(42), u32(0x1000), [0, 0, 0, 0]))),
+        cat([0xff, 0xd8], jfif, sof0, [0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0, 1, 2, 3]),
         'image/jpeg',
       ],
+      // png without IEND
+      [cat(PNG_SIG, ihdr, idat), 'image/png'],
+      // webp RIFF size < 4 or larger than the file
+      [cat(str('RIFF'), u32(2, true), str('WEBP'), vp8), 'image/webp'],
+      [cat(str('RIFF'), u32(1000, true), str('WEBP'), vp8), 'image/webp'],
     ]
     for (const [bytes, mime] of cases) {
       const t0 = performance.now()

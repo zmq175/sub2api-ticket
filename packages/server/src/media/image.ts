@@ -114,40 +114,64 @@ export function inspectImage(bytes: Uint8Array): ImageInfo | null {
   return { mime, ...size }
 }
 
-function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
-  let o = 0
-  for (const p of parts) {
-    out.set(p, o)
-    o += p.length
+/**
+ * Output assembled from views into the input plus a few small inserted pieces, copied into ONE
+ * buffer sized up front: stripping never holds more than input + output in memory.
+ */
+class Pieces {
+  private parts: Uint8Array[] = []
+  private size = 0
+  add(p: Uint8Array) {
+    if (p.length === 0) return
+    this.parts.push(p)
+    this.size += p.length
   }
-  return out
+  insert(at: number, p: Uint8Array) {
+    this.parts.splice(at, 0, p)
+    this.size += p.length
+  }
+  get count() {
+    return this.parts.length
+  }
+  join(): Uint8Array {
+    const out = new Uint8Array(this.size)
+    let o = 0
+    for (const p of this.parts) {
+      out.set(p, o)
+      o += p.length
+    }
+    return out
+  }
 }
 
 // ---------------------------------------------------------------- JPEG
 
-/** Returns the Exif Orientation (1-8) of an APP1 payload, or null if absent. */
+/** Returns the Exif Orientation (1-8) of an APP1 payload, or null if absent or malformed. */
 function exifOrientation(b: Uint8Array, start: number, end: number): number | null {
-  // payload = "Exif\0\0" + TIFF
-  const t = start + 6
-  if (end - t < 8) throw new ImageCorruptError('exif too short')
-  const order = ascii(b, t, 2)
-  if (order !== 'II' && order !== 'MM') throw new ImageCorruptError('exif byte order')
-  const le = order === 'II'
-  const v = view(b)
-  if (v.getUint16(t + 2, le) !== 42) throw new ImageCorruptError('exif magic')
-  const ifd = t + v.getUint32(t + 4, le)
-  if (ifd + 2 > end) throw new ImageCorruptError('exif ifd offset')
-  const count = v.getUint16(ifd, le)
-  if (ifd + 2 + count * 12 > end) throw new ImageCorruptError('exif ifd entries')
-  for (let i = 0; i < count; i++) {
-    const e = ifd + 2 + i * 12
-    if (v.getUint16(e, le) === 0x0112) {
-      const o = v.getUint16(e + 8, le)
-      return o >= 1 && o <= 8 ? o : null
+  try {
+    // payload = "Exif\0\0" + TIFF
+    const t = start + 6
+    if (end - t < 8) return null
+    const order = ascii(b, t, 2)
+    if (order !== 'II' && order !== 'MM') return null
+    const le = order === 'II'
+    const v = view(b)
+    if (v.getUint16(t + 2, le) !== 42) return null
+    const ifd = t + v.getUint32(t + 4, le)
+    if (ifd + 2 > end) return null
+    const count = v.getUint16(ifd, le)
+    if (ifd + 2 + count * 12 > end) return null
+    for (let i = 0; i < count; i++) {
+      const e = ifd + 2 + i * 12
+      if (v.getUint16(e, le) === 0x0112) {
+        const o = v.getUint16(e + 8, le)
+        return o >= 1 && o <= 8 ? o : null
+      }
     }
+    return null
+  } catch {
+    return null
   }
-  return null
 }
 
 function orientationApp1(orientation: number, bigEndian: boolean): Uint8Array {
@@ -169,67 +193,107 @@ function orientationApp1(orientation: number, bigEndian: boolean): Uint8Array {
   return out
 }
 
+const isApp = (m: number) => m >= 0xe0 && m <= 0xef
+const isStandalone = (m: number) => m === 0x01 || (m >= 0xd0 && m <= 0xd8)
+
+/** APPn allow-list: JFIF/JFXX APP0, ICC APP2, Adobe APP14. Everything else (Exif, XMP, MPF, ...) goes. */
+function keepApp(b: Uint8Array, m: number, payload: number, end: number): boolean {
+  const starts = (sig: string) =>
+    end - payload >= sig.length && ascii(b, payload, sig.length) === sig
+  if (m === 0xe0) return starts('JFIF\0') || starts('JFXX\0')
+  if (m === 0xe2) return starts('ICC_PROFILE\0')
+  if (m === 0xee) return starts('Adobe')
+  return false
+}
+
+/** End (exclusive) of the entropy-coded data starting at `p`: the next real marker. */
+function scanEnd(b: Uint8Array, p: number): number {
+  for (;;) {
+    const i = b.indexOf(0xff, p)
+    if (i < 0 || i + 1 >= b.length) throw new ImageCorruptError('jpeg: missing EOI')
+    const n = b[i + 1] as number
+    if (n === 0x00 || (n >= 0xd0 && n <= 0xd7) || n === 0xff) {
+      // stuffed zero, restart marker or fill byte: still scan data
+      p = n === 0xff ? i + 1 : i + 2
+      continue
+    }
+    return i
+  }
+}
+
 function stripJpeg(b: Uint8Array): Uint8Array {
   const v = view(b)
-  const kept: { marker: number; data: Uint8Array }[] = []
+  const out = new Pieces()
+  out.add(b.subarray(0, 2))
   let orientation: number | null = null
   let bigEndian = false
+  // Where a rebuilt orientation APP1 goes: after SOI, or after an APP0 that directly follows it.
+  let app1At = 1
+  let sawSos = false
   let p = 2
   for (;;) {
-    if (p + 2 > b.length) throw new ImageCorruptError('jpeg: missing SOS')
+    if (p + 2 > b.length)
+      throw new ImageCorruptError(sawSos ? 'jpeg: missing EOI' : 'jpeg: missing SOS')
     if (b[p] !== 0xff) throw new ImageCorruptError('jpeg: bad marker')
     const m = b[p + 1] as number
     if (m === 0xff) {
       p++
       continue
     }
-    if (m === 0xda) break
-    if (m === 0xd9) throw new ImageCorruptError('jpeg: EOI before SOS')
-    if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) {
-      kept.push({ marker: m, data: b.subarray(p, p + 2) })
+    if (m === 0xd9) {
+      if (!sawSos) throw new ImageCorruptError('jpeg: EOI before SOS')
+      out.add(b.subarray(p, p + 2)) // anything after EOI (MPF images, trailers) is dropped
+      break
+    }
+    if (isStandalone(m)) {
+      out.add(b.subarray(p, p + 2))
       p += 2
       continue
     }
     if (p + 4 > b.length) throw new ImageCorruptError('jpeg: truncated segment')
     const len = v.getUint16(p + 2)
-    if (len < 2 || p + 2 + len > b.length) throw new ImageCorruptError('jpeg: segment length')
-    const seg = b.subarray(p, p + 2 + len)
-    if (m === 0xe1 && len >= 8 && ascii(b, p + 4, 6) === 'Exif\0\0') {
-      if (orientation === null) {
-        const o = exifOrientation(b, p + 4, p + 2 + len)
+    const end = p + 2 + len
+    if (len < 2 || end > b.length) throw new ImageCorruptError('jpeg: segment length')
+    let keep: boolean
+    if (isApp(m)) {
+      keep = keepApp(b, m, p + 4, end)
+      if (m === 0xe1 && orientation === null && len >= 8 && ascii(b, p + 4, 6) === 'Exif\0\0') {
+        const o = exifOrientation(b, p + 4, end)
         if (o !== null && o !== 1) {
           orientation = o
           bigEndian = b[p + 10] === 0x4d
         }
       }
-    } else if (m !== 0xe1 && m !== 0xed && m !== 0xfe) {
-      kept.push({ marker: m, data: seg })
+    } else {
+      keep = m !== 0xfe // COM
     }
-    p += 2 + len
-  }
-  const parts: Uint8Array[] = [b.subarray(0, 2)]
-  let inserted = orientation === null
-  for (const [i, s] of kept.entries()) {
-    parts.push(s.data)
-    if (!inserted && i === 0 && s.marker === 0xe0) {
-      parts.push(orientationApp1(orientation as number, bigEndian))
-      inserted = true
+    if (keep) {
+      if (m === 0xe0 && out.count === 1) app1At = 2
+      out.add(b.subarray(p, end))
+    }
+    p = end
+    if (m === 0xda) {
+      sawSos = true
+      const e = scanEnd(b, p)
+      out.add(b.subarray(p, e))
+      p = e
     }
   }
-  if (!inserted) parts.splice(1, 0, orientationApp1(orientation as number, bigEndian))
-  parts.push(b.subarray(p)) // SOS and everything after, verbatim
-  return concat(parts)
+  if (orientation !== null) out.insert(app1At, orientationApp1(orientation, bigEndian))
+  return out.join()
 }
 
 // ---------------------------------------------------------------- PNG
 
-const PNG_DROP = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME'])
+const PNG_DROP = new Set(['eXIf', 'exIf', 'zxIf', 'tEXt', 'zTXt', 'iTXt', 'tIME'])
 
 function stripPng(b: Uint8Array): Uint8Array {
   const v = view(b)
-  const parts: Uint8Array[] = [b.subarray(0, 8)]
+  const out = new Pieces()
+  out.add(b.subarray(0, 8))
   let p = 8
   let first = true
+  let sawEnd = false
   while (p < b.length) {
     if (p + 12 > b.length) throw new ImageCorruptError('png: truncated chunk')
     const len = v.getUint32(p)
@@ -238,20 +302,29 @@ function stripPng(b: Uint8Array): Uint8Array {
     const type = ascii(b, p + 4, 4)
     if (first && type !== 'IHDR') throw new ImageCorruptError('png: first chunk is not IHDR')
     first = false
-    if (!PNG_DROP.has(type)) parts.push(b.subarray(p, end))
+    if (!PNG_DROP.has(type)) out.add(b.subarray(p, end))
     p = end
-    if (type === 'IEND') break // anything after IEND is not part of the image
+    if (type === 'IEND') {
+      sawEnd = true
+      break // anything after IEND is not part of the image
+    }
   }
   if (first) throw new ImageCorruptError('png: no chunks')
-  return concat(parts)
+  if (!sawEnd) throw new ImageCorruptError('png: missing IEND')
+  return out.join()
 }
 
 // ---------------------------------------------------------------- WebP
 
 function stripWebp(b: Uint8Array): Uint8Array {
   const v = view(b)
-  const riffEnd = Math.min(b.length, 8 + v.getUint32(4, true))
-  const chunks: Uint8Array[] = []
+  const riffSize = v.getUint32(4, true)
+  if (riffSize < 4 || 8 + riffSize > b.length) throw new ImageCorruptError('webp: riff size')
+  const riffEnd = 8 + riffSize
+  // Pass 1: validate and size the output, so the result is ONE allocation (<= input size).
+  type Keep = { p: number; dataEnd: number; padded: number; type: string }
+  const keep: Keep[] = []
+  let total = 12
   let p = 12
   while (p < riffEnd) {
     if (p + 8 > riffEnd) throw new ImageCorruptError('webp: truncated chunk')
@@ -259,20 +332,24 @@ function stripWebp(b: Uint8Array): Uint8Array {
     const dataEnd = p + 8 + len
     if (dataEnd > riffEnd) throw new ImageCorruptError('webp: chunk length')
     const type = ascii(b, p, 4)
-    const padded = Math.min(dataEnd + (len & 1), riffEnd)
+    const next = Math.min(dataEnd + (len & 1), riffEnd)
+    const padded = next - p
     if (type !== 'EXIF' && type !== 'XMP ') {
-      const chunk = new Uint8Array(8 + len + (len & 1))
-      chunk.set(b.subarray(p, dataEnd))
-      if (type === 'VP8X' && len >= 1) chunk[8] = (chunk[8] as number) & ~0x0c
-      chunks.push(chunk)
+      keep.push({ p, dataEnd, padded, type })
+      total += padded
     }
-    p = padded
+    p = next
   }
-  const body = concat(chunks)
-  const out = new Uint8Array(12 + body.length)
+  // Pass 2: copy (pad bytes are 0 in the fresh buffer).
+  const out = new Uint8Array(total)
   out.set(b.subarray(0, 12))
-  new DataView(out.buffer).setUint32(4, out.length - 8, true)
-  out.set(body, 12)
+  new DataView(out.buffer).setUint32(4, total - 8, true)
+  let o = 12
+  for (const k of keep) {
+    out.set(b.subarray(k.p, k.dataEnd), o)
+    if (k.type === 'VP8X' && k.dataEnd > k.p + 8) out[o + 8] = (out[o + 8] as number) & ~0x0c
+    o += k.padded
+  }
   return out
 }
 
