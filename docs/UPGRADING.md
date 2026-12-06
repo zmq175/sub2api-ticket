@@ -39,7 +39,11 @@ permanent errors for one message (for example the recipient is rejected with SMT
 retried. Configuration problems (wrong SMTP password or API key, TLS or certificate errors, an
 unreachable server, a secret that can no longer be decrypted) do not fail any mail: delivery
 **pauses**, the waiting mails keep their attempts, the delivery log shows the error on the mail that
-hit it, and sending resumes on its own within a minute of the settings being fixed. Agents and admins choose which notifications they get under **Notification
+hit it, and sending resumes on its own within a minute of the settings being fixed. Mail that is
+still undelivered 14 days after it was queued is not sent any more: it is marked failed with
+"expired" (the access links in it have expired too). It can still be re-sent from the delivery log;
+the sign-in-free link in it then no longer works, and the recipient is offered "Open in site"
+instead. Agents and admins choose which notifications they get under **Notification
 preferences**; requesters use the checkbox on a ticket or the unsubscribe link in the mail.
 "Resolved" mails are always sent.
 
@@ -169,7 +173,9 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
 可以在这里逐封重发，也可以点 **全部失败重发** 一次重新排队。投递失败会退避重试（共 6 次，约一小时
 内）；针对单封邮件的永久性错误（例如收件人被 SMTP 550 拒绝）不重试。配置问题（SMTP 密码或 API Key
 错误、TLS 或证书错误、服务器连不上、密钥无法解密）不会让任何邮件失败：投递会**暂停**，排队的邮件
-不消耗重试次数，投递记录里遇到错误的那封会显示原因；配置修好后一分钟内自动恢复发送。客服和管理员在 **通知偏好** 中选择接收
+不消耗重试次数，投递记录里遇到错误的那封会显示原因；配置修好后一分钟内自动恢复发送。排队超过 14 天仍未送达的邮件不再发送，标为失败并注明
+"expired"（其中的访问链接也已过期）；它仍可在投递记录里重发，但里面的免登录链接已失效，收件人会
+看到"在站内打开"按钮。客服和管理员在 **通知偏好** 中选择接收
 哪些通知；提交人可以用工单页上的勾选框或邮件里的退订链接。"已解决"邮件始终发送。
 
 `/healthz` 新增 `email: disabled | ok | failing`，它不影响 `ok` 和状态码。`failing` 表示邮件发不

@@ -690,6 +690,9 @@ export interface DeliverHooks {
   afterSelect?: () => Promise<void>
 }
 
+/** `last_error` of mail that was still undelivered when its links expired (ruling R17). */
+export const EXPIRED_ERROR = 'expired: not delivered within 14 days, links in it no longer work'
+
 /** A paused row (configuration error) is due again after this; no attempt is used. */
 const PAUSE_MS = MINUTE
 
@@ -709,7 +712,10 @@ const PAUSE_MS = MINUTE
  *   `failed`.
  * - `permanent`: `failed` at once.
  *
- * Queries: config 1 + release 1 + select 1 + 2 per row (claim, result) + health ≤ 2.
+ * Mail created more than 14 days ago (LINK_TTL_MS) is not sent: it is marked `failed` with
+ * EXPIRED_ERROR in the same statement that releases stale leases. An admin can still resend it.
+ *
+ * Queries: config 1 + release/expire 1 + select 1 + 2 per row (claim, result) + health ≤ 2.
  */
 export async function deliverOutbox(
   deps: AppDeps,
@@ -729,12 +735,20 @@ export async function deliverOutbox(
   const cfg = resolved.config
 
   const start = deps.now()
-  await db
-    .updateTable('emailOutbox')
-    .set({ status: 'pending', leaseUntil: null, updatedAt: start })
-    .where('status', '=', 'sending')
-    .where('leaseUntil', '<', start)
-    .execute()
+  // One statement (no extra D1 query): release leases of crashed runs, and expire mail that was
+  // not delivered within the link lifetime (its links no longer work) instead of sending it late.
+  const cutoff = start - LINK_TTL_MS
+  await sql`update email_outbox set
+      status = case when created_at < cast(${cutoff} as bigint)
+        then cast(${'failed'} as text) else cast(${'pending'} as text) end,
+      next_attempt_at = case when created_at < cast(${cutoff} as bigint)
+        then null else next_attempt_at end,
+      last_error = case when created_at < cast(${cutoff} as bigint)
+        then cast(${EXPIRED_ERROR} as text) else last_error end,
+      lease_until = null,
+      updated_at = cast(${start} as bigint)
+    where (status = 'sending' and lease_until < cast(${start} as bigint))
+      or (status = 'pending' and created_at < cast(${cutoff} as bigint))`.execute(db)
   const due = await db
     .selectFrom('emailOutbox')
     .selectAll()
@@ -926,9 +940,16 @@ export async function listOutbox(
   return { items: rows.map(toOutboxDto), total: Number(count?.n ?? 0) }
 }
 
+/** A resent mail older than the link lifetime starts a new window (else delivery would expire it
+ *  again at once); younger mail keeps its creation time. */
+function restartedCreatedAt(now: number) {
+  return sql<number>`case when created_at < cast(${now - LINK_TTL_MS} as bigint)
+    then cast(${now} as bigint) else created_at end`
+}
+
 /**
  * Queues a `failed`, `sent` or `pending` mail again: pending, attempts 0, due now (the stored
- * message is sent as-is). A row that is `sending` right now is left alone and returned unchanged
+ * message is sent as-is; mail older than 14 days restarts its expiry window). A row that is `sending` right now is left alone and returned unchanged
  * (no-op rather than 409: the admin sees its live state and can retry once it settles).
  * The audit entry is written in the same batch, only when the reset happened.
  */
@@ -948,6 +969,7 @@ export async function resendOutbox(deps: AppDeps, actorId: string, id: string): 
         leaseUntil: null,
         sentAt: null,
         providerMessageId: null,
+        createdAt: restartedCreatedAt(now),
         updatedAt: now,
       })
       .where('id', '=', id)
@@ -1006,6 +1028,7 @@ export async function resendFailedOutbox(
           leaseUntil: null,
           sentAt: null,
           providerMessageId: null,
+          createdAt: restartedCreatedAt(now),
           updatedAt: now,
         })
         .where('id', 'in', part)

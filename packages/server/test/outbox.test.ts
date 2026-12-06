@@ -10,7 +10,7 @@ import {
 } from '../src/domain/outbox'
 import { uuidv7 } from '../src/ids'
 import { sealSecret } from '../src/security/secret-box'
-import { verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
+import { LINK_TTL_MS, verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 const smtpServers: { close: () => Promise<void> }[] = []
@@ -828,6 +828,39 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
         .where('action', '=', 'email.outbox.resend_failed')
         .execute(),
     ).toHaveLength(1)
+  })
+
+  test('mail not delivered within 14 days expires instead of being sent; resend restarts it', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    const old = await pendingRow(c, { createdAt: c.now() - LINK_TTL_MS - 1, attempts: 3 })
+    const crashed = await pendingRow(c, {
+      status: 'sending',
+      leaseUntil: c.now() - 1,
+      createdAt: c.now() - LINK_TTL_MS - 1,
+    })
+    const young = await pendingRow(c, { createdAt: c.now() - LINK_TTL_MS + MIN })
+    const later = await pendingRow(c, {
+      createdAt: c.now() - LINK_TTL_MS - 1,
+      nextAttemptAt: c.now() + 30 * MIN,
+    })
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
+    expect(c.calls).toHaveLength(1)
+    for (const id of [old, crashed, later]) {
+      const row = await rowById(c, id)
+      expect(row).toMatchObject({ status: 'failed', nextAttemptAt: null, leaseUntil: null })
+      expect(row.lastError).toMatch(/^expired/)
+    }
+    expect((await rowById(c, old)).attempts).toBe(3)
+    expect((await rowById(c, young)).status).toBe('sent')
+
+    // still resendable: a resend starts a new 14-day window
+    const r = await c.req(admin, 'POST', `/api/admin/email/outbox/${old}/resend`)
+    expect(await j(r)).toMatchObject({ status: 'pending', attempts: 0, createdAt: c.now() })
+    const bulk = await c.req(admin, 'POST', '/api/admin/email/outbox/resend-failed')
+    expect(await j(bulk)).toEqual({ count: 2 })
+    expect(Number((await rowById(c, crashed)).createdAt)).toBe(c.now())
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 3, retried: 0, failed: 0 })
   })
 
   test('stale sending rows are released', async () => {
