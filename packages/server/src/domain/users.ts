@@ -53,6 +53,21 @@ export async function getUserById(db: Db, id: string): Promise<UserRow | undefin
 
 /**
  * Priority: sub2api admin / bootstrap email -> admin; active team member -> its role; else user.
+ * `memberRole` is the role of the user's *active* team membership (null when none). Pure, so
+ * `resolveRole` and `listAssignees` decide the same way.
+ */
+export function roleFrom(
+  user: Pick<UserRow, 'sub2apiRole' | 'email'>,
+  memberRole: string | null | undefined,
+  bootstrapAdminEmails: string[],
+): Role {
+  if (user.sub2apiRole === 'admin') return 'admin'
+  if (bootstrapAdminEmails.includes(user.email.trim().toLowerCase())) return 'admin'
+  return memberRole === 'agent' || memberRole === 'admin' ? memberRole : 'user'
+}
+
+/**
+ * Priority: sub2api admin / bootstrap email -> admin; active team member -> its role; else user.
  * `bootstrapAdminEmails` must already be lowercase (parseEnv normalizes it).
  */
 export async function resolveRole(
@@ -60,15 +75,14 @@ export async function resolveRole(
   user: UserRow,
   bootstrapAdminEmails: string[],
 ): Promise<Role> {
-  if (user.sub2apiRole === 'admin') return 'admin'
-  if (bootstrapAdminEmails.includes(user.email.trim().toLowerCase())) return 'admin'
+  if (roleFrom(user, null, bootstrapAdminEmails) === 'admin') return 'admin'
   const m = await db
     .selectFrom('teamMembers')
     .select('role')
     .where('userId', '=', user.id)
     .where('active', '=', 1)
     .executeTakeFirst()
-  return m?.role === 'agent' || m?.role === 'admin' ? m.role : 'user'
+  return roleFrom(user, m?.role, bootstrapAdminEmails)
 }
 
 /** Binds a pre-added (user_id IS NULL) team member to this user by sub2api id or case-insensitive email. */
@@ -113,28 +127,32 @@ export interface AssigneeDto {
 
 /**
  * Active users who may own tickets: sub2api admins and bootstrap-email admins with a local user row,
- * plus active team members. Roles come from `resolveRole`, the same source as request authorization.
+ * plus active team members. One query (users left-joined to their active membership, which is
+ * unique per user); roles come from `roleFrom`, the same rule as request authorization.
  */
 export async function listAssignees(deps: AppDeps): Promise<AssigneeDto[]> {
   const { db } = deps
   const bootstrap = deps.env.BOOTSTRAP_ADMIN_EMAILS
-  const users = await db
-    .selectFrom('users')
-    .selectAll()
-    .where('status', '=', 'active')
+  const rows = await db
+    .selectFrom('users as u')
+    .leftJoin('teamMembers as tm', (join) =>
+      join.onRef('tm.userId', '=', 'u.id').on('tm.active', '=', 1),
+    )
+    .select(['u.id', 'u.username', 'u.email', 'u.sub2apiRole', 'tm.role as memberRole'])
+    .where('u.status', '=', 'active')
     .where((eb) =>
       eb.or([
-        eb('sub2apiRole', '=', 'admin'),
-        ...(bootstrap.length > 0 ? [eb(eb.fn('lower', ['email']), 'in', bootstrap)] : []),
-        eb('id', 'in', eb.selectFrom('teamMembers').select('userId').where('active', '=', 1)),
+        eb('u.sub2apiRole', '=', 'admin'),
+        ...(bootstrap.length > 0 ? [eb(eb.fn('lower', ['u.email']), 'in', bootstrap)] : []),
+        eb('tm.id', 'is not', null),
       ]),
     )
-    .orderBy('username')
-    .orderBy('id')
+    .orderBy('u.username')
+    .orderBy('u.id')
     .execute()
   const out: AssigneeDto[] = []
-  for (const u of users) {
-    const role = await resolveRole(db, u, bootstrap)
+  for (const u of rows) {
+    const role = roleFrom(u, u.memberRole, bootstrap)
     if (role === 'agent' || role === 'admin') {
       out.push({ id: u.id, username: u.username, email: u.email, role })
     }
