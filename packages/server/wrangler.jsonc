@@ -7,6 +7,8 @@
 //   3. `wrangler secret put APP_SECRET` (at least 32 random characters). Never put it in this file.
 //   4. `wrangler r2 bucket create sub2api-ticket-attachments` (keep it private: no public access, no custom domain).
 //   5. `pnpm --filter @sub2api-ticket/server deploy:cf` (builds web, applies D1 migrations, deploys).
+//   6. Optional: email notifications are configured in the app (Email -> Settings). SMTP on Workers
+//      must use port 465 (TLS) or 587 (STARTTLS). For Cloudflare Email see `send_email` below.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sub2api-ticket",
@@ -47,7 +49,9 @@
   // "* * * * *": notification mail (coalesce + deliver). "*/15 * * * *": attachment and
   // rate-limit cleanup. Each invocation runs only its cron's jobs (src/jobs/scheduled.ts).
   "triggers": { "crons": ["* * * * *", "*/15 * * * *"] },
-  // Optional Cloudflare Email sending (provider "cloudflare"); needs Email Sending onboarding and a Workers paid plan.
+  // Optional Cloudflare Email sending (provider "Cloudflare Email" in Email -> Settings); needs a
+  // Workers paid plan. Onboard the sending domain with `wrangler email sending enable <domain>`,
+  // then uncomment the binding (the name must be EMAIL). Not needed for SMTP or Resend.
   // "send_email": [{ "name": "EMAIL" }],
   "vars": {
     "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",

@@ -1,7 +1,228 @@
 # Upgrading
 
-- [English](#p1--p2-image-attachments)
-- [中文](#p1--p2图片附件)
+- P2 → P3 (email notifications): [English](#p2--p3-email-notifications) · [中文](#p2--p3邮件通知)
+- P1 → P2 (image attachments): [English](#p1--p2-image-attachments) · [中文](#p1--p2图片附件)
+
+## P2 → P3 (email notifications)
+
+P3 sends email when a ticket changes: new ticket, user reply, agent reply, information requested,
+resolved and assigned. The database migration (`0004_email`) runs automatically on start (Docker /
+Node) or as part of `deploy:cf` (Cloudflare). There are no breaking API changes and **no new
+required environment variables**: email is configured in the admin UI and is **off until an admin
+turns it on**. While it is off nothing is queued, so turning it on later does not send a backlog of
+old notifications.
+
+### Turning email on
+
+As an admin open **Email → Settings**:
+
+1. Pick a provider and fill in the sender (from address, optional name and reply-to):
+   - **SMTP**: host, port, encryption, user name and password. Encryption is `TLS` (implicit TLS,
+     usually port 465), `STARTTLS` (usually 587) or `none`. `none` is offered on Node / Docker only
+     and is meant for a relay on your internal network.
+   - **Resend**: an API key.
+   - **Cloudflare Email**: Workers only, see below.
+
+   The SMTP password and the Resend API key are stored encrypted with a key derived from
+   `APP_SECRET`; the page only shows whether one is set.
+2. Tick **Enable email notifications**, save, then use **Send test email**. The test is sent
+   synchronously and shows the provider's error message if it fails.
+3. Check the notification settings on the same page: deep links (below), the coalescing window
+   (default 120 s, 0–600: several changes to one ticket for one recipient inside the window become
+   one email), the site name, the "open in site" URL (defaults to `SUB2API_BASE_URL`) and the
+   default language for users who never chose one.
+
+Templates (Chinese and English) are under **Email → Templates**; **Email → Delivery log** shows every
+queued mail with its status, and failed mails can be re-sent there. Failed deliveries are retried
+with back-off (6 attempts over about an hour); permanent errors (for example SMTP 5xx) are not
+retried. Agents and admins choose which notifications they get under **Notification preferences**;
+requesters use the checkbox on a ticket or the unsubscribe link in the mail. "Resolved" mails are
+always sent. `/healthz` now reports `email: disabled | ok | failing`; it never changes the status
+code.
+
+`PUBLIC_URL` must be the address your users reach this app at: it is used for the links in every
+mail, for the unsubscribe link and as the host part of `Message-ID`.
+
+### Cloudflare Workers
+
+- **Cron**: P3 runs notification mail every minute. Replace the P2 trigger
+  (`"crons": ["*/15 * * * *"]`) with **two** triggers:
+
+  ```jsonc
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] },
+  ```
+
+  `"* * * * *"` coalesces and delivers mail; `"*/15 * * * *"` deletes orphaned uploads and expired
+  rate-limit rows. They are separate because a Workers Free invocation may run at most 50 D1
+  queries; each trigger stays inside that budget. 1,440 + 96 scheduled runs a day fit easily in the
+  Free plan.
+- **SMTP on Workers** can only use port **465** (`TLS`) or **587** (`STARTTLS`). `none` is not
+  available (the settings page refuses it), and port 25 is blocked by the platform (sending to it
+  fails at once with "port 25 is blocked on Workers").
+- **Cloudflare Email** (provider "Cloudflare Email") needs a **Workers paid plan**:
+  1. Add the binding to `wrangler.jsonc` (it is already there, commented out):
+
+     ```jsonc
+     "send_email": [{ "name": "EMAIL" }],
+     ```
+
+  2. Onboard your sending domain: `wrangler email sending enable <domain>`.
+  3. Deploy, then pick "Cloudflare Email" in **Email → Settings**. The from address must be on the
+     onboarded domain. The option stays disabled while the `EMAIL` binding is missing.
+- The `TRUST_PROXY` variable (below) is ignored on Workers: the client address comes from
+  Cloudflare.
+
+### Docker / Node
+
+- Nothing to add to `.env`. Email runs on the in-process scheduler (once a minute).
+- The server needs outbound access to your SMTP server's port (or to `api.resend.com:443` for
+  Resend).
+- **Behind a reverse proxy, set `TRUST_PROXY=1`.** Per-IP rate limits (the unsubscribe and email
+  link endpoints, which need no login) are keyed on the client address. Without `TRUST_PROXY` the
+  app sees the proxy's address, so every client behind the proxy shares one rate-limit bucket.
+  - Set `TRUST_PROXY=1` on Node / Docker only when the app is reachable *solely* through a reverse
+    proxy that appends the client address to `X-Forwarded-For` (for example nginx
+    `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`).
+  - Leave it unset when clients connect directly. Otherwise they can choose their own rate-limit
+    bucket.
+  - On Cloudflare Workers it is ignored.
+
+  Both compose files contain the line commented out.
+- The proxy must pass `POST /unsubscribe` through to the app: mail clients use it for RFC 8058
+  one-click unsubscribe.
+
+### Deep links in emails
+
+Every notification links straight to its ticket with a signed access code
+(`/t/<number>?k=…` for requesters, `/agent/t/<number>?k=…` for agents and admins), so recipients can
+read and answer the ticket without going through sub2api first.
+
+- A code is valid for **14 days**, for **one ticket and one recipient**. Opening it removes `k` from
+  the address bar and starts a restricted session of at most **12 hours** (never longer than the code
+  itself). That session can only view this ticket, post public replies with images and read the
+  category names. Everything else (other tickets, closing the ticket, internal notes, status changes,
+  admin pages) answers `403 SCOPE_RESTRICTED` and is hidden in the UI. Staff who need the full
+  workbench use **Open in site**.
+- **Turning deep links off**: **Email → Settings → Notification settings**, untick **Use sign-in-free
+  deep links in emails**, save. From then on mails link to the "open in site" URL, and opening an
+  existing link (or using a restricted session) shows "links are turned off" with an **Open in site**
+  button.
+- **This is a pause, not a revocation.** Turning the setting back on makes every code that has not
+  expired work again (up to 14 days after it was mailed), and restricted sessions that have not
+  expired work again too (up to 12 hours).
+- **To revoke every link for good, rotate `APP_SECRET`** (`wrangler secret put APP_SECRET` on
+  Workers; change it in `.env` and recreate the container on Docker). This also:
+  - signs everyone out: all sessions, ordinary and restricted, become invalid. Users of the
+    embedded app just reload sub2api;
+  - invalidates every mailed ticket link and unsubscribe link, including mails still waiting in the
+    delivery log;
+  - makes the stored SMTP password and Resend API key unreadable (they are encrypted with a key
+    derived from `APP_SECRET`). Mail delivery pauses and the log says `email secret cannot be opened
+    (APP_SECRET changed?)`. **Re-enter the password or API key** in **Email → Settings** and save
+    (the page still shows "set", because the old encrypted value is still stored). Queued mail is
+    then delivered. Cloudflare Email has no stored secret and is not affected.
+
+---
+
+## P2 → P3：邮件通知
+
+P3 会在工单变化时发邮件：新工单、用户回复、客服回复、请求补充信息、已解决、被分配。数据库迁移
+（`0004_email`）在 Docker / Node 启动时自动执行，Cloudflare 上由 `deploy:cf` 执行。没有不兼容的 API
+变更，也**没有新增必填环境变量**：邮件在管理后台配置，**管理员开启之前一直是关闭的**。关闭期间不会
+记录任何通知，所以日后开启时不会补发一大批旧邮件。
+
+### 开启邮件
+
+管理员打开 **邮件 → 设置**：
+
+1. 选择发信方式，填写发件人（发件人地址，可选的发件人名称和回复地址）：
+   - **SMTP**：主机、端口、加密方式、用户名和密码。加密方式有 `TLS`（隐式 TLS，常用 465 端口）、
+     `STARTTLS`（常用 587）和 `none`。`none` 只在 Node / Docker 上提供，仅用于内网中继。
+   - **Resend**：填写 API Key。
+   - **Cloudflare Email**：仅限 Workers，见下文。
+
+   SMTP 密码和 Resend API Key 用从 `APP_SECRET` 派生的密钥加密存储，页面上只显示"已设置"与否。
+2. 勾选 **启用邮件通知** 并保存，然后点 **发送测试邮件**。测试邮件同步发送，失败时会显示发信服务
+   返回的原因。
+3. 检查同一页面的通知设置：深链接（见下文）、合并窗口（默认 120 秒，可设 0–600：同一收件人在窗口内
+   收到的同一工单的多次变化合并成一封）、站点名称、"站内打开地址"（默认是 `SUB2API_BASE_URL`），
+   以及没有选过语言的用户使用的默认语言。
+
+中英文模板在 **邮件 → 模板** 中编辑；**邮件 → 投递记录** 列出每封排队的邮件及其状态，发送失败的
+可以在这里重发。投递失败会退避重试（共 6 次，约一小时内）；永久性错误（例如 SMTP 5xx）不重试。
+客服和管理员在 **通知偏好** 中选择接收哪些通知；提交人可以用工单页上的勾选框或邮件里的退订链接。
+"已解决"邮件始终发送。`/healthz` 新增 `email: disabled | ok | failing`，它不影响状态码。
+
+`PUBLIC_URL` 必须是用户实际访问本应用的地址：每封邮件里的链接、退订链接以及 `Message-ID` 的主机名
+都用它。
+
+### Cloudflare Workers
+
+- **定时触发器**：P3 每分钟处理一次通知邮件。把 P2 的触发器（`"crons": ["*/15 * * * *"]`）换成
+  **两个**：
+
+  ```jsonc
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] },
+  ```
+
+  `"* * * * *"` 负责合并和投递邮件；`"*/15 * * * *"` 负责删除孤立的上传文件和过期的限流记录。
+  分成两个是因为 Workers 免费套餐每次调用最多执行 50 次 D1 查询，每个触发器各自都在这个额度内。
+  每天 1440 + 96 次定时调用，免费套餐完全够用。
+- **Workers 上的 SMTP** 只能用 **465**（`TLS`）或 **587**（`STARTTLS`）端口。Workers 上不提供 `none`
+  （设置页面保存时会拒绝）；平台禁止连接 25 端口（发送时立即失败，提示 "port 25 is blocked on
+  Workers"）。
+- **Cloudflare Email**（发信方式选"Cloudflare Email"）需要 **Workers 付费套餐**：
+  1. 在 `wrangler.jsonc` 中加入绑定（模板里已有这一行，取消注释即可）：
+
+     ```jsonc
+     "send_email": [{ "name": "EMAIL" }],
+     ```
+
+  2. 接入发信域名：`wrangler email sending enable <域名>`。
+  3. 部署后在 **邮件 → 设置** 中选择"Cloudflare Email"。发件人地址必须属于已接入的域名。缺少
+     `EMAIL` 绑定时该选项不可选。
+- 下文的 `TRUST_PROXY` 在 Workers 上无效：客户端地址由 Cloudflare 提供。
+
+### Docker / Node
+
+- `.env` 无需新增任何变量。邮件由进程内的定时任务处理（每分钟一次）。
+- 服务器需要能访问 SMTP 服务器的端口（使用 Resend 时为 `api.resend.com:443`）。
+- **部署在反向代理后面时，请设置 `TRUST_PROXY=1`。** 按 IP 的限流（退订和邮件链接这两个无需登录的
+  接口）以客户端地址为键。不设置 `TRUST_PROXY` 时应用看到的是代理的地址，代理后面的所有客户端会共用
+  同一个限流桶。
+  - 只有当应用**只能**通过反向代理访问、且代理会把客户端地址追加到 `X-Forwarded-For`（例如 nginx
+    `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`）时，才在 Node / Docker 上设置
+    `TRUST_PROXY=1`。
+  - 客户端直接连接应用时不要设置，否则客户端可以自己伪造 IP、选择限流桶。
+  - 在 Cloudflare Workers 上该变量被忽略。
+
+  两个 compose 文件里都有这一行（已注释）。
+- 代理必须把 `POST /unsubscribe` 转发给应用：邮件客户端用它实现 RFC 8058 一键退订。
+
+### 邮件中的深链接
+
+每封通知都直接链接到对应工单，并带有签名访问码（提交人是 `/t/<编号>?k=…`，客服和管理员是
+`/agent/t/<编号>?k=…`），收件人不必先进入 sub2api 就能查看和回复这张工单。
+
+- 访问码有效期 **14 天**，只对**一张工单、一个收件人**有效。打开后地址栏里的 `k` 会被去掉，并建立
+  一个最长 **12 小时**（不超过访问码本身的有效期）的受限会话。受限会话只能查看这张工单、发公开回复
+  （可带图片）和读取分类名称。其他操作（别的工单、关闭工单、内部备注、改状态、管理页面）一律返回
+  `403 SCOPE_RESTRICTED`，界面上也不显示。需要完整工作台的客服请点 **在站内打开**。
+- **关闭深链接**：**邮件 → 设置 → 通知设置**，取消勾选 **邮件中使用免登录深链接** 并保存。此后邮件里
+  的链接改为"站内打开地址"；打开已发出的链接（或继续使用受限会话）会提示链接已关闭，并提供
+  **在站内打开** 按钮。
+- **这是暂停，不是作废。** 重新开启后，所有未过期的访问码（发出后 14 天内）重新可用，未过期的受限
+  会话（12 小时内）也重新可用。
+- **要永久作废所有链接，请更换 `APP_SECRET`**（Workers 上用 `wrangler secret put APP_SECRET`；
+  Docker 上修改 `.env` 后重建容器）。这同时会：
+  - 让所有人退出登录：普通会话和受限会话全部失效。嵌入 sub2api 使用的用户刷新 sub2api 页面即可；
+  - 让所有已发出的工单链接和退订链接失效，包括投递记录里还在排队的邮件；
+  - 让已保存的 SMTP 密码和 Resend API Key 无法解密（它们用从 `APP_SECRET` 派生的密钥加密）。邮件投递
+    会暂停，日志里出现 `email secret cannot be opened (APP_SECRET changed?)`。请在 **邮件 → 设置** 中
+    **重新填写密码或 API Key** 并保存（页面仍显示"已设置"，因为旧的密文还在）。之后排队的邮件会继续
+    投递。Cloudflare Email 没有保存密钥，不受影响。
+
+---
 
 ## P1 → P2 (image attachments)
 

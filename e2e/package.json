@@ -14,6 +14,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@types/node": "^24.0.0",
+    "smtp-server": "^3.21.9",
     "tsx": "^4.20.0",
     "typescript": "6.0.3"
   }
