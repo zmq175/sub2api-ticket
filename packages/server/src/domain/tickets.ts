@@ -21,6 +21,7 @@ import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
 import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
+import { eventInsertQueries, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
 import { type TicketEvent, transition } from './state-machine'
 import { getUserById, resolveRole, type UserRow } from './users'
@@ -225,6 +226,13 @@ export async function createTicket(
 
   const id = uuidv7()
   const messageId = uuidv7()
+  const notify = await planNotifications(deps, {
+    type: 'created',
+    ticket: { id, requesterId: requester.id, assigneeId: null, status: 'open' },
+    actor: requester,
+    messageId,
+    body: body.body,
+  })
   await atomic(db, deps.dialect, [
     db
       .insertInto('tickets')
@@ -261,6 +269,7 @@ export async function createTicket(
       })
       .compile(),
     ...linkQueries(db, attachmentIds, requester.id, id, messageId, now),
+    ...eventInsertQueries(db, notify, { messageId }),
   ])
   const row = await db
     .selectFrom('tickets')
@@ -480,6 +489,16 @@ export async function replyToTicket(
     },
     uuidv7(),
   )
+  const notify = await planNotifications(deps, {
+    type: 'reply',
+    ticket: row,
+    actor: viewer.user,
+    actorIsStaff: isStaff,
+    kind: body.kind,
+    nextStatus: next,
+    messageId: msg.id,
+    body: body.body,
+  })
   await hooks.afterRead?.()
   // Internal notes have no ticket UPDATE to guard; they are plain inserts.
   const main =
@@ -487,12 +506,13 @@ export async function replyToTicket(
       ? db.insertInto('messages').values(msg).compile()
       : guardedMessageInsert(db, msg, { ticketId: row.id, now, status: next })
   // Order matters: the guarded UPDATE must precede the inserts that depend on it.
-  // The link goes last: it only takes effect if the message above actually landed.
+  // The link and notification events go last: they only take effect if the message above landed.
   await atomic(db, deps.dialect, [
     ...updates.slice(0, 1),
     main,
     ...updates.slice(1),
     ...linkQueries(db, attachmentIds, viewer.user.id, row.id, msg.id, now),
+    ...eventInsertQueries(db, notify, { messageId: msg.id }),
   ])
   if (updates.length > 0) {
     const landed = await db
@@ -548,44 +568,6 @@ export async function closeTicket(
 
 const ASSIGNEE_INVALID = () =>
   new AppError(422, 'ASSIGNEE_INVALID', 'Assignee must be an active agent or admin')
-
-export interface AssigneeDto {
-  id: string
-  username: string
-  email: string
-  role: 'agent' | 'admin'
-}
-
-/**
- * Active users who may own tickets: sub2api admins and bootstrap-email admins with a local user row,
- * plus active team members. Roles come from `resolveRole`, the same source as request authorization.
- */
-export async function listAssignees(deps: AppDeps): Promise<AssigneeDto[]> {
-  const { db } = deps
-  const bootstrap = deps.env.BOOTSTRAP_ADMIN_EMAILS
-  const users = await db
-    .selectFrom('users')
-    .selectAll()
-    .where('status', '=', 'active')
-    .where((eb) =>
-      eb.or([
-        eb('sub2apiRole', '=', 'admin'),
-        ...(bootstrap.length > 0 ? [eb(eb.fn('lower', ['email']), 'in', bootstrap)] : []),
-        eb('id', 'in', eb.selectFrom('teamMembers').select('userId').where('active', '=', 1)),
-      ]),
-    )
-    .orderBy('username')
-    .orderBy('id')
-    .execute()
-  const out: AssigneeDto[] = []
-  for (const u of users) {
-    const role = await resolveRole(db, u, bootstrap)
-    if (role === 'agent' || role === 'admin') {
-      out.push({ id: u.id, username: u.username, email: u.email, role })
-    }
-  }
-  return out
-}
 
 async function assertAssignable(deps: AppDeps, id: string): Promise<UserRow> {
   const u = await deps.db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirst()
@@ -824,6 +806,14 @@ export async function patchTicket(
       guardedAuditQuery(db, ch.audit, now, guard),
     )
   })
+  const notify = await planNotifications(deps, {
+    type: 'patch',
+    ticket: row,
+    actor: agent,
+    assigneeChanged: nextAssignee !== row.assigneeId ? { to: nextAssignee } : null,
+    nextStatus,
+  })
+  queries.push(...eventInsertQueries(db, notify, { where: guard }))
   await hooks.afterRead?.()
   await atomic(db, deps.dialect, queries)
   const landed = await db

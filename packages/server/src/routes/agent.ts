@@ -4,11 +4,11 @@ import { type AuthEnv, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import {
   getTicketFor,
-  listAssignees,
   listQueue,
   parseTicketNumber as parseNumber,
   patchTicket,
 } from '../domain/tickets'
+import { listAssignees } from '../domain/users'
 
 export function registerAgentRoutes(api: Hono, deps: AppDeps): void {
   const a = api as unknown as Hono<AuthEnv>

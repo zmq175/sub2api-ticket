@@ -87,6 +87,88 @@ describe('workers runtime (D1)', () => {
     expect(detail.messages[1].body).toBe('on it')
   })
 
+  test('notification events land in the same D1 batch as the ticket write', async () => {
+    const sub2api = createFakeSub2api()
+    const db = createD1Db(env.DB)
+    let t = 1_850_000_000_000
+    const app = createApp({
+      db,
+      dialect: 'd1',
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => t++,
+      logger: createLogger('error'),
+      storage: createMemoryStore(),
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: {},
+    })
+    const login = async (id: number, email: string, role = 'user') => {
+      sub2api.addUser({ token: `tok-${id}`, id, email, role })
+      const r = await app.request('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: `tok-${id}` }),
+      })
+      const b = await j(r)
+      return { session: b.session as string, id: b.user.id as string }
+    }
+    const call = (session: string, method: string, path: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    const admin = await login(31, 'admin31@x.com', 'admin')
+    const user = await login(32, 'user32@x.com')
+    const admin2 = await login(33, 'admin33@x.com', 'admin')
+    await db
+      .insertInto('settings')
+      .values({
+        key: 'email',
+        valueJson: JSON.stringify({ enabled: true, provider: 'resend', fromAddress: 'a@x.com' }),
+        updatedAt: t,
+      })
+      .onConflict((oc) => oc.column('key').doNothing())
+      .execute()
+
+    const created = await call(user.session, 'POST', '/api/tickets', {
+      subject: 'Mail me',
+      categoryId: '00000000-0000-7000-8000-000000000001',
+      body: '**first**',
+    })
+    expect(created.status).toBe(201)
+    const ticket = await j(created)
+    const reply = await call(admin.session, 'POST', `/api/tickets/${ticket.number}/messages`, {
+      body: 'done',
+      setStatus: 'resolved',
+    })
+    expect(reply.status).toBe(201)
+    const patched = await call(admin.session, 'PATCH', `/api/agent/tickets/${ticket.number}`, {
+      status: 'in_progress',
+      assigneeId: admin2.id,
+    })
+    expect(patched.status).toBe(200)
+
+    const events = await db
+      .selectFrom('notificationEvents')
+      .selectAll()
+      .where('ticketId', '=', ticket.id)
+      .execute()
+    // Storage is shared within this file: staff created by earlier tests are recipients too.
+    const ours = new Set([admin.id, admin2.id, user.id])
+    const mine = events.filter((e) => ours.has(e.recipientId))
+    expect(mine.map((e) => `${e.kind}→${e.recipientId}`).sort()).toEqual(
+      [
+        `ticket_created→${admin.id}`,
+        `ticket_created→${admin2.id}`,
+        `ticket_resolved→${user.id}`,
+        `ticket_assigned→${admin2.id}`,
+      ].sort(),
+    )
+    const first = events.find((e) => e.kind === 'ticket_created')
+    expect(JSON.parse(first?.payloadJson ?? '{}')).toMatchObject({ excerpt: 'first' })
+  })
+
   test('a full queue page with 110 distinct users stays under the D1 parameter limit', async () => {
     const sub2api = createFakeSub2api()
     const db = createD1Db(env.DB)

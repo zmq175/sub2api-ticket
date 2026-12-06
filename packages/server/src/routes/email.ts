@@ -18,6 +18,7 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
+import { getPrefs, putPrefs } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
 import type { UserRow } from '../domain/users'
 import { AppError } from '../errors'
@@ -135,6 +136,14 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
     await sendTestEmail(deps, user, to)
     return c.json({ ok: true })
   })
+
+  // Any signed-in user; the accepted keys depend on the role (see domain/prefs.ts).
+  api.get('/me/notifications', auth, async (c) =>
+    c.json(await getPrefs(deps.db, c.get('user'), c.get('role'))),
+  )
+  api.put('/me/notifications', auth, async (c) =>
+    c.json(await putPrefs(deps, c.get('user'), c.get('role'), await c.req.json())),
+  )
 
   api.get('/admin/email/templates', auth, admin, async (c) => c.json(await listTemplates(deps.db)))
   api.put('/admin/email/templates/:kind/:locale', auth, admin, async (c) => {

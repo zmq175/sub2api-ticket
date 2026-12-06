@@ -1,6 +1,7 @@
 import type { Locale, Role } from '@sub2api-ticket/shared'
 import type { Selectable } from 'kysely'
 import type { Db, UsersTable } from '../db/schema'
+import type { AppDeps } from '../deps'
 import { uuidv7 } from '../ids'
 import type { Sub2apiProfile } from '../integrations/sub2api'
 
@@ -101,4 +102,42 @@ export async function bindPendingMember(db: Db, user: UserRow): Promise<void> {
     .where('id', '=', pending.id)
     .where('userId', 'is', null)
     .execute()
+}
+
+export interface AssigneeDto {
+  id: string
+  username: string
+  email: string
+  role: 'agent' | 'admin'
+}
+
+/**
+ * Active users who may own tickets: sub2api admins and bootstrap-email admins with a local user row,
+ * plus active team members. Roles come from `resolveRole`, the same source as request authorization.
+ */
+export async function listAssignees(deps: AppDeps): Promise<AssigneeDto[]> {
+  const { db } = deps
+  const bootstrap = deps.env.BOOTSTRAP_ADMIN_EMAILS
+  const users = await db
+    .selectFrom('users')
+    .selectAll()
+    .where('status', '=', 'active')
+    .where((eb) =>
+      eb.or([
+        eb('sub2apiRole', '=', 'admin'),
+        ...(bootstrap.length > 0 ? [eb(eb.fn('lower', ['email']), 'in', bootstrap)] : []),
+        eb('id', 'in', eb.selectFrom('teamMembers').select('userId').where('active', '=', 1)),
+      ]),
+    )
+    .orderBy('username')
+    .orderBy('id')
+    .execute()
+  const out: AssigneeDto[] = []
+  for (const u of users) {
+    const role = await resolveRole(db, u, bootstrap)
+    if (role === 'agent' || role === 'admin') {
+      out.push({ id: u.id, username: u.username, email: u.email, role })
+    }
+  }
+  return out
 }
