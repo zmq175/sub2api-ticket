@@ -169,6 +169,31 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect((await upload(user, small)).status).toBe(429)
   })
 
+  test('bytes-quota rejection stays 429 even when the count refund throws', async () => {
+    const { upload, user, setSettings, deps, logs } = await setup()
+    await setSettings({ dailyBytesPerUser: 1 * MiB })
+    const realDb = deps.db
+    deps.db = new Proxy(realDb, {
+      get(t, prop) {
+        if (prop === 'updateTable') {
+          return () => {
+            throw new Error('refund down')
+          }
+        }
+        const v = Reflect.get(t, prop, t)
+        return typeof v === 'function' ? v.bind(t) : v
+      },
+    })
+    try {
+      const r = await upload(user, makePng(1100 * 1024))
+      expect(r.status).toBe(429)
+      expect((await j(r)).error.code).toBe('UPLOAD_QUOTA_EXCEEDED')
+      expect(logs.some((l) => l.includes('refund'))).toBe(true)
+    } finally {
+      deps.db = realDb
+    }
+  })
+
   test('storage failure refunds both counters', async () => {
     const { upload, user, storage, db, setSettings } = await setup()
     await setSettings({ dailyBytesPerUser: 1 * MiB })

@@ -3,6 +3,8 @@ import {
   assertSaneDimensions,
   ImageCorruptError,
   inspectImage,
+  JPEG_MAX_SEGMENTS,
+  jpegStripPieceCount,
   stripMetadata,
 } from '../src/media/image'
 
@@ -420,5 +422,57 @@ describe('assertSaneDimensions', () => {
     expect(() =>
       assertSaneDimensions({ mime: 'image/jpeg', width: null, height: null }),
     ).not.toThrow()
+  })
+})
+
+describe('jpeg segment cap', () => {
+  const dri = seg(0xdd, [0, 4])
+  const emptyScan = cat([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0])
+  const many = (n: number, s: Uint8Array) => cat(...new Array<Uint8Array>(n).fill(s))
+
+  test('5000 tiny DRI segments before SOS is corrupt', () => {
+    const input = cat([0xff, 0xd8], jfif, many(5000, dri), sof0, sosAndAfter)
+    expect(() => stripMetadata(input, 'image/jpeg')).toThrow(ImageCorruptError)
+  })
+
+  test('5000 tiny scans is corrupt', () => {
+    const input = cat([0xff, 0xd8], jfif, sof0, many(5000, emptyScan), [0xff, 0xd9])
+    expect(() => stripMetadata(input, 'image/jpeg')).toThrow(ImageCorruptError)
+  })
+
+  test('alternating dropped APPn / kept DRI is corrupt', () => {
+    const app = seg(0xe5, [1])
+    const input = cat([0xff, 0xd8], jfif, many(3000, cat(app, dri)), sof0, sosAndAfter)
+    expect(() => stripMetadata(input, 'image/jpeg')).toThrow(ImageCorruptError)
+  })
+
+  test('exactly JPEG_MAX_SEGMENTS segments is allowed (boundary, inclusive)', () => {
+    expect(JPEG_MAX_SEGMENTS).toBe(4096)
+    // jfif + sof0 + sos = 3 segments; pad with DRI up to the cap
+    const ok = cat([0xff, 0xd8], jfif, many(JPEG_MAX_SEGMENTS - 3, dri), sof0, sosAndAfter)
+    expect(stripMetadata(ok, 'image/jpeg')).toEqual(ok)
+    const over = cat([0xff, 0xd8], jfif, many(JPEG_MAX_SEGMENTS - 2, dri), sof0, sosAndAfter)
+    expect(() => stripMetadata(over, 'image/jpeg')).toThrow(ImageCorruptError)
+  })
+
+  test('progressive jpeg with ~10 scans and RST markers (not counted) stays byte-exact', () => {
+    const sof2 = seg(0xc2, [8, ...u16(7), ...u16(5), 1, 1, 0x11, 0])
+    const dht = seg(0xc4, [0, ...new Array(16).fill(0)])
+    const rst = cat(...Array.from({ length: 5000 }, (_, i) => [0xff, 0xd0 + (i % 8), 7]))
+    const scan = cat([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0], [1, 0xff, 0x00, 2], rst)
+    const input = cat(
+      [0xff, 0xd8],
+      jfif,
+      sof2,
+      ...Array.from({ length: 10 }, () => cat(dht, scan)),
+      [0xff, 0xd9],
+    )
+    expect(stripMetadata(input, 'image/jpeg')).toEqual(input)
+  })
+
+  test('contiguous kept segments merge into a few output pieces', () => {
+    const input = cat([0xff, 0xd8], jfif, many(3000, dri), sof0, sosAndAfter)
+    expect(stripMetadata(input, 'image/jpeg')).toEqual(input)
+    expect(jpegStripPieceCount(input)).toBeLessThanOrEqual(3)
   })
 })

@@ -105,7 +105,11 @@ export async function uploadAttachment(
     throw err
   }
   if (!charged) {
-    await refundCount()
+    try {
+      await refundCount()
+    } catch (err) {
+      deps.logger.warn('upload count refund failed', { err })
+    }
     throw new AppError(429, 'UPLOAD_QUOTA_EXCEEDED', 'Daily upload quota exceeded')
   }
   const bytesWindow = charged.windowStart

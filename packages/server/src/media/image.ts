@@ -123,11 +123,37 @@ class Pieces {
   private size = 0
   add(p: Uint8Array) {
     if (p.length === 0) return
-    this.parts.push(p)
     this.size += p.length
+    const last = this.parts[this.parts.length - 1]
+    if (last && p.buffer === last.buffer && p.byteOffset === last.byteOffset + last.byteLength) {
+      // contiguous in the same buffer: grow the last view instead of keeping millions of tiny ones
+      this.parts[this.parts.length - 1] = new Uint8Array(
+        last.buffer,
+        last.byteOffset,
+        last.length + p.length,
+      )
+      return
+    }
+    this.parts.push(p)
   }
+  /** Total bytes collected so far. */
+  get length() {
+    return this.size
+  }
+  /** Insert `p` at byte offset `at` of the output, splitting the view that spans it. */
   insert(at: number, p: Uint8Array) {
-    this.parts.splice(at, 0, p)
+    let o = 0
+    for (let i = 0; i < this.parts.length; i++) {
+      const part = this.parts[i] as Uint8Array
+      if (at <= o + part.length) {
+        const k = at - o
+        this.parts.splice(i, 1, part.subarray(0, k), p, part.subarray(k))
+        this.size += p.length
+        return
+      }
+      o += part.length
+    }
+    this.parts.push(p)
     this.size += p.length
   }
   get count() {
@@ -221,14 +247,27 @@ function scanEnd(b: Uint8Array, p: number): number {
   }
 }
 
+/** Max non-RST markers/segments accepted in one JPEG; real files have a few dozen at most. */
+export const JPEG_MAX_SEGMENTS = 4096
+
 function stripJpeg(b: Uint8Array): Uint8Array {
+  return stripJpegPieces(b).join()
+}
+
+/** Number of output views the JPEG stripper holds before joining (memory-shape check in tests). */
+export function jpegStripPieceCount(b: Uint8Array): number {
+  return stripJpegPieces(b).count
+}
+
+function stripJpegPieces(b: Uint8Array): Pieces {
   const v = view(b)
+  let segments = 0
   const out = new Pieces()
   out.add(b.subarray(0, 2))
   let orientation: number | null = null
   let bigEndian = false
   // Where a rebuilt orientation APP1 goes: after SOI, or after an APP0 that directly follows it.
-  let app1At = 1
+  let app1At = 2
   let sawSos = false
   let p = 2
   for (;;) {
@@ -245,6 +284,7 @@ function stripJpeg(b: Uint8Array): Uint8Array {
       out.add(b.subarray(p, p + 2)) // anything after EOI (MPF images, trailers) is dropped
       break
     }
+    if (++segments > JPEG_MAX_SEGMENTS) throw new ImageCorruptError('jpeg: too many segments')
     if (isStandalone(m)) {
       out.add(b.subarray(p, p + 2))
       p += 2
@@ -268,8 +308,9 @@ function stripJpeg(b: Uint8Array): Uint8Array {
       keep = m !== 0xfe // COM
     }
     if (keep) {
-      if (m === 0xe0 && out.count === 1) app1At = 2
+      const first = m === 0xe0 && out.length === 2
       out.add(b.subarray(p, end))
+      if (first) app1At = out.length
     }
     p = end
     if (m === 0xda) {
@@ -280,7 +321,7 @@ function stripJpeg(b: Uint8Array): Uint8Array {
     }
   }
   if (orientation !== null) out.insert(app1At, orientationApp1(orientation, bigEndian))
-  return out.join()
+  return out
 }
 
 // ---------------------------------------------------------------- PNG
