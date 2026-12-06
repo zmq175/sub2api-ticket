@@ -2,7 +2,8 @@
 import type { AttachmentConfig } from '@sub2api-ticket/shared'
 import { onMounted, ref } from 'vue'
 import { getAttachmentConfig } from '../attachments'
-import type AttachmentComposer from './AttachmentComposer.vue'
+// biome-ignore lint/style/useImportType: also used as a component in the template
+import AttachmentComposer from './AttachmentComposer.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
 
 export type ReplyPayload = {
