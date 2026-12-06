@@ -117,6 +117,10 @@ const providers = computed(() => [
     why: t('emailSettings.cloudflareUnavailable'),
   },
 ])
+/** A stored value this runtime cannot use stays visible (disabled) instead of a blank select. */
+const secureUnsupported = computed(
+  () => !!form.host && !available.value.smtpSecure.includes(form.secure),
+)
 const secureLabel = (s: SmtpSecure) =>
   t(`emailSettings.secure${s === 'tls' ? 'Tls' : s === 'starttls' ? 'Starttls' : 'None'}`)
 
@@ -256,6 +260,9 @@ onMounted(load)
           <label class="block">
             <span class="label">{{ $t('emailSettings.secure') }}</span>
             <select id="smtp-secure" v-model="form.secure" class="input">
+              <option v-if="secureUnsupported" :value="form.secure" disabled>
+                {{ secureLabel(form.secure) }} — {{ $t('emailSettings.secureUnsupported') }}
+              </option>
               <option v-for="s in available.smtpSecure" :key="s" :value="s">
                 {{ secureLabel(s) }}
               </option>

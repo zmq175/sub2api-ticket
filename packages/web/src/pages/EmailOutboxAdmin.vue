@@ -16,11 +16,10 @@ const busyId = ref('')
 
 async function load() {
   error.value = ''
-  const q = new URLSearchParams({
-    status: status.value,
-    page: String(page.value),
-    pageSize: String(PAGE_SIZE),
-  })
+  const q = new URLSearchParams()
+  if (status.value) q.set('status', status.value)
+  q.set('page', String(page.value))
+  q.set('pageSize', String(PAGE_SIZE))
   try {
     const r = await api<{ items: OutboxDto[]; total: number }>(`/api/admin/email/outbox?${q}`)
     items.value = r.items

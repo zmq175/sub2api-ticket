@@ -115,7 +115,8 @@ async function onExpired() {
 onMounted(async () => {
   loadCategories().catch(() => {})
   if (showEmailToggle.value) loadNotify()
-  if (agentMode.value) {
+  if (showStaffPanel.value) {
+    // Not on the link-session whitelist: scoped agents never see the staff panel.
     api<AssigneeDto[]>('/api/agent/assignees')
       .then((a) => {
         assignees.value = a

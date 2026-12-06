@@ -7,6 +7,7 @@ import { i18n } from '../src/i18n'
 import NotificationPrefs from '../src/pages/NotificationPrefs.vue'
 import TicketDetail from '../src/pages/TicketDetail.vue'
 import Unsubscribe from '../src/pages/Unsubscribe.vue'
+import { ui } from '../src/ui'
 
 const nav = vi.hoisted(() => ({
   route: { path: '/t/1', params: { number: '1' }, query: {} } as never,
@@ -175,13 +176,43 @@ describe('TicketDetail email toggle and scoped view', () => {
     auth.role = 'agent'
     let w = mount(TicketDetail, opts)
     await flushPromises()
+    expect(f.mock.calls.some((c) => c[0] === '/api/agent/assignees')).toBe(true)
     expect(w.text()).toContain(i18n.global.t('detail.internalNote'))
     expect(w.findComponent({ name: 'StaffPanel' }).exists()).toBe(true)
     auth.scope = { ticketNumber: 1 }
+    f.mockClear()
     w = mount(TicketDetail, opts)
     await flushPromises()
     expect(w.text()).not.toContain(i18n.global.t('detail.internalNote'))
     expect(w.findComponent({ name: 'StaffPanel' }).exists()).toBe(false)
-    expect(f.mock.calls.some((c) => c[0] === '/api/agent/assignees')).toBe(true)
+    expect(f.mock.calls.some((c) => c[0] === '/api/agent/assignees')).toBe(false)
+    expect(w.find('.error-text').exists()).toBe(false)
+  })
+
+  it('scoped session still shows the category label and posts only public replies', async () => {
+    const f = vi.fn().mockImplementation(async (p: string, init?: RequestInit) => {
+      if (p.startsWith('/api/categories'))
+        return json([{ id: 'c', nameZh: '计费', nameEn: 'Billing', sort: 1, active: true }])
+      if (p === '/api/attachments/config') return json({ error: { code: 'X', message: 'x' } }, 500)
+      if (init?.method === 'POST') return json({})
+      return json({ ticket, messages: [] })
+    })
+    vi.stubGlobal('fetch', f)
+    nav.route = reactive({ path: '/agent/t/1', params: { number: '1' }, query: {} }) as never
+    auth.role = 'agent'
+    auth.scope = { ticketNumber: 1 }
+    const { categories, loadCategories } = await import('../src/categories')
+    categories.value = []
+    await loadCategories(true)
+    const w = mount(TicketDetail, opts)
+    await flushPromises()
+    expect(w.text()).toContain(ui.locale === 'zh-CN' ? '计费' : 'Billing')
+    await w.get('textarea').setValue('hello')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    const post = f.mock.calls.find((c) => (c[1] as RequestInit)?.method === 'POST') as unknown[]
+    expect(post[0]).toBe('/api/tickets/1/messages')
+    expect(bodyOf(post).kind).toBe('public')
+    expect(bodyOf(post).setStatus).toBeUndefined()
   })
 })

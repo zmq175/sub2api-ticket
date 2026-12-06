@@ -207,6 +207,7 @@ export default {
     secure: 'Encryption',
     secureTls: 'TLS (implicit, usually 465)',
     secureStarttls: 'STARTTLS (usually 587)',
+    secureUnsupported: 'Not supported in this runtime — choose another',
     secureNone: 'None (internal networks only)',
     username: 'Username',
     password: 'Password',

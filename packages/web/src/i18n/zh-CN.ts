@@ -205,6 +205,7 @@ export default {
     secure: '加密方式',
     secureTls: 'TLS（隐式，常用 465）',
     secureStarttls: 'STARTTLS（常用 587）',
+    secureUnsupported: '当前运行环境不支持，请改选',
     secureNone: '无加密（仅限内网）',
     username: '用户名',
     password: '密码',

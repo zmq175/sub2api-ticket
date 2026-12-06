@@ -130,6 +130,21 @@ describe('EmailSettingsAdmin', () => {
     expect(opts).toEqual(['tls', 'starttls'])
   })
 
+  it('shows a stored but unsupported smtp security as a disabled selected option', async () => {
+    stub((p, init) =>
+      p === '/api/admin/email/settings'
+        ? json({ ...settings, smtp: { ...settings.smtp, secure: 'none' } })
+        : settingsHandler(p, init),
+    )
+    const w = mountSettings()
+    await flushPromises()
+    const sel = w.get('#smtp-secure').element as HTMLSelectElement
+    expect(sel.value).toBe('none')
+    const opt = w.findAll('#smtp-secure option').find((o) => o.attributes('value') === 'none')
+    expect(opt?.attributes('disabled')).toBeDefined()
+    expect(opt?.text()).toContain(i18n.global.t('emailSettings.secureUnsupported'))
+  })
+
   it('test send shows server reason', async () => {
     auth.user = { id: 'a', email: 'admin@x.com', username: 'a', role: 'admin' }
     const f = stub((p, init) => {
@@ -272,6 +287,9 @@ describe('EmailOutboxAdmin', () => {
     await flushPromises()
     const last = f.mock.calls.at(-1)?.[0] as string
     expect(last).toContain('status=failed')
+    await w.get('#outbox-status').setValue('')
+    await flushPromises()
+    expect(f.mock.calls.at(-1)?.[0] as string).not.toContain('status')
     expect(last).toContain('page=1')
   })
 })

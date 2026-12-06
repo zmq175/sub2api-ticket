@@ -1,4 +1,4 @@
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { auth } from '../src/auth'
 import LinkSessionBanner from '../src/components/LinkSessionBanner.vue'
@@ -137,4 +137,3 @@ describe('link errors', () => {
     },
   )
 })
-void RouterLinkStub

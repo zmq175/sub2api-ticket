@@ -29,9 +29,14 @@ export function notifySessionInvalid() {
   onSessionInvalid()
 }
 
+/** Anonymous endpoints: no Bearer, and a 401 there says nothing about the user's session. */
+const PUBLIC_PATHS = ['/api/public/', '/api/unsubscribe']
+const isPublic = (path: string) => PUBLIC_PATHS.some((p) => path.startsWith(p))
+
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  const s = readSession()
+  const publicCall = isPublic(path)
+  const s = publicCall ? null : readSession()
   if (s) headers.set('Authorization', `Bearer ${s.session}`)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   let res: Response
@@ -56,7 +61,7 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   if (!res.ok) {
     const err = (json as { error?: { code?: string; message?: string } } | null)?.error
     const code = err?.code ?? 'HTTP_ERROR'
-    if (res.status === 401 && code === 'SESSION_INVALID') {
+    if (!publicCall && res.status === 401 && code === 'SESSION_INVALID') {
       notifySessionInvalid()
     }
     throw new ApiError(res.status, code, err?.message ?? res.statusText)
