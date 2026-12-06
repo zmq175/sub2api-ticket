@@ -1,7 +1,9 @@
 import type {
+  AgentPatchBody as AgentPatchBodySchema,
   CreateTicketBody as CreateTicketBodySchema,
   MessageKind,
   Priority,
+  QueueQuery as QueueQuerySchema,
   ReplyBody as ReplyBodySchema,
   Role,
   TicketEventPayload,
@@ -14,12 +16,15 @@ import type { Db, MessagesTable, TicketsTable } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
+import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
 import { checkRateLimit } from './rate-limit'
 import { type TicketEvent, transition } from './state-machine'
-import { resolveRole, type UserRow } from './users'
+import { getUserById, resolveRole, type UserRow } from './users'
 
 type CreateTicketBody = z.infer<typeof CreateTicketBodySchema>
 type ReplyBody = z.infer<typeof ReplyBodySchema>
+type AgentPatchBody = z.infer<typeof AgentPatchBodySchema>
+type QueueQuery = z.infer<typeof QueueQuerySchema>
 
 const HOUR = 3_600_000
 const MAX_OPEN = 10
@@ -277,18 +282,37 @@ export async function getTicketFor(
 const changed = () =>
   new AppError(409, 'TICKET_CHANGED', 'Ticket was modified concurrently, please reload')
 
+/** Ticket state a guarded insert depends on; `updated_at = now` is always part of it. */
+export interface TicketGuard {
+  ticketId: string
+  now: number
+  status: TicketStatus
+  priority?: Priority
+  categoryId?: string
+  /** `null` means "must be unassigned"; omitted means "do not check". */
+  assigneeId?: string | null
+}
+
 /**
- * Message insert that only takes effect if the guarded ticket UPDATE just before it in the same
- * batch won (status is now `status` and updated_at is `now`). D1 cannot branch on an affected-row
- * count mid-batch, so the dependency is expressed in SQL instead. Casts keep PG parameter typing happy.
+ * SQL condition that is true only if the guarded ticket UPDATE just before it in the same batch won.
+ * D1 cannot branch on an affected-row count mid-batch, so dependent inserts re-check the new state.
  */
-function guardedMessageInsert(db: Db, m: MessageRow, status: TicketStatus): CompiledQuery {
+export function ticketGuardSql(g: TicketGuard) {
+  const parts = [sql`id = ${g.ticketId}`, sql`status = ${g.status}`, sql`updated_at = ${g.now}`]
+  if (g.priority !== undefined) parts.push(sql`priority = ${g.priority}`)
+  if (g.categoryId !== undefined) parts.push(sql`category_id = ${g.categoryId}`)
+  if (g.assigneeId === null) parts.push(sql`assignee_id is null`)
+  else if (g.assigneeId !== undefined) parts.push(sql`assignee_id = ${g.assigneeId}`)
+  return sql`exists (select 1 from tickets where ${sql.join(parts, sql` and `)})`
+}
+
+/** Message insert that only takes effect if `guard` holds. Casts keep PG parameter typing happy. */
+function guardedMessageInsert(db: Db, m: MessageRow, guard: TicketGuard): CompiledQuery {
   return sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
     select cast(${m.id} as text), cast(${m.ticketId} as text), cast(${m.authorId} as text),
       cast(${m.kind} as text), cast(${m.body} as text), cast(${m.eventJson} as text),
       cast(${m.createdAt} as bigint)
-    where exists (select 1 from tickets where id = ${m.ticketId} and status = ${status}
-      and updated_at = ${m.createdAt})`.compile(db)
+    where ${ticketGuardSql(guard)}`.compile(db)
 }
 
 interface Change {
@@ -347,7 +371,7 @@ function ticketChangeQueries(db: Db, row: TicketRow, c: Change, eventId: string)
           eventJson: JSON.stringify(payload),
           createdAt: c.now,
         },
-        c.next,
+        { ticketId: row.id, now: c.now, status: c.next },
       ),
     )
   }
@@ -416,7 +440,7 @@ export async function replyToTicket(
   const main =
     updates.length === 0
       ? db.insertInto('messages').values(msg).compile()
-      : guardedMessageInsert(db, msg, next)
+      : guardedMessageInsert(db, msg, { ticketId: row.id, now, status: next })
   // Order matters: the guarded UPDATE must precede the inserts that depend on it.
   await atomic(db, deps.dialect, [...updates.slice(0, 1), main, ...updates.slice(1)])
   if (updates.length > 0) {
@@ -468,5 +492,292 @@ export async function closeTicket(
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
   if (fresh.status !== 'closed' || Number(fresh.closedAt) !== now) throw changed()
+  return (await toTicketDtos(db, [fresh]))[0] as TicketDto
+}
+
+const ASSIGNEE_INVALID = () =>
+  new AppError(422, 'ASSIGNEE_INVALID', 'Assignee must be an active agent or admin')
+
+export interface AssigneeDto {
+  id: string
+  username: string
+  email: string
+  role: 'agent' | 'admin'
+}
+
+/**
+ * Active users who may own tickets: sub2api admins and bootstrap-email admins with a local user row,
+ * plus active team members. Roles come from `resolveRole`, the same source as request authorization.
+ */
+export async function listAssignees(deps: AppDeps): Promise<AssigneeDto[]> {
+  const { db } = deps
+  const bootstrap = deps.env.BOOTSTRAP_ADMIN_EMAILS
+  const users = await db
+    .selectFrom('users')
+    .selectAll()
+    .where('status', '=', 'active')
+    .where((eb) =>
+      eb.or([
+        eb('sub2apiRole', '=', 'admin'),
+        ...(bootstrap.length > 0 ? [eb(eb.fn('lower', ['email']), 'in', bootstrap)] : []),
+        eb('id', 'in', eb.selectFrom('teamMembers').select('userId').where('active', '=', 1)),
+      ]),
+    )
+    .orderBy('username')
+    .orderBy('id')
+    .execute()
+  const out: AssigneeDto[] = []
+  for (const u of users) {
+    const role = await resolveRole(db, u, bootstrap)
+    if (role === 'agent' || role === 'admin') {
+      out.push({ id: u.id, username: u.username, email: u.email, role })
+    }
+  }
+  return out
+}
+
+async function assertAssignable(deps: AppDeps, id: string): Promise<UserRow> {
+  const u = await deps.db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirst()
+  if (u?.status !== 'active') throw ASSIGNEE_INVALID()
+  const role = await resolveRole(deps.db, u, deps.env.BOOTSTRAP_ADMIN_EMAILS)
+  if (role !== 'agent' && role !== 'admin') throw ASSIGNEE_INVALID()
+  return u
+}
+
+const PRIORITY_RANK = sql<number>`case priority when 'urgent' then 0 when 'high' then 1 when 'normal' then 2 else 3 end`
+
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, (m) => `\\${m}`)
+
+export async function listQueue(
+  deps: AppDeps,
+  agent: UserRow,
+  q: QueueQuery,
+): Promise<{
+  items: TicketDto[]
+  total: number
+  page: number
+  pageSize: number
+  counts: { unassigned: number; mine: number; waiting: number; all: number }
+}> {
+  const { db } = deps
+  const unassigned = sql<boolean>`assignee_id is null and status not in ('resolved', 'closed')`
+  const mine = sql<boolean>`assignee_id = ${agent.id} and status != 'closed'`
+  const waiting = sql<boolean>`status = 'waiting_user'`
+
+  let base = db.selectFrom('tickets')
+  if (q.view === 'unassigned') base = base.where(unassigned)
+  else if (q.view === 'mine') base = base.where(mine)
+  else if (q.view === 'waiting') base = base.where(waiting)
+  if (q.status) base = base.where('status', '=', q.status)
+  if (q.priority) base = base.where('priority', '=', q.priority)
+  if (q.categoryId) base = base.where('categoryId', '=', q.categoryId)
+  if (q.assigneeId) base = base.where('assigneeId', '=', q.assigneeId)
+  const term = q.q?.trim()
+  if (term) {
+    const m = /^#?(\d+)$/.exec(term)
+    if (m) {
+      const n = (m[1] as string).length > 15 ? -1 : Number(m[1])
+      base = base.where('number', '=', n)
+    } else {
+      const pat = `%${escapeLike(term)}%`
+      base = base.where(
+        sql<boolean>`(lower(subject) like lower(${pat}) escape '\\'
+          or requester_id in (select id from users where lower(email) like lower(${pat}) escape '\\'))`,
+      )
+    }
+  }
+
+  const total = await base.select((eb) => eb.fn.countAll().as('n')).executeTakeFirstOrThrow()
+  const rows = await base
+    .selectAll()
+    .orderBy(PRIORITY_RANK)
+    .orderBy('lastActivityAt', 'asc')
+    .orderBy('number', 'asc')
+    .limit(q.pageSize)
+    .offset((q.page - 1) * q.pageSize)
+    .execute()
+  const c = await db
+    .selectFrom('tickets')
+    .select([
+      sql<number>`coalesce(sum(case when ${unassigned} then 1 else 0 end), 0)`.as('unassigned'),
+      sql<number>`coalesce(sum(case when ${mine} then 1 else 0 end), 0)`.as('mine'),
+      sql<number>`coalesce(sum(case when ${waiting} then 1 else 0 end), 0)`.as('waiting'),
+      sql<number>`count(*)`.as('all'),
+    ])
+    .executeTakeFirstOrThrow()
+  return {
+    items: await toTicketDtos(db, rows),
+    total: Number(total.n),
+    page: q.page,
+    pageSize: q.pageSize,
+    counts: {
+      unassigned: Number(c.unassigned),
+      mine: Number(c.mine),
+      waiting: Number(c.waiting),
+      all: Number(c.all),
+    },
+  }
+}
+
+export async function patchTicket(
+  deps: AppDeps,
+  agent: UserRow,
+  number: number,
+  body: AgentPatchBody,
+  hooks: WriteHooks = {},
+): Promise<TicketDto> {
+  const { db } = deps
+  const row = await findVisible(db, { user: agent, role: 'agent' }, number)
+  const prevStatus = row.status as TicketStatus
+  const prevPriority = row.priority as Priority
+
+  let nextStatus = prevStatus
+  if (body.status !== undefined) {
+    nextStatus = transition(
+      prevStatus,
+      { type: 'agent_set_status', to: body.status },
+      row.assigneeId !== null,
+    )
+  }
+  const nextPriority = body.priority ?? prevPriority
+
+  let nextCategory = row.categoryId
+  let catFrom: { id: string; nameZh: string; nameEn: string } | null = null
+  let catTo: { id: string; nameZh: string; nameEn: string } | null = null
+  if (body.categoryId !== undefined && body.categoryId !== row.categoryId) {
+    const cats = await db
+      .selectFrom('categories')
+      .select(['id', 'nameZh', 'nameEn', 'active'])
+      .where('id', 'in', [row.categoryId, body.categoryId])
+      .execute()
+    const to = cats.find((x) => x.id === body.categoryId)
+    if (!to || Number(to.active) !== 1) {
+      throw new AppError(422, 'CATEGORY_INVALID', 'Category does not exist or is inactive')
+    }
+    const from = cats.find((x) => x.id === row.categoryId)
+    catFrom = from ? { id: from.id, nameZh: from.nameZh, nameEn: from.nameEn } : null
+    catTo = { id: to.id, nameZh: to.nameZh, nameEn: to.nameEn }
+    nextCategory = to.id
+  }
+
+  let nextAssignee = row.assigneeId
+  let asgFrom: { id: string; username: string } | null = null
+  let asgTo: { id: string; username: string } | null = null
+  if (body.assigneeId !== undefined && body.assigneeId !== row.assigneeId) {
+    if (body.assigneeId !== null) {
+      const u = await assertAssignable(deps, body.assigneeId)
+      asgTo = { id: u.id, username: u.username }
+    }
+    if (row.assigneeId !== null) {
+      const prev = await getUserById(db, row.assigneeId)
+      asgFrom = prev
+        ? { id: prev.id, username: prev.username }
+        : { id: row.assigneeId, username: '' }
+    }
+    nextAssignee = body.assigneeId
+  }
+
+  const changes: { payload: TicketEventPayload; audit: AuditEntry }[] = []
+  const audit = (action: AuditAction, data: unknown): AuditEntry => ({
+    actorId: agent.id,
+    action,
+    targetType: 'ticket',
+    targetId: row.id,
+    data,
+  })
+  if (nextStatus !== prevStatus) {
+    const payload: TicketEventPayload = { type: 'status', from: prevStatus, to: nextStatus }
+    changes.push({ payload, audit: audit('ticket.update', payload) })
+  }
+  if (nextPriority !== prevPriority) {
+    const payload: TicketEventPayload = { type: 'priority', from: prevPriority, to: nextPriority }
+    changes.push({ payload, audit: audit('ticket.update', payload) })
+  }
+  if (catTo) {
+    const payload: TicketEventPayload = { type: 'category', from: catFrom, to: catTo }
+    changes.push({ payload, audit: audit('ticket.update', payload) })
+  }
+  if (nextAssignee !== row.assigneeId) {
+    const payload: TicketEventPayload = { type: 'assignee', from: asgFrom, to: asgTo }
+    changes.push({ payload, audit: audit('ticket.assign', payload) })
+  }
+
+  if (changes.length === 0) return (await toTicketDtos(db, [row]))[0] as TicketDto
+
+  const now = deps.now()
+  const set: Record<string, number | string | null> = {
+    updatedAt: now,
+    lastActivityAt: now,
+    priority: nextPriority,
+    categoryId: nextCategory,
+    assigneeId: nextAssignee,
+  }
+  if (nextStatus !== prevStatus) {
+    set.status = nextStatus
+    if (nextStatus === 'resolved') set.resolvedAt = now
+    if (nextStatus === 'closed') set.closedAt = now
+  }
+  // Guard on everything this patch reads or changes, so a concurrent reply/close/patch makes it lose.
+  let update = db
+    .updateTable('tickets')
+    .set(set)
+    .where('id', '=', row.id)
+    .where('status', '=', prevStatus)
+    .where('priority', '=', prevPriority)
+    .where('categoryId', '=', row.categoryId)
+    .where('updatedAt', '=', row.updatedAt)
+  update =
+    row.assigneeId === null
+      ? update.where('assigneeId', 'is', null)
+      : update.where('assigneeId', '=', row.assigneeId)
+
+  const guard = ticketGuardSql({
+    ticketId: row.id,
+    now,
+    status: nextStatus,
+    priority: nextPriority,
+    categoryId: nextCategory,
+    assigneeId: nextAssignee,
+  })
+  const eventIds = changes.map(() => uuidv7())
+  const queries: CompiledQuery[] = [update.compile()]
+  changes.forEach((ch, i) => {
+    queries.push(
+      guardedMessageInsert(
+        db,
+        {
+          id: eventIds[i] as string,
+          ticketId: row.id,
+          authorId: agent.id,
+          kind: 'event',
+          body: '',
+          eventJson: JSON.stringify(ch.payload),
+          createdAt: now,
+        },
+        {
+          ticketId: row.id,
+          now,
+          status: nextStatus,
+          priority: nextPriority,
+          categoryId: nextCategory,
+          assigneeId: nextAssignee,
+        },
+      ),
+      guardedAuditQuery(db, ch.audit, now, guard),
+    )
+  })
+  await hooks.afterRead?.()
+  await atomic(db, deps.dialect, queries)
+  const landed = await db
+    .selectFrom('messages')
+    .select('id')
+    .where('id', '=', eventIds[0] as string)
+    .executeTakeFirst()
+  if (!landed) throw changed()
+  const fresh = await db
+    .selectFrom('tickets')
+    .selectAll()
+    .where('id', '=', row.id)
+    .executeTakeFirstOrThrow()
   return (await toTicketDtos(db, [fresh]))[0] as TicketDto
 }

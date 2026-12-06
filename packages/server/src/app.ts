@@ -6,6 +6,7 @@ import { registerAuthRoutes } from './auth/routes'
 import type { AppDeps } from './deps'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
+import { registerAgentRoutes } from './routes/agent'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
@@ -28,6 +29,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
   registerTicketRoutes(api, deps)
+  registerAgentRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)

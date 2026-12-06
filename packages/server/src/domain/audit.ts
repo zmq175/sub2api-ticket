@@ -1,4 +1,4 @@
-import type { CompiledQuery } from 'kysely'
+import { type CompiledQuery, type RawBuilder, sql } from 'kysely'
 import type { Db } from '../db/schema'
 import { uuidv7 } from '../ids'
 
@@ -33,6 +33,21 @@ export function auditQuery(db: Db, e: AuditEntry, now: number): CompiledQuery {
       createdAt: now,
     })
     .compile()
+}
+
+/** Like `auditQuery`, but only inserts when `guard` (a SQL boolean) holds; used for race-safe writes. */
+export function guardedAuditQuery(
+  db: Db,
+  e: AuditEntry,
+  now: number,
+  guard: RawBuilder<unknown>,
+): CompiledQuery {
+  const data = e.data === undefined ? null : JSON.stringify(e.data)
+  return sql`insert into audit_logs (id, actor_id, action, target_type, target_id, data_json, created_at)
+    select cast(${uuidv7()} as text), cast(${e.actorId} as text), cast(${e.action} as text),
+      cast(${e.targetType} as text), cast(${e.targetId} as text), cast(${data} as text),
+      cast(${now} as bigint)
+    where ${guard}`.compile(db)
 }
 
 export async function writeAudit(db: Db, e: AuditEntry, now = Date.now()): Promise<void> {
