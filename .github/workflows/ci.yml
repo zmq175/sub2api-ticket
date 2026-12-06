@@ -70,13 +70,17 @@ jobs:
           cat > "$RUNNER_TEMP/seaweed/s3.json" <<'JSON'
           {"identities":[{"name":"ci","credentials":[{"accessKey":"ci-access","secretKey":"ci-secret-key"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
           JSON
-          docker run -d --name seaweed -p 8333:8333 \
+          docker run -d --name seaweed -p 8333:8333 -p 9333:9333 \
             -v "$RUNNER_TEMP/seaweed:/etc/seaweedfs" \
             chrislusf/seaweedfs:4.56 server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
-          # Unsigned requests get 403 once auth is on; any HTTP answer means the S3 port is up.
-          for i in $(seq 1 60); do
+          # Ready = the S3 port answers (unsigned requests get 403 once auth is on) AND the master
+          # can assign a file id, i.e. a volume server has registered and writes will not stall.
+          for i in $(seq 1 90); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
-            [ "$code" != "000" ] && [ -n "$code" ] && ok=1 && break
+            if [ "$code" != "000" ] && [ -n "$code" ] \
+              && curl -fsS http://localhost:9333/dir/assign 2>/dev/null | grep -q '"fid"'; then
+              ok=1 && break
+            fi
             sleep 1
           done
           docker logs seaweed | tail -20

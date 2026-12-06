@@ -171,7 +171,8 @@ describe('s3 store (fake fetch)', () => {
 })
 
 const e = process.env
-describe.skipIf(!e.TEST_S3_ENDPOINT)('s3 store (real S3 / SeaweedFS)', () => {
+// Network round trips to a freshly started container: allow more than the 5 s default.
+describe.skipIf(!e.TEST_S3_ENDPOINT)('s3 store (real S3 / SeaweedFS)', { timeout: 30_000 }, () => {
   const opts = {
     endpoint: e.TEST_S3_ENDPOINT ?? '',
     bucket: e.TEST_S3_BUCKET ?? 'test',
