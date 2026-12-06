@@ -208,6 +208,19 @@ describe('EmailTemplatesAdmin', () => {
     expect(w.get('[data-test="preview-text"]').text()).toContain('hello text')
   })
 
+  it('explains {{#if}} sections where a reply can be quoted', async () => {
+    stub((p) =>
+      p === '/api/admin/email/templates'
+        ? json([tpl({ kind: 'ticket_resolved', variables: ['link', 'reply.excerpt'] })])
+        : undefined,
+    )
+    const w = mount(EmailTemplatesAdmin, { global: { plugins: [i18n] } })
+    await flushPromises()
+    const hint = w.get('[data-test="sections-hint"]').text()
+    expect(hint).toContain('{{#if reply.excerpt}}')
+    expect(hint).toContain('{{/if}}')
+  })
+
   it('reset asks for confirmation', async () => {
     const f = stub((p, init) => {
       if (p === '/api/admin/email/templates') return json([tpl({ isDefault: false })])

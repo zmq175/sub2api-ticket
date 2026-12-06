@@ -594,6 +594,38 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(call.from).toBe('Support <support@x.com>')
   })
 
+  test('the resolved mail quotes the resolving reply; a PATCH resolve has no quote', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    await c.db.updateTable('users').set({ locale: 'en' }).where('id', '=', c.user.userId).execute()
+    const a = await c.create('Reply and resolve')
+    await coalesceNotifications(c.deps)
+    await c.reply(c.agent, a.number, 'Fixed it: **cleared** the cache', { setStatus: 'resolved' })
+    await coalesceNotifications(c.deps)
+    const quoted = must((await c.mailsTo(c.user.userId)).find((m) => m.kind === 'ticket_resolved'))
+    expect(quoted.textBody).toContain('Fixed it: cleared the cache')
+    expect(quoted.textBody).toMatch(/wrote:/)
+    expect(quoted.htmlBody).toContain('<blockquote>')
+    expect(quoted.htmlBody).toContain('Fixed it: cleared the cache')
+    expect(quoted.textBody).not.toContain('(attachments only)')
+
+    const b = await c.create('Patch resolve')
+    await coalesceNotifications(c.deps)
+    const r = await c.req(c.agent, 'PATCH', `/api/agent/tickets/${b.number}`, {
+      status: 'resolved',
+    })
+    expect(r.status).toBe(200)
+    await coalesceNotifications(c.deps)
+    const plain = must(
+      (await c.mailsTo(c.user.userId)).find(
+        (m) => m.kind === 'ticket_resolved' && m.ticketId === b.id,
+      ),
+    )
+    expect(plain.htmlBody).not.toContain('<blockquote>')
+    expect(plain.textBody).not.toMatch(/wrote:|^>/m)
+    expect(plain.textBody).not.toContain('(attachments only)')
+    expect(plain.textBody).toContain('is now marked as')
+  })
+
   test('retries with backoff and fails on the 6th failed send', async () => {
     const c = await setup()
     const id = await pendingRow(c)

@@ -245,6 +245,7 @@ export default {
     subject: 'Subject',
     body: 'Body',
     variables: 'Available variables',
+    sectionsHint: 'Text between {open} and {close} is only shown when there is a reply to quote.',
     custom: 'Customized',
     default: 'Default',
     save: 'Save',

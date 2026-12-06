@@ -90,6 +90,9 @@ const reset = () => {
 }
 
 onMounted(load)
+
+/** Example for the `{{#if}}` hint (kept out of the template: mustache cannot contain `}}`). */
+const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
 </script>
 
 <template>
@@ -132,6 +135,9 @@ onMounted(load)
             class="mr-1 rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-700"
             data-test="variable"
           >{{ v }}</code>
+          <p v-if="current.variables.includes('reply.excerpt')" class="mt-1" data-test="sections-hint">
+            {{ $t('emailTemplates.sectionsHint', SECTION_TAGS) }}
+          </p>
         </div>
         <div class="flex flex-wrap gap-2">
           <button type="button" class="btn-primary" data-test="save-template" :disabled="busy" @click="save">

@@ -28,11 +28,14 @@ const COMMON = [
   'link',
   'recipient.name',
 ] as const
+/** Kinds that may quote a reply. For `ticket_resolved` the values are empty when the ticket was
+ *  resolved without a public reply (use a `{{#if reply.excerpt}}` section). */
 const REPLY_KINDS: readonly TemplateKind[] = [
   'user_replied',
   'agent_replied',
   'info_requested',
   'ticket_created',
+  'ticket_resolved',
 ]
 
 export function isTemplateKind(v: string): v is TemplateKind {
@@ -53,20 +56,51 @@ export function templateVariables(kind: TemplateKind): string[] {
 }
 
 const VAR_RE = /\{\{\s*([^{}\s]*)\s*\}\}/g
+/** `{{#if name}}` opens a section, `{{/if}}` closes it (see applySections). */
+const SECTION_TAG_RE = /\{\{\s*#if\s+([^{}\s]*)\s*\}\}|\{\{\s*\/if\s*\}\}/g
+const SECTION_RE = /\{\{\s*#if\s+([^{}\s]*)\s*\}\}([\s\S]*?)\{\{\s*\/if\s*\}\}/g
 
 function invalid(message: string): AppError {
   return new AppError(422, 'TEMPLATE_INVALID', message)
 }
 
-/** Throws 422 TEMPLATE_INVALID for unknown variables or a multi-line subject. */
+/** Sections must name an allowed variable, be closed, and not nest. */
+function validateSections(text: string, allowed: Set<string>): void {
+  let open = false
+  for (const m of text.matchAll(SECTION_TAG_RE)) {
+    if (m[1] !== undefined) {
+      if (open) throw invalid('{{#if}} sections cannot be nested')
+      if (!allowed.has(m[1])) throw invalid(`Unknown variable: ${m[1]}`)
+      open = true
+    } else {
+      if (!open) throw invalid('{{/if}} without a matching {{#if}}')
+      open = false
+    }
+  }
+  if (open) throw invalid('{{#if}} without a matching {{/if}}')
+}
+
+/** Throws 422 TEMPLATE_INVALID for unknown variables, malformed sections or a multi-line subject. */
 export function validateTemplate(tpl: TemplateText, kind: TemplateKind): void {
   if (/[\r\n]/.test(tpl.subject)) throw invalid('Subject must be a single line')
   const allowed = new Set(templateVariables(kind))
   for (const text of [tpl.subject, tpl.body]) {
-    for (const m of text.matchAll(VAR_RE)) {
+    validateSections(text, allowed)
+    for (const m of text.replace(SECTION_TAG_RE, '').matchAll(VAR_RE)) {
       if (!allowed.has(m[1] ?? '')) throw invalid(`Unknown variable: ${m[1]}`)
     }
   }
+}
+
+/**
+ * `{{#if name}}…{{/if}}`: the template text inside is kept when the value of `name` is not blank,
+ * dropped otherwise. Applied to the template before any value is substituted, so values can never
+ * open or close a section; the kept text is rendered (and escaped) like the rest of the template.
+ */
+function applySections(text: string, vars: Record<string, string>): string {
+  return text.replace(SECTION_RE, (_m, name: string, inner: string) =>
+    (vars[name] ?? '').trim() ? inner : '',
+  )
 }
 
 // ---------------------------------------------------------------- rendering
@@ -179,6 +213,8 @@ export function renderTemplate(
   opts: { kind: TemplateKind; locale?: Locale; updateItems?: string[][] },
 ): { subject: string; text: string; html: string } {
   validateTemplate({ subject: tpl.subject.replace(/[\r\n]+/g, ' '), body: tpl.body }, opts.kind)
+  const subjectTpl = applySections(tpl.subject, vars)
+  const bodyTpl = applySections(tpl.body, vars)
   if (vars.link !== undefined && !SAFE_LINK.test(vars.link)) {
     throw new Error(
       'renderTemplate: link must be an absolute http(s) URL without whitespace or ()<>',
@@ -186,16 +222,16 @@ export function renderTemplate(
   }
   const items = opts.updateItems ?? []
   const updatesText = items.map(textListItem).join('\n')
-  const subject = substitute(tpl.subject, vars, (n, v) =>
+  const subject = substitute(subjectTpl, vars, (n, v) =>
     flattenValue(n === 'updates' ? updatesText : v),
   )
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .trim()
   const updatesMd = items.map(markdownListItem).join('\n')
-  const text = substitute(tpl.body, vars, (n, v) =>
+  const text = substitute(bodyTpl, vars, (n, v) =>
     n === 'updates' ? updatesText : RAW_VARS.has(n) ? v : flattenValue(v),
   )
-  const markdown = substitute(tpl.body, vars, (n, v) =>
+  const markdown = substitute(bodyTpl, vars, (n, v) =>
     n === 'updates' ? updatesMd : RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
   )
   const bodyHtml = md.parse(markdown, { async: false })
@@ -262,11 +298,11 @@ export const DEFAULT_TEMPLATES: Record<TemplateKind, Copy> = {
   ticket_resolved: {
     zh: {
       subject: `${S} 工单 {{ticket.no}} 已解决：{{ticket.subject}}`,
-      body: '你好 {{recipient.name}}，\n\n你的工单 **{{ticket.no}} {{ticket.subject}}** 已标记为“{{ticket.status}}”。\n\n如果问题还没有解决，可以随时在工单里回复，我们会重新跟进。\n\n[查看工单]({{link}})',
+      body: '你好 {{recipient.name}}，\n\n你的工单 **{{ticket.no}} {{ticket.subject}}** 已标记为“{{ticket.status}}”。\n\n{{#if reply.excerpt}}{{reply.author}} 写道：\n\n> {{reply.excerpt}}\n\n{{/if}}如果问题还没有解决，可以随时在工单里回复，我们会重新跟进。\n\n[查看工单]({{link}})',
     },
     en: {
       subject: `${S} Ticket {{ticket.no}} is resolved: {{ticket.subject}}`,
-      body: 'Hi {{recipient.name}},\n\nYour ticket **{{ticket.no}} {{ticket.subject}}** is now marked as "{{ticket.status}}".\n\nIf the problem is not solved, reply on the ticket any time and we will pick it up again.\n\n[View ticket]({{link}})',
+      body: 'Hi {{recipient.name}},\n\nYour ticket **{{ticket.no}} {{ticket.subject}}** is now marked as "{{ticket.status}}".\n\n{{#if reply.excerpt}}{{reply.author}} wrote:\n\n> {{reply.excerpt}}\n\n{{/if}}If the problem is not solved, reply on the ticket any time and we will pick it up again.\n\n[View ticket]({{link}})',
     },
   },
   ticket_assigned: {

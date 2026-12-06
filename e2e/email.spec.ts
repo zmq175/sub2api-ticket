@@ -252,6 +252,8 @@ test('5. resolving mails the requester without List-Unsubscribe', async ({ page,
     (m) => m.subject.includes('已解决') && m.subject.includes(SUBJECT),
     'ticket_resolved',
   )
+  // the resolving reply is quoted (it came with the status change)
+  expect(mail.text).toContain(RESOLVED_REPLY)
   expect(mail.headers.references).toBe(`<ticket-${ticketId}@localhost>`)
   expect(mail.headers['list-unsubscribe']).toBeUndefined()
   expect(mail.headers['list-unsubscribe-post']).toBeUndefined()

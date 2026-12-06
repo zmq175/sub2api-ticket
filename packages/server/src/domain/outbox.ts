@@ -250,8 +250,13 @@ async function renderMail(
     'ticket.status': STATUS_LABEL[locale][status] ?? status,
     link,
     'recipient.name': recipient.username,
-    // `excerpt` may be "" (attachments only) or null: both show the placeholder.
-    'reply.excerpt': firstPayload?.excerpt ? firstPayload.excerpt : NO_TEXT[locale],
+    // `excerpt` may be "" (attachments only) or null: both show the placeholder. The resolved
+    // mail quotes the resolving reply only when there is one (its template uses {{#if}}).
+    'reply.excerpt': firstPayload?.excerpt
+      ? firstPayload.excerpt
+      : kind === 'ticket_resolved'
+        ? ''
+        : NO_TEXT[locale],
     'reply.author': firstPayload?.actorName ?? '',
     'actor.name': firstPayload?.actorName ?? '',
   }

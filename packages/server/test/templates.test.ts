@@ -216,6 +216,70 @@ describe('renderTemplate', () => {
     expect(out.html).toContain('Help')
   })
 
+  test('{{#if var}} sections render only when the value is not empty, still escaped', () => {
+    const tpl = {
+      subject: 's',
+      body: 'Top\n\n{{#if reply.excerpt}}{{reply.author}} wrote:\n\n> {{reply.excerpt}}\n\n{{/if}}End',
+    }
+    const withReply = renderTemplate(
+      tpl,
+      { ...baseVars, 'reply.author': 'Sam', 'reply.excerpt': '<b>x</b> [y](https://e.vil)' },
+      { kind: 'ticket_resolved' },
+    )
+    expect(withReply.html).toContain('<blockquote>')
+    expect(withReply.html).toContain('&lt;b&gt;x&lt;/b&gt; [y](https://e.vil)')
+    expect(withReply.html).not.toContain('href="https://e.vil"')
+    expect(withReply.text).toContain('Sam wrote:')
+    expect(withReply.text).not.toContain('{{')
+    for (const empty of ['', '   ']) {
+      const without = renderTemplate(
+        tpl,
+        { ...baseVars, 'reply.author': 'Sam', 'reply.excerpt': empty },
+        { kind: 'ticket_resolved' },
+      )
+      expect(without.html).not.toContain('<blockquote>')
+      expect(without.html).not.toContain('wrote')
+      expect(without.text).not.toContain('wrote')
+      expect(without.text).toContain('Top')
+      expect(without.text).toContain('End')
+    }
+  })
+
+  test('sections are validated: known variable, closed, not nested', () => {
+    const bad = [
+      '{{#if nope}}x{{/if}}',
+      '{{#if reply.excerpt}}x',
+      'x{{/if}}',
+      '{{#if reply.excerpt}}{{#if reply.author}}x{{/if}}{{/if}}',
+      '{{#if reply.excerpt}}{{nope}}{{/if}}',
+    ]
+    for (const body of bad) {
+      expect(() =>
+        renderTemplate({ subject: 's', body }, baseVars, { kind: 'ticket_resolved' }),
+      ).toThrow(AppError)
+    }
+    // reply variables exist for the resolved mail, not for the test mail
+    expect(() =>
+      renderTemplate(
+        { subject: 's', body: '{{#if reply.excerpt}}x{{/if}}' },
+        { 'site.name': 'x' },
+        { kind: 'test' },
+      ),
+    ).toThrow(AppError)
+  })
+
+  test('the resolved mail may quote the resolving reply', () => {
+    expect(templateVariables('ticket_resolved')).toEqual(
+      expect.arrayContaining(['reply.excerpt', 'reply.author']),
+    )
+    for (const locale of LOCALES) {
+      const tpl = DEFAULT_TEMPLATES.ticket_resolved[locale]
+      expect(tpl.body).toMatch(
+        /\{\{#if reply\.excerpt\}\}[\s\S]*> \{\{reply\.excerpt\}\}[\s\S]*\{\{\/if\}\}/,
+      )
+    }
+  })
+
   test('every default template renders with sample vars in both locales', () => {
     for (const kind of TEMPLATE_KINDS) {
       for (const locale of LOCALES) {

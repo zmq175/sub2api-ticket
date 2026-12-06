@@ -243,6 +243,7 @@ export default {
     subject: '主题',
     body: '正文',
     variables: '可用变量',
+    sectionsHint: '{open} 与 {close} 之间的内容只在有可引用的回复时显示。',
     custom: '已自定义',
     default: '默认',
     save: '保存',
