@@ -230,7 +230,7 @@ export default {
     notifTitle: 'Notification settings',
     linksEnabled: 'Use sign-in-free deep links in emails',
     linksHint:
-      'When off, email links point to the "open in site" address and already-sent links stop working.',
+      'When off, email links point to the "open in site" address and already-sent links are paused; turning this back on revives the ones not yet expired. To revoke sent links for good, rotate APP_SECRET.',
     coalesce: 'Coalescing window (seconds)',
     coalesceHint: '0 to 600. Several changes to one ticket inside the window become one email.',
     siteName: 'Site name',

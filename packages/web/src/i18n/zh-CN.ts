@@ -227,7 +227,8 @@ export default {
     testOk: '测试邮件已发送',
     notifTitle: '通知设置',
     linksEnabled: '邮件中使用免登录深链接',
-    linksHint: '关闭后邮件里的链接改为“站内打开地址”，已发出的链接立即失效。',
+    linksHint:
+      '关闭后邮件里的链接改为“站内打开地址”，已发出的链接暂停使用；重新开启后，未过期的链接恢复可用。要永久作废已发出的链接，请更换 APP_SECRET。',
     coalesce: '合并窗口（秒）',
     coalesceHint: '0 到 600。同一工单在窗口内的多次变动合并成一封邮件。',
     siteName: '站点名称',
