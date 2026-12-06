@@ -6,16 +6,18 @@ import {
 } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { requireAuth, requireRole } from '../auth/middleware'
+import { allowScoped, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import { deleteAttachment, serveFile, uploadAttachment } from '../domain/attachments'
 import { getAttachmentSettings, putAttachmentSettings } from '../domain/settings'
 
 export function registerAttachmentRoutes(api: Hono, deps: AppDeps): void {
   const auth = requireAuth(deps)
+  // Link sessions may upload and reference their own attachments in a reply (see allowScoped).
+  const scopedAuth = requireAuth(deps, allowScoped())
   const admin = requireRole('admin')
 
-  api.get('/attachments/config', auth, async (c) => {
+  api.get('/attachments/config', scopedAuth, async (c) => {
     const s = await getAttachmentSettings(deps.db)
     const body: AttachmentConfig = {
       maxBytes: s.maxBytes,
@@ -29,7 +31,7 @@ export function registerAttachmentRoutes(api: Hono, deps: AppDeps): void {
   // The global 128 KiB JSON limit skips this route (see app.ts); the hard ceiling applies instead.
   api.post(
     '/attachments',
-    auth,
+    scopedAuth,
     bodyLimit({
       maxSize: ATTACHMENT_MAX_BYTES_CEILING,
       onError: (c) =>
@@ -47,7 +49,7 @@ export function registerAttachmentRoutes(api: Hono, deps: AppDeps): void {
     },
   )
 
-  api.delete('/attachments/:id', auth, async (c) => {
+  api.delete('/attachments/:id', scopedAuth, async (c) => {
     await deleteAttachment(deps, c.get('user'), c.req.param('id'))
     return c.body(null, 204)
   })

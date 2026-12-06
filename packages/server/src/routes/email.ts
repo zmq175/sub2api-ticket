@@ -192,6 +192,13 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
     c.json(await putPrefs(deps, c.get('user'), c.get('role'), await c.req.json())),
   )
 
+  // Anonymous: what the link error page, link banner and unsubscribe page show. Nothing else
+  // from the notification settings (and nothing from the email settings) is exposed.
+  api.get('/public/site', async (c) => {
+    const { siteName, openInSiteUrl } = await getNotificationSettings(deps)
+    return c.json({ siteName, openInSiteUrl })
+  })
+
   // Public: the signed token is the credential (the /unsubscribe page posts it after a click).
   api.post('/unsubscribe', async (c) => {
     const { t } = UnsubscribeBody.parse(await c.req.json())

@@ -12,6 +12,7 @@ import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
 import { connectNode } from '../src/mail/socket-node'
 import type { ClientIpSource } from '../src/security/client-ip'
+import { LINK_TTL_MS, signTicketLink } from '../src/security/ticket-link'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import { createFakeSub2api } from './fake-sub2api'
@@ -174,4 +175,33 @@ export async function seedCategory(ctx: TestContext, active = true): Promise<str
     })
     .execute()
   return id
+}
+
+/** POSTs `{ number, k }` to /api/auth/link (the deep-link exchange). */
+export async function exchangeLink(
+  ctx: TestContext,
+  number: number,
+  k: string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return await ctx.app.request('/api/auth/link', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ number, k }),
+  })
+}
+
+/** Signs a link code for (ticket, user) the way notification mails do and exchanges it. */
+export async function linkSession(
+  ctx: TestContext,
+  t: { ticketId: string; number: number; userId: string; exp?: number },
+): Promise<{ session: string; expiresAt: number }> {
+  const k = await signTicketLink(ctx.deps.env.APP_SECRET, {
+    ticketId: t.ticketId,
+    userId: t.userId,
+    exp: t.exp ?? ctx.deps.now() + LINK_TTL_MS,
+  })
+  const r = await exchangeLink(ctx, t.number, k)
+  if (r.status !== 200) throw new Error(`link exchange failed: ${r.status} ${await r.text()}`)
+  return (await r.json()) as { session: string; expiresAt: number }
 }

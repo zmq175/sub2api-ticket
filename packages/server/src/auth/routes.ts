@@ -1,17 +1,30 @@
-import { ExchangeBody } from '@sub2api-ticket/shared'
+import { ExchangeBody, LinkExchangeBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import type { AppDeps } from '../deps'
 import { getNotificationSettings } from '../domain/email-settings'
+import { checkRateLimit } from '../domain/rate-limit'
 import {
   bindPendingMember,
+  getUserById,
   localeFromLang,
   resolveRole,
   upsertUserFromProfile,
 } from '../domain/users'
 import { AppError } from '../errors'
 import { fetchProfile, Sub2apiUnavailableError } from '../integrations/sub2api'
-import { requireAuth } from './middleware'
+import { clientIp } from '../security/client-ip'
+import { verifyTicketLink } from '../security/ticket-link'
+import { type AuthEnv, allowScoped, requireAuth } from './middleware'
 import { signSession } from './session'
+
+/**
+ * Per client IP: the exchange is unauthenticated and each attempt verifies a MAC. A mail client
+ * opens one link per click, so 30 a minute is generous for people behind a shared address.
+ */
+const LINK_EXCHANGES_PER_MINUTE = 30
+const MINUTE = 60_000
+
+const linkInvalid = () => new AppError(403, 'LINK_INVALID', 'This link is invalid')
 
 export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
   api.post('/auth/exchange', async (c) => {
@@ -50,10 +63,57 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     })
   })
 
-  api.get('/me', requireAuth(deps), (c) => {
+  /**
+   * Deep link from a notification mail -> a session scoped to that one ticket. Every failure after
+   * the code's MAC (wrong ticket, unknown or disabled user, recipient neither the requester nor
+   * current staff) is the same LINK_INVALID, so the response reveals nothing about why.
+   */
+  api.post('/auth/link', async (c) => {
+    const now = deps.now()
+    await checkRateLimit(
+      deps.db,
+      deps.dialect,
+      `auth-link:${clientIp(c, deps.clientIpSource)}`,
+      LINK_EXCHANGES_PER_MINUTE,
+      MINUTE,
+      now,
+    )
+    const { number, k } = LinkExchangeBody.parse(await c.req.json())
+    if (!(await getNotificationSettings(deps)).linksEnabled) {
+      throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
+    }
+    const v = await verifyTicketLink(deps.env.APP_SECRET, k, now)
+    if (v === 'expired') throw new AppError(403, 'LINK_EXPIRED', 'This link has expired')
+    if (!v) throw linkInvalid()
+    const ticket = await deps.db
+      .selectFrom('tickets')
+      .select(['id', 'number', 'requesterId'])
+      .where('number', '=', number)
+      .executeTakeFirst()
+    if (!ticket || ticket.id !== v.ticketId) throw linkInvalid()
+    const user = await getUserById(deps.db, v.userId)
+    if (user?.status !== 'active') throw linkInvalid()
+    const role = await resolveRole(deps.db, user, deps.env.BOOTSTRAP_ADMIN_EMAILS)
+    if (ticket.requesterId !== user.id && role === 'user') throw linkInvalid()
+    const { token: session, expiresAt } = await signSession(deps.env.APP_SECRET, user.id, now, {
+      scope: { ticketId: ticket.id, number: ticket.number },
+      expiresAt: v.exp,
+    })
+    return c.json({
+      session,
+      expiresAt,
+      user: { id: user.id, email: user.email, username: user.username, role },
+      scope: { ticketNumber: ticket.number },
+    })
+  })
+
+  const me = api as unknown as Hono<AuthEnv>
+  me.get('/me', requireAuth(deps, allowScoped()), (c) => {
     const user = c.get('user')
+    const scope = c.get('scope')
     return c.json({
       user: { id: user.id, email: user.email, username: user.username, role: c.get('role') },
+      scope: scope ? { ticketNumber: scope.number } : null,
     })
   })
 }
