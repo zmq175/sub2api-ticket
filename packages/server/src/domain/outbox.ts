@@ -23,12 +23,13 @@ import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
 import { isSafeAddress, MailError, type MailMessage } from '../mail/message'
 import {
-  getTemplate,
+  DEFAULT_TEMPLATES,
   isLocale,
   isTemplateKind,
-  markdownListItem,
+  listTemplates,
   renderTemplate,
   replyExcerpt,
+  type TemplateText,
   templateVariables,
 } from '../mail/templates'
 import { createTransport, type MailTransport } from '../mail/transports'
@@ -49,16 +50,14 @@ import type { NotificationPayload } from './notify'
 const MINUTE = 60_000
 
 /**
- * Retries after the first failed send (contracts: "失败最多重试 6 次"): a mail is sent at most
- * 1 + MAX_ATTEMPTS times and is `failed` after its 7th failure (`attempts` counts failures).
+ * Sends per mail, the first one included (ruling R11): `attempts` counts failed sends and the 6th
+ * failure ends in `failed`.
  */
 export const MAX_ATTEMPTS = 6
-/** Wait after the n-th failure: min(2^n, 360) minutes → 2, 4, 8, 16, 32, 64. */
+/** Wait after the n-th failure: min(2^n, 360) minutes → 2, 4, 8, 16, 32 (then failed). */
 const MAX_BACKOFF_MINUTES = 360
 /** A claimed (`sending`) row goes back to `pending` if its run dies; one send is ≤ 45 s. */
 const LEASE_MS = 10 * MINUTE
-/** Sending is switched off: the claimed row waits this long before it is looked at again. */
-const PAUSE_MS = 15 * MINUTE
 const MAX_ERROR_CHARS = 500
 /** Events in one mail; more stay unclaimed and form the next mail on the next run. */
 const MAX_EVENTS_PER_MAIL = 100
@@ -131,7 +130,11 @@ interface TicketInfo {
 
 /** Test seam: runs after a group is read and rendered, before its claim batch. */
 export interface CoalesceHooks {
-  afterRead?: () => Promise<void>
+  afterRead?: (group: {
+    recipientId: string
+    ticketId: string
+    eventIds: string[]
+  }) => Promise<void>
 }
 
 function payloadOf(e: EventRow): NotificationPayload | null {
@@ -169,6 +172,18 @@ function safeLink(url: string, fallback: string): string {
   return /^https?:\/\/[^\s()<>]+$/i.test(u) ? u : fallback
 }
 
+function mailKind(events: EventRow[]): TemplateKind {
+  const first = events[0] as EventRow
+  return events.length === 1 && isTemplateKind(first.kind) ? first.kind : 'digest'
+}
+
+function mailLocale(
+  recipient: Pick<Selectable<UsersTable>, 'locale'>,
+  notif: Awaited<ReturnType<typeof getNotificationSettings>>,
+): Locale {
+  return recipient.locale && isLocale(recipient.locale) ? recipient.locale : notif.defaultLocale
+}
+
 interface RenderedMail {
   kind: TemplateKind
   locale: Locale
@@ -185,12 +200,10 @@ async function renderMail(
   ticket: TicketInfo,
   events: EventRow[],
   now: number,
+  templateFor: (kind: TemplateKind, locale: Locale) => TemplateText,
 ): Promise<RenderedMail> {
-  const first = events[0] as EventRow
-  const single = events.length === 1 && isTemplateKind(first.kind) ? first.kind : null
-  const kind: TemplateKind = single ?? 'digest'
-  const locale: Locale =
-    recipient.locale && isLocale(recipient.locale) ? recipient.locale : notif.defaultLocale
+  const kind = mailKind(events)
+  const locale = mailLocale(recipient, notif)
   const publicUrl = deps.env.PUBLIC_URL.replace(/\/+$/, '')
   const host = new URL(deps.env.PUBLIC_URL).hostname
   const secret = deps.env.APP_SECRET
@@ -210,20 +223,23 @@ async function renderMail(
 
   const last = payloadOf(events.at(-1) as EventRow)
   const status = (last?.toStatus ?? ticket.status) as TicketStatus
-  const firstPayload = payloadOf(first)
-  const updates = events
-    .map((e) => {
-      const p = payloadOf(e)
-      const desc =
-        isTemplateKind(e.kind) && e.kind in DESCRIBE[locale]
-          ? DESCRIBE[locale][e.kind as NotificationKind]
-          : e.kind
-      // Excerpts are user text: only ever passed through markdownListItem (flattened + escaped).
-      const ex = p?.excerpt ? replyExcerpt(p.excerpt, DIGEST_EXCERPT_CHARS) : ''
-      const parts = [p?.actorName ?? '', ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
-      return markdownListItem(parts.filter((s) => s !== ''))
-    })
-    .join('\n')
+  const firstPayload = payloadOf(events[0] as EventRow)
+  // Digest items are user text: renderTemplate flattens and escapes every part.
+  const updateItems = events.map((e) => {
+    const p = payloadOf(e)
+    const desc =
+      isTemplateKind(e.kind) && e.kind in DESCRIBE[locale]
+        ? DESCRIBE[locale][e.kind as NotificationKind]
+        : e.kind
+    // A reply with attachments only (excerpt "") shows the same placeholder as single mails.
+    const ex = p?.excerpt
+      ? replyExcerpt(p.excerpt, DIGEST_EXCERPT_CHARS)
+      : p?.excerpt === ''
+        ? NO_TEXT[locale]
+        : ''
+    const parts = [p?.actorName ?? '', ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
+    return parts.filter((x) => x !== '')
+  })
   const all: Record<string, string> = {
     'site.name': notif.siteName,
     'ticket.no': formatTicketNo(ticket.number),
@@ -235,12 +251,10 @@ async function renderMail(
     'reply.excerpt': firstPayload?.excerpt ? firstPayload.excerpt : NO_TEXT[locale],
     'reply.author': firstPayload?.actorName ?? '',
     'actor.name': firstPayload?.actorName ?? '',
-    updates,
   }
   // Only the names this kind's template may use (templates.ts allow-list).
   const vars = Object.fromEntries(templateVariables(kind).map((v) => [v, all[v] ?? '']))
-  const tpl = await getTemplate(deps.db, kind, locale)
-  const rendered = renderTemplate(tpl, vars, { kind, locale })
+  const rendered = renderTemplate(templateFor(kind, locale), vars, { kind, locale, updateItems })
 
   const thread = `<ticket-${ticket.id}@${host}>`
   const headers: Record<string, string> = { 'In-Reply-To': thread, References: thread }
@@ -304,12 +318,30 @@ function createOutboxBatch(
   ]
 }
 
+/** Groups per run: D1 (Workers) stays inside the free plan's 50 queries per invocation. */
+function defaultGroupLimit(deps: AppDeps): number {
+  return deps.dialect === 'd1' ? 10 : 50
+}
+
+/** (recipient, ticket) pairs per OR-list query: 2 parameters each, well under D1's 100. */
+const PAIR_CHUNK = 40
+
+interface Group {
+  recipientId: string
+  ticketId: string
+  events: EventRow[]
+}
+
 /**
  * Turns due notification events into outbox mails: one mail per (recipient, ticket) group whose
  * oldest unclaimed event is at least `coalesceSeconds` old. A single event uses its own template,
  * several use `digest`. A recipient who is disabled or has no usable address gets no mail; the
  * events are still claimed (outbox_id = SKIPPED_OUTBOX_ID) and counted as skipped, as is a group
  * that a concurrent run claimed first.
+ *
+ * Reads are set-based (settings, groups, events, users, tickets, templates: ~6 queries whatever
+ * the group count), then one `atomic` batch per group and one final existence check:
+ * about 7 + G queries for G groups.
  */
 export async function coalesceNotifications(
   deps: AppDeps,
@@ -320,7 +352,7 @@ export async function coalesceNotifications(
   const now = deps.now()
   const notif = await getNotificationSettings(deps)
   const cutoff = now - notif.coalesceSeconds * 1000
-  const groups = await db
+  const due = await db
     .selectFrom('notificationEvents')
     .select((eb) => ['recipientId', 'ticketId', eb.fn.min('createdAt').as('firstAt')])
     .where('outboxId', 'is', null)
@@ -329,90 +361,158 @@ export async function coalesceNotifications(
     .orderBy('firstAt')
     .orderBy('recipientId')
     .orderBy('ticketId')
-    .limit(opts.limitGroups ?? 50)
+    .limit(opts.limitGroups ?? defaultGroupLimit(deps))
     .execute()
+  if (due.length === 0) return { created: 0, skipped: 0 }
 
-  let created = 0
-  let skipped = 0
-  for (const g of groups) {
-    try {
-      const r = await coalesceGroup(deps, notif, g, now, hooks)
-      if (r === 'created') created++
-      else skipped++
-    } catch (err) {
-      // One broken group must not block the others; it is retried on the next run.
-      deps.logger.error('coalesce group failed', {
-        recipientId: g.recipientId,
-        ticketId: g.ticketId,
-        err,
-      })
-    }
+  // All unclaimed events of the selected groups, in one query per 40 groups.
+  const events = (
+    await Promise.all(
+      chunks(due, PAIR_CHUNK).map((part) =>
+        db
+          .selectFrom('notificationEvents')
+          .selectAll()
+          .where('outboxId', 'is', null)
+          .where((eb) =>
+            eb.or(
+              part.map((g) =>
+                eb.and([eb('recipientId', '=', g.recipientId), eb('ticketId', '=', g.ticketId)]),
+              ),
+            ),
+          )
+          .execute(),
+      ),
+    )
+  ).flat()
+  const byKey = new Map<string, EventRow[]>()
+  for (const e of events) {
+    const k = `${e.recipientId}\u0000${e.ticketId}`
+    const list = byKey.get(k)
+    if (list) list.push(e)
+    else byKey.set(k, [e])
   }
-  return { created, skipped }
+  const order = (a: EventRow, b: EventRow) =>
+    Number(a.createdAt) - Number(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const groups: Group[] = due.map((g) => ({
+    recipientId: g.recipientId,
+    ticketId: g.ticketId,
+    events: (byKey.get(`${g.recipientId}\u0000${g.ticketId}`) ?? [])
+      .sort(order)
+      .slice(0, MAX_EVENTS_PER_MAIL),
+  }))
+
+  const [users, tickets, templates] = await Promise.all([
+    inChunks([...new Set(groups.map((g) => g.recipientId))], (part) =>
+      db
+        .selectFrom('users')
+        .select(['id', 'email', 'username', 'status', 'locale'])
+        .where('id', 'in', part)
+        .execute(),
+    ),
+    inChunks([...new Set(groups.map((g) => g.ticketId))], (part) =>
+      db
+        .selectFrom('tickets')
+        .select(['id', 'number', 'subject', 'status', 'assigneeId'])
+        .where('id', 'in', part)
+        .execute(),
+    ),
+    listTemplates(db),
+  ])
+  const userById = new Map(users.map((u) => [u.id, u]))
+  const ticketById = new Map(tickets.map((t) => [t.id, t]))
+  const stored = new Map(templates.map((t) => [`${t.kind}/${t.locale}`, t]))
+  const storedTemplate = (kind: TemplateKind, locale: Locale): TemplateText =>
+    stored.get(`${kind}/${locale}`) ?? DEFAULT_TEMPLATES[kind][locale]
+  const builtInTemplate = (kind: TemplateKind, locale: Locale): TemplateText =>
+    DEFAULT_TEMPLATES[kind][locale]
+
+  let skipped = 0
+  const skipIds: string[] = []
+  const createdIds: string[] = []
+  for (const g of groups) {
+    if (g.events.length === 0) {
+      skipped++ // claimed by a concurrent run since the group query
+      continue
+    }
+    const ids = g.events.map((e) => e.id)
+    const recipient = userById.get(g.recipientId)
+    const row = ticketById.get(g.ticketId)
+    const reachable = recipient?.status === 'active' && usableAddress(recipient.email)
+    if (!recipient || !reachable || !row) {
+      skipIds.push(...ids)
+      skipped++
+      continue
+    }
+    const ticket: TicketInfo = { ...row, number: Number(row.number) }
+    const mail = await renderWithFallback(deps, notif, recipient, ticket, g.events, now, [
+      storedTemplate,
+      builtInTemplate,
+    ])
+    if (!mail) {
+      skipIds.push(...ids)
+      skipped++
+      continue
+    }
+    const outboxId = uuidv7()
+    await hooks.afterRead?.({ recipientId: g.recipientId, ticketId: g.ticketId, eventIds: ids })
+    await atomic(
+      db,
+      deps.dialect,
+      createOutboxBatch(db, ids, {
+        id: outboxId,
+        ticketId: ticket.id,
+        recipientId: recipient.id,
+        toEmail: recipient.email,
+        mail,
+        now,
+      }),
+    )
+    createdIds.push(outboxId)
+  }
+  if (skipIds.length > 0) {
+    await atomic(db, deps.dialect, claimQueries(db, skipIds, SKIPPED_OUTBOX_ID))
+  }
+  // A batch whose guard failed (a concurrent run claimed an event first) left no row.
+  const existing = await inChunks(createdIds, (part) =>
+    db.selectFrom('emailOutbox').select('id').where('id', 'in', part).execute(),
+  )
+  const created = existing.length
+  return { created, skipped: skipped + createdIds.length - created }
 }
 
-async function coalesceGroup(
+/** One query per 50 ids (D1 bound-parameter limit); none for an empty list. */
+async function inChunks<T>(ids: string[], run: (part: string[]) => Promise<T[]>): Promise<T[]> {
+  if (ids.length === 0) return []
+  return (await Promise.all(chunks(ids).map(run))).flat()
+}
+
+/**
+ * Renders with the stored template, then with the built-in one (a stored template that no longer
+ * renders must not block the group forever). Null when neither renders: the caller claims the
+ * events as skipped.
+ */
+async function renderWithFallback(
   deps: AppDeps,
   notif: Awaited<ReturnType<typeof getNotificationSettings>>,
-  g: { recipientId: string; ticketId: string },
+  recipient: Pick<Selectable<UsersTable>, 'id' | 'username' | 'locale'>,
+  ticket: TicketInfo,
+  events: EventRow[],
   now: number,
-  hooks: CoalesceHooks,
-): Promise<'created' | 'skipped'> {
-  const { db } = deps
-  const events = await db
-    .selectFrom('notificationEvents')
-    .selectAll()
-    .where('recipientId', '=', g.recipientId)
-    .where('ticketId', '=', g.ticketId)
-    .where('outboxId', 'is', null)
-    .orderBy('createdAt')
-    .orderBy('id')
-    .limit(MAX_EVENTS_PER_MAIL)
-    .execute()
-  if (events.length === 0) return 'skipped'
-  const ids = events.map((e) => e.id)
-  const [recipient, ticket] = await Promise.all([
-    db
-      .selectFrom('users')
-      .select(['id', 'email', 'username', 'status', 'locale'])
-      .where('id', '=', g.recipientId)
-      .executeTakeFirst(),
-    db
-      .selectFrom('tickets')
-      .select(['id', 'number', 'subject', 'status', 'assigneeId'])
-      .where('id', '=', g.ticketId)
-      .executeTakeFirst(),
-  ])
-
-  const reachable = recipient?.status === 'active' && usableAddress(recipient.email)
-  if (!recipient || !reachable || !ticket) {
-    await hooks.afterRead?.()
-    await atomic(deps.db, deps.dialect, claimQueries(db, ids, SKIPPED_OUTBOX_ID))
-    return 'skipped'
+  sources: ((kind: TemplateKind, locale: Locale) => TemplateText)[],
+): Promise<RenderedMail | null> {
+  for (const [i, templateFor] of sources.entries()) {
+    try {
+      return await renderMail(deps, notif, recipient, ticket, events, now, templateFor)
+    } catch (err) {
+      deps.logger.error(
+        i < sources.length - 1
+          ? 'notification mail render failed; retrying with the built-in template'
+          : 'notification mail render failed; events skipped',
+        { recipientId: recipient.id, ticketId: ticket.id, kind: mailKind(events), err },
+      )
+    }
   }
-
-  const t: TicketInfo = { ...ticket, number: Number(ticket.number) }
-  const mail = await renderMail(deps, notif, recipient, t, events, now)
-  const outboxId = uuidv7()
-  await hooks.afterRead?.()
-  await atomic(
-    deps.db,
-    deps.dialect,
-    createOutboxBatch(db, ids, {
-      id: outboxId,
-      ticketId: t.id,
-      recipientId: recipient.id,
-      toEmail: recipient.email,
-      mail,
-      now,
-    }),
-  )
-  const row = await db
-    .selectFrom('emailOutbox')
-    .select('id')
-    .where('id', '=', outboxId)
-    .executeTakeFirst()
-  return row ? 'created' : 'skipped'
+  return null
 }
 
 // ---------------------------------------------------------------- health
@@ -513,7 +613,7 @@ const errorText = (e: unknown): string =>
 function cleanError(message: string, cfg: ResolvedEmailConfig | null): string {
   let out = message
   for (const s of [cfg?.smtp?.password, cfg?.resendApiKey]) if (s) out = out.split(s).join('***')
-  out = out.replace(/[^\x20-\x7e -￿]+/g, ' ').trim()
+  out = out.replace(/[^\x20-\x7e\u00a0-\uffff]+/g, ' ').trim()
   return out.length > MAX_ERROR_CHARS ? out.slice(0, MAX_ERROR_CHARS) : out
 }
 
@@ -546,20 +646,33 @@ function defaultLimit(deps: AppDeps): number {
   return deps.dialect === 'd1' ? 10 : 50
 }
 
+/** Test seam: runs after the due rows are selected, before the first claim. */
+export interface DeliverHooks {
+  afterSelect?: () => Promise<void>
+}
+
 /**
- * Sends due `pending` rows, oldest first. Each row is claimed (`sending` + 10-minute lease) just
- * before its send, so concurrent runs never send the same row twice; leases of crashed runs are
- * released first. Sending switched off → the claimed row is pushed back 15 minutes and the run
- * stops (nothing is lost). A transport this runtime cannot build fails each claimed row
- * permanently. Transient failures back off min(2^attempts, 360) minutes (2…64); permanent ones,
- * or the failure after the 6th retry, end in `failed`.
+ * Sends due `pending` rows, oldest first. Nothing is read beyond the settings (and nothing is
+ * written) while sending is off or unconfigured: mail simply waits. Leases of crashed runs are
+ * released first. Each row is claimed (`sending` + 10-minute lease) just before its send, and only
+ * if it is still exactly what was selected (pending, due, same `attempts`), so an overlapping run
+ * that already sent or rescheduled it wins and the row is never sent twice or early. A transport
+ * this runtime cannot build fails each claimed row permanently. Transient failures back off
+ * min(2^attempts, 360) minutes (2, 4, 8, 16, 32); permanent ones, or the 6th failure, end in
+ * `failed`.
+ *
+ * Queries: config 1 + release 1 + select 1 + 2 per row (claim, result) + health ≤ 2.
  */
 export async function deliverOutbox(
   deps: AppDeps,
   opts: { limit?: number } = {},
+  hooks: DeliverHooks = {},
 ): Promise<{ sent: number; retried: number; failed: number }> {
   const { db } = deps
   const result = { sent: 0, retried: 0, failed: 0 }
+  const cfg = await getDecryptedEmailConfig(deps)
+  if (!cfg) return result
+
   const start = deps.now()
   await db
     .updateTable('emailOutbox')
@@ -577,11 +690,16 @@ export async function deliverOutbox(
     .limit(opts.limit ?? defaultLimit(deps))
     .execute()
   if (due.length === 0) return result
+  await hooks.afterSelect?.()
 
   const host = new URL(deps.env.PUBLIC_URL).hostname
-  let cfg: ResolvedEmailConfig | null = null
   let transport: MailTransport | null = null
   let transportError: MailError | null = null
+  try {
+    transport = createTransport(deps, cfg)
+  } catch (e) {
+    transportError = e instanceof MailError ? e : new MailError(errorText(e), true)
+  }
   const run: { okAt: number | null; errorAt: number | null; last: 'ok' | 'error' } = {
     okAt: null,
     errorAt: null,
@@ -590,68 +708,30 @@ export async function deliverOutbox(
 
   for (const row of due) {
     const now = deps.now()
+    const attemptsBefore = Number(row.attempts)
     const claim = await db
       .updateTable('emailOutbox')
       .set({ status: 'sending', leaseUntil: now + LEASE_MS, updatedAt: now })
       .where('id', '=', row.id)
       .where('status', '=', 'pending')
+      .where('nextAttemptAt', '<=', now)
+      .where('attempts', '=', attemptsBefore)
       .executeTakeFirst()
     if (Number(claim.numUpdatedRows) === 0) continue
 
-    if (!transport && !transportError) {
-      cfg = await getDecryptedEmailConfig(deps)
-      if (!cfg) {
-        await db
-          .updateTable('emailOutbox')
-          .set({
-            status: 'pending',
-            leaseUntil: null,
-            nextAttemptAt: now + PAUSE_MS,
-            updatedAt: now,
-          })
-          .where('id', '=', row.id)
-          .execute()
-        deps.logger.info('email delivery paused: sending is off or not configured')
-        break
-      }
-      try {
-        transport = createTransport(deps, cfg)
-      } catch (e) {
-        transportError = e instanceof MailError ? e : new MailError(errorText(e), true)
-      }
-    }
-
+    let sent: { providerMessageId: string | null }
     try {
       if (transportError) throw transportError
-      const sent = await (transport as MailTransport).send(
-        toMessage(row, cfg as ResolvedEmailConfig, host),
-      )
-      const done = deps.now()
-      await db
-        .updateTable('emailOutbox')
-        .set({
-          status: 'sent',
-          sentAt: done,
-          providerMessageId: sent.providerMessageId,
-          leaseUntil: null,
-          nextAttemptAt: null,
-          lastError: null,
-          updatedAt: done,
-        })
-        .where('id', '=', row.id)
-        .execute()
-      result.sent++
-      run.okAt = done
-      run.last = 'ok'
+      sent = await (transport as MailTransport).send(toMessage(row, cfg, host))
     } catch (e) {
       const done = deps.now()
-      const attempts = Number(row.attempts) + 1
+      const attempts = attemptsBefore + 1
       const permanent = e instanceof MailError && e.permanent
       const lastError = cleanError(
         e instanceof MailError ? e.message : `unexpected error: ${errorText(e)}`,
         cfg,
       )
-      const giveUp = permanent || attempts > MAX_ATTEMPTS
+      const giveUp = permanent || attempts >= MAX_ATTEMPTS
       await db
         .updateTable('emailOutbox')
         .set({
@@ -676,7 +756,35 @@ export async function deliverOutbox(
         permanent,
         error: lastError,
       })
+      continue
     }
+
+    const done = deps.now()
+    try {
+      await db
+        .updateTable('emailOutbox')
+        .set({
+          status: 'sent',
+          sentAt: done,
+          providerMessageId: sent.providerMessageId,
+          leaseUntil: null,
+          nextAttemptAt: null,
+          lastError: null,
+          updatedAt: done,
+        })
+        .where('id', '=', row.id)
+        .execute()
+    } catch (err) {
+      // The mail went out; only the bookkeeping failed. The row stays `sending` until its lease
+      // expires (then it is sent again: at-least-once). Not a delivery failure.
+      deps.logger.error('email sent but its outbox row could not be updated', {
+        outboxId: row.id,
+        err,
+      })
+    }
+    result.sent++
+    run.okAt = done
+    run.last = 'ok'
   }
   if (run.okAt !== null || run.errorAt !== null) await recordHealth(deps, run)
   return result
@@ -690,7 +798,7 @@ export const OutboxQuery = z.object({
     (v) => (v === '' ? undefined : v),
     z.enum(['pending', 'sending', 'sent', 'failed']).optional(),
   ),
-  page: z.coerce.number().int().min(1).default(1),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
 })
 export type OutboxQuery = z.infer<typeof OutboxQuery>

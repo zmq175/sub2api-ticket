@@ -34,6 +34,7 @@ import {
   putTemplate,
   renderTemplate,
   resetTemplate,
+  sampleUpdates,
   sampleVars,
   validateTemplate,
 } from '../mail/templates'
@@ -214,7 +215,11 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
     const body = TemplatePut.parse(await c.req.json())
     validateTemplate(body, t.kind)
     return c.json(
-      renderTemplate(body, sampleVars(t.kind, t.locale), { kind: t.kind, locale: t.locale }),
+      renderTemplate(body, sampleVars(t.kind, t.locale), {
+        kind: t.kind,
+        locale: t.locale,
+        updateItems: sampleUpdates(t.locale),
+      }),
     )
   })
 

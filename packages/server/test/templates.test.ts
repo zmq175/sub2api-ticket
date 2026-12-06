@@ -6,6 +6,7 @@ import {
   escapeMarkdown,
   markdownListItem,
   renderTemplate,
+  sampleUpdates,
   sampleVars,
   templateVariables,
 } from '../src/mail/templates'
@@ -164,6 +165,31 @@ describe('renderTemplate', () => {
     )
   })
 
+  test('digest updates: escaped Markdown in html, literal text in text/plain', () => {
+    const tpl = { subject: 's', body: 'Updates:\n\n{{updates}}\n\nend' }
+    const out = renderTemplate(
+      tpl,
+      // a raw `updates` string is never substituted: items are the only source
+      { ...baseVars, updates: '<b>raw</b>' },
+      {
+        kind: 'digest',
+        locale: 'en',
+        updateItems: [
+          ['Sam', 'replied: <img src=x onerror=1> a.b-c(d)'],
+          ['Ann', 'line1\nline2 *x*'],
+        ],
+      },
+    )
+    expect(out.text).toContain('- Sam · replied: <img src=x onerror=1> a.b-c(d)')
+    expect(out.text).toContain('- Ann · line1 line2 *x*')
+    expect(out.text).not.toContain('\\')
+    expect(out.text).not.toContain('<b>raw</b>')
+    expect(out.html).not.toContain('<img')
+    expect(out.html).toContain('&lt;img src=x onerror=1&gt; a.b-c(d)')
+    expect(out.html).toContain('<li>')
+    expect(out.html).not.toContain('<b>raw</b>')
+  })
+
   test('subject newlines are removed', () => {
     const out = renderTemplate(
       { subject: 'A {{ticket.subject}}', body: 'x' },
@@ -194,7 +220,10 @@ describe('renderTemplate', () => {
     for (const kind of TEMPLATE_KINDS) {
       for (const locale of LOCALES) {
         const tpl = DEFAULT_TEMPLATES[kind][locale]
-        const out = renderTemplate(tpl, sampleVars(kind, locale), { kind })
+        const out = renderTemplate(tpl, sampleVars(kind, locale), {
+          kind,
+          updateItems: sampleUpdates(locale),
+        })
         expect(out.subject).not.toContain('{{')
         expect(out.text).not.toContain('{{')
         expect(out.html).not.toContain('{{')

@@ -184,7 +184,7 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     const t0 = c.now()
     await c.reply(c.agent, t.number, 'one')
     c.setTime(t0 + 30_000)
-    await c.reply(c.agent, t.number, 'two <img src=x onerror=alert(1)>')
+    await c.reply(c.agent, t.number, 'two <img src=x onerror=1> a.b-c(d)')
     c.setTime(t0 + 90_000)
     await c.reply(c.agent, t.number, 'three')
 
@@ -208,6 +208,9 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     for (const s of ['one', 'two', 'three']) expect(m1.textBody).toContain(s)
     expect(m1.htmlBody).not.toContain('<img')
     expect(m1.htmlBody).toContain('&lt;img')
+    // text/plain shows user text literally (no Markdown escapes)
+    expect(m1.textBody).toContain('two <img src=x onerror=1> a.b-c(d)')
+    expect(m1.textBody).not.toContain('\\')
 
     c.setTime(t0 + 240_000)
     await c.reply(c.agent, t.number, 'four')
@@ -310,6 +313,105 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
       .where('outboxId', '=', mail.id)
       .execute()
     expect(claimed).toHaveLength(60)
+  })
+
+  async function addEvent(
+    c: Awaited<ReturnType<typeof setup>>,
+    ticketId: string,
+    excerpt: string | null,
+    kind = 'agent_replied',
+  ) {
+    const id = uuidv7()
+    await c.db
+      .insertInto('notificationEvents')
+      .values({
+        id,
+        ticketId,
+        recipientId: c.user.userId,
+        kind,
+        actorId: c.agent.userId,
+        messageId: null,
+        payloadJson: JSON.stringify({
+          messageId: excerpt === null ? null : uuidv7(),
+          actorName: 'agent',
+          excerpt,
+          fromStatus: 'open',
+          toStatus: 'in_progress',
+        }),
+        createdAt: c.deps.now(),
+        outboxId: null,
+      })
+      .execute()
+    return id
+  }
+
+  test('attachment-only replies show the placeholder in digests too', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await addEvent(c, t.id, 'with words')
+    await addEvent(c, t.id, '')
+    await c.setNotif({ defaultLocale: 'en' })
+    await c.db.updateTable('users').set({ locale: 'en' }).where('id', '=', c.user.userId).execute()
+    await coalesceNotifications(c.deps)
+    const mail = must((await c.mailsTo(c.user.userId))[0])
+    expect(mail.kind).toBe('digest')
+    expect(mail.textBody).toContain('- agent · replied: with words')
+    expect(mail.textBody).toContain('- agent · replied: (attachments only)')
+  })
+
+  test('a partial claim by another run is released and creates no mail', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    const a = await addEvent(c, t.id, 'one')
+    const b = await addEvent(c, t.id, 'two')
+    const res = await coalesceNotifications(
+      c.deps,
+      {},
+      {
+        afterRead: async (g) => {
+          if (g.recipientId !== c.user.userId) return
+          // someone else claims just one of this group's events
+          await c.db
+            .updateTable('notificationEvents')
+            .set({ outboxId: 'other-run' })
+            .where('id', '=', a)
+            .execute()
+        },
+      },
+    )
+    expect(res.skipped).toBe(1)
+    expect(await c.mailsTo(c.user.userId)).toHaveLength(0)
+    const rows = await c.db
+      .selectFrom('notificationEvents')
+      .select(['id', 'outboxId'])
+      .where('id', 'in', [a, b])
+      .execute()
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.outboxId]))).toEqual({
+      [a]: 'other-run',
+      [b]: null,
+    })
+  })
+
+  test('a stored template that no longer renders falls back to the built-in one', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await addEvent(c, t.id, 'hello')
+    await c.db.updateTable('users').set({ locale: 'en' }).where('id', '=', c.user.userId).execute()
+    // e.g. saved before a variable was removed: fails validation at render time
+    await c.db
+      .insertInto('emailTemplates')
+      .values({
+        kind: 'agent_replied',
+        locale: 'en',
+        subject: 'Broken {{nope}}',
+        body: 'x',
+        updatedAt: c.deps.now(),
+      })
+      .execute()
+    await coalesceNotifications(c.deps)
+    const mail = must((await c.mailsTo(c.user.userId))[0])
+    expect(mail.subject).toContain('New reply on your ticket')
+    expect(c.logs.some((l) => l.includes('retrying with the built-in template'))).toBe(true)
   })
 
   test('concurrent coalesce claims once', async () => {
@@ -447,19 +549,19 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(call.from).toBe('Support <support@x.com>')
   })
 
-  test('retries with backoff and gives up after 6', async () => {
+  test('retries with backoff and fails on the 6th failed send', async () => {
     const c = await setup()
     const id = await pendingRow(c)
     c.setRespond(() =>
       Response.json({ message: `upstream broke for key ${API_KEY}` }, { status: 500 }),
     )
     const offsets: number[] = []
-    // MAX_ATTEMPTS retries: the first send plus 6 retries, waiting 2…64 minutes in between
-    for (let i = 1; i <= MAX_ATTEMPTS + 1; i++) {
+    // MAX_ATTEMPTS sends in all, the first included: waits of 2…32 minutes in between
+    for (let i = 1; i <= MAX_ATTEMPTS; i++) {
       const res = await deliverOutbox(c.deps)
       const row = await rowById(c, id)
       expect(row.attempts).toBe(i)
-      if (i <= MAX_ATTEMPTS) {
+      if (i < MAX_ATTEMPTS) {
         expect(res).toEqual({ sent: 0, retried: 1, failed: 0 })
         expect(row.status).toBe('pending')
         offsets.push((must(row.nextAttemptAt) - c.now()) / MIN)
@@ -473,7 +575,7 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
         expect(row.nextAttemptAt).toBeNull()
       }
     }
-    expect(offsets).toEqual([2, 4, 8, 16, 32, 64])
+    expect(offsets).toEqual([2, 4, 8, 16, 32])
     const failed = await rowById(c, id)
     expect(failed.lastError).toContain('resend rejected the message (500')
     expect(failed.lastError).not.toContain(API_KEY)
@@ -497,19 +599,42 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(audit.map((a) => a.targetId)).toEqual([id])
   })
 
-  test('backoff follows the attempt count and stops at MAX_ATTEMPTS', async () => {
+  test('the 6th failed send fails the row; the 5th waits 32 minutes', async () => {
     const c = await setup()
-    const id = await pendingRow(c, { attempts: 6 })
+    const id = await pendingRow(c, { attempts: 5 })
     c.setRespond(() => Response.json({ message: 'down' }, { status: 503 }))
-    // a 7th failure exhausts the 6 retries: failed
     await deliverOutbox(c.deps)
-    expect((await rowById(c, id)).status).toBe('failed')
-    expect(await rowById(c, id)).toMatchObject({ attempts: 7, nextAttemptAt: null })
-    const id2 = await pendingRow(c, { attempts: 5 })
+    expect(await rowById(c, id)).toMatchObject({
+      status: 'failed',
+      attempts: 6,
+      nextAttemptAt: null,
+    })
+    const id2 = await pendingRow(c, { attempts: 4 })
     await deliverOutbox(c.deps)
     const row = await rowById(c, id2)
-    expect(row.status).toBe('pending')
-    expect((must(row.nextAttemptAt) - c.now()) / MIN).toBe(64)
+    expect(row).toMatchObject({ status: 'pending', attempts: 5 })
+    expect((must(row.nextAttemptAt) - c.now()) / MIN).toBe(32)
+  })
+
+  test('an overlapping run never re-sends a row another run already rescheduled', async () => {
+    const c = await setup()
+    const id = await pendingRow(c)
+    c.setRespond(() => Response.json({ message: 'down' }, { status: 503 }))
+    let inner: { sent: number; retried: number; failed: number } | undefined
+    const outer = await deliverOutbox(
+      c.deps,
+      {},
+      {
+        // run B selects, claims, fails and reschedules the row between A's select and A's claim
+        afterSelect: async () => {
+          inner = await deliverOutbox(c.deps)
+        },
+      },
+    )
+    expect(inner).toEqual({ sent: 0, retried: 1, failed: 0 })
+    expect(outer).toEqual({ sent: 0, retried: 0, failed: 0 })
+    expect(c.calls).toHaveLength(1)
+    expect(await rowById(c, id)).toMatchObject({ status: 'pending', attempts: 1 })
   })
 
   test('permanent errors fail fast', async () => {
@@ -546,14 +671,14 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     const c = await setup()
     const id = await pendingRow(c)
     await c.setEmail({ enabled: false })
+    const before = await rowById(c, id)
     expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
-    const row = await rowById(c, id)
-    expect(row).toMatchObject({ status: 'pending', attempts: 0, leaseUntil: null })
-    expect(row.nextAttemptAt).toBe(c.now() + 15 * MIN)
+    // nothing claimed, nothing written
+    expect(await rowById(c, id)).toEqual(before)
     expect(c.calls).toHaveLength(0)
 
     await c.setEmail()
-    c.advance(15 * MIN)
+    c.advance(MIN)
     expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 0 })
     expect((await rowById(c, id)).status).toBe('sent')
   })
@@ -636,6 +761,7 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(page2.total).toBe(4)
     expect(page2.items.map((x: { id: string }) => x.id)).toEqual([ids[0]])
     expect((await c.req(admin, 'GET', '/api/admin/email/outbox?status=bogus')).status).toBe(400)
+    expect((await c.req(admin, 'GET', '/api/admin/email/outbox?page=10001')).status).toBe(400)
 
     // a row being sent right now is left alone (no-op, current state returned)
     const busy = await c.req(admin, 'POST', `/api/admin/email/outbox/${ids[3]}/resend`)

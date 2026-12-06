@@ -88,12 +88,14 @@ export function flattenValue(s: string): string {
     .trim()
 }
 
-/**
- * One Markdown list item for the digest `updates` variable. `updates` is substituted raw, so the
- * caller must build it only from this helper (every part is flattened and escaped).
- */
+/** One Markdown list item (every part flattened and escaped), for the HTML part of `updates`. */
 export function markdownListItem(parts: string[]): string {
   return `- ${parts.map((p) => escapeMarkdown(flattenValue(p))).join(' · ')}`
+}
+
+/** The same item for text/plain: flattened (one line, so it cannot start a block), unescaped. */
+export function textListItem(parts: string[]): string {
+  return `- ${parts.map(flattenValue).join(' · ')}`
 }
 
 const HTML_ESC: Record<string, string> = {
@@ -135,8 +137,8 @@ const md = new Marked({
   },
 })
 
-/** Variables whose value is Markdown already built by the server and is substituted as-is. */
-const RAW_VARS = new Set(['link', 'updates'])
+/** A server-built absolute URL, substituted as-is (checked by renderTemplate). */
+const RAW_VARS = new Set(['link'])
 
 function substitute(
   text: string,
@@ -167,12 +169,14 @@ const SAFE_LINK = /^https?:\/\/[^\s()<>]+$/i
 
 /**
  * `link` is substituted raw and must be an absolute http(s) URL built by the server; anything else
- * is a programming error and throws. `updates` is also raw: build it with `markdownListItem`.
+ * is a programming error and throws. `{{updates}}` (digest) is built here from `opts.updateItems`,
+ * one list item per entry: `markdownListItem` for the HTML part, `textListItem` for text/plain.
+ * A `vars.updates` string is ignored, so no caller can substitute raw Markdown.
  */
 export function renderTemplate(
   tpl: TemplateText,
   vars: Record<string, string>,
-  opts: { kind: TemplateKind; locale?: Locale },
+  opts: { kind: TemplateKind; locale?: Locale; updateItems?: string[][] },
 ): { subject: string; text: string; html: string } {
   validateTemplate({ subject: tpl.subject.replace(/[\r\n]+/g, ' '), body: tpl.body }, opts.kind)
   if (vars.link !== undefined && !SAFE_LINK.test(vars.link)) {
@@ -180,13 +184,19 @@ export function renderTemplate(
       'renderTemplate: link must be an absolute http(s) URL without whitespace or ()<>',
     )
   }
-  const subject = substitute(tpl.subject, vars, (_n, v) => flattenValue(v))
+  const items = opts.updateItems ?? []
+  const updatesText = items.map(textListItem).join('\n')
+  const subject = substitute(tpl.subject, vars, (n, v) =>
+    flattenValue(n === 'updates' ? updatesText : v),
+  )
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .trim()
-  const flat = (n: string, v: string) => (RAW_VARS.has(n) ? v : flattenValue(v))
-  const text = substitute(tpl.body, vars, flat)
+  const updatesMd = items.map(markdownListItem).join('\n')
+  const text = substitute(tpl.body, vars, (n, v) =>
+    n === 'updates' ? updatesText : RAW_VARS.has(n) ? v : flattenValue(v),
+  )
   const markdown = substitute(tpl.body, vars, (n, v) =>
-    RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
+    n === 'updates' ? updatesMd : RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
   )
   const bodyHtml = md.parse(markdown, { async: false })
   return {
@@ -307,11 +317,26 @@ export function sampleVars(kind: TemplateKind, locale: Locale): Record<string, s
       ? '你好，我们已经定位到问题，请清除缓存后再试一次。'
       : 'Hi, we found the problem. Please clear your cache and try again.',
     'actor.name': zh ? '管理员' : 'Admin',
-    updates: zh
-      ? '- 10:02 · 小李 · 回复了工单：已经定位到问题\n- 10:05 · 小明 · 回复了工单：好的，我试试'
-      : '- 10:02 · Sam · replied: We found the problem\n- 10:05 · Alex · replied: Thanks, I will try it',
   }
-  return Object.fromEntries(templateVariables(kind).map((v) => [v, all[v] ?? '']))
+  // `updates` comes from sampleUpdates (renderTemplate's updateItems), never from vars.
+  return Object.fromEntries(
+    templateVariables(kind)
+      .filter((v) => v !== 'updates')
+      .map((v) => [v, all[v] ?? '']),
+  )
+}
+
+/** Sample digest items for previews (see renderTemplate `updateItems`). */
+export function sampleUpdates(locale: Locale): string[][] {
+  return locale === 'zh'
+    ? [
+        ['小李', '回复了工单：已经定位到问题'],
+        ['小明', '回复了工单：好的，我试试'],
+      ]
+    : [
+        ['Sam', 'replied: We found the problem'],
+        ['Alex', 'replied: Thanks, I will try it'],
+      ]
 }
 
 // ---------------------------------------------------------------- storage

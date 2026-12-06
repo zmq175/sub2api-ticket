@@ -44,9 +44,9 @@
   // Memory: each upload is held in memory (plus one stripped copy) and Workers have 128 MB, so on
   // Workers keep the admin setting "max size per image" (maxBytes) at 10 MB or less.
   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
-  // Every minute: notification mail (coalesce + deliver); attachment and rate-limit cleanup run on
-  // every 15th minute (src/jobs/scheduled.ts picks jobs from the cron scheduledTime).
-  "triggers": { "crons": ["* * * * *"] },
+  // "* * * * *": notification mail (coalesce + deliver). "*/15 * * * *": attachment and
+  // rate-limit cleanup. Each invocation runs only its cron's jobs (src/jobs/scheduled.ts).
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] },
   // Optional Cloudflare Email sending (provider "cloudflare"); needs Email Sending onboarding and a Workers paid plan.
   // "send_email": [{ "name": "EMAIL" }],
   "vars": {

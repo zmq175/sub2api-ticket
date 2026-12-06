@@ -20,9 +20,29 @@ export interface Job {
 export const jobs: Job[] = [
   { name: 'coalesceNotifications', everyMinutes: 1, run: (d) => coalesceNotifications(d) },
   { name: 'deliverOutbox', everyMinutes: 1, run: (d) => deliverOutbox(d) },
-  { name: 'purgeOrphanAttachments', everyMinutes: 15, run: (d) => purgeOrphanAttachments(d) },
-  { name: 'sweepRateLimits', everyMinutes: 15, run: (d) => sweepRateLimits(d.db, d.now()) },
+  // On D1 the cleanup cron stays inside 50 queries per invocation: purge ≤ 1 + 40, sweep ≤ 5.
+  {
+    name: 'purgeOrphanAttachments',
+    everyMinutes: 15,
+    run: (d) => purgeOrphanAttachments(d, d.dialect === 'd1' ? { batch: 40 } : {}),
+  },
+  {
+    name: 'sweepRateLimits',
+    everyMinutes: 15,
+    run: (d) => sweepRateLimits(d.db, d.now(), 1000, d.dialect === 'd1' ? 5 : 10),
+  },
 ]
+
+/** Workers cron triggers (wrangler.jsonc). Each invocation runs only its own jobs. */
+export const MINUTE_CRON = '* * * * *'
+export const QUARTER_CRON = '*/15 * * * *'
+
+/** The jobs a Workers cron trigger runs; null for a cron this code does not know. */
+export function jobsForCron(cron: string, list: Job[] = jobs): Job[] | null {
+  if (cron === MINUTE_CRON) return list.filter((j) => j.everyMinutes === 1)
+  if (cron === QUARTER_CRON) return list.filter((j) => j.everyMinutes === 15)
+  return null
+}
 
 const MINUTE = 60_000
 
@@ -36,8 +56,15 @@ export async function runScheduledJobs(
   list: Job[] = jobs,
 ): Promise<void> {
   const minute = Math.floor(at / MINUTE)
+  await runJobs(
+    deps,
+    list.filter((j) => minute % j.everyMinutes === 0),
+  )
+}
+
+/** Runs the jobs one after another; a failing job is logged and never stops the others. */
+export async function runJobs(deps: AppDeps, list: Job[]): Promise<void> {
   for (const job of list) {
-    if (minute % job.everyMinutes !== 0) continue
     const started = Date.now()
     try {
       const result = await job.run(deps)

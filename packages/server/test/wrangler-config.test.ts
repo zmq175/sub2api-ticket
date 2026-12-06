@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { jobsForCron } from '../src/jobs/scheduled'
 
 // wrangler.jsonc only uses whole-line comments, so dropping them yields plain JSON.
 const config = JSON.parse(
@@ -51,8 +52,10 @@ describe('wrangler.jsonc', () => {
     ])
   })
 
-  test('declares a one-minute cron trigger (mail) and R2 binding', () => {
-    expect(config.triggers).toEqual({ crons: ['* * * * *'] })
+  test('declares the minute (mail) and 15-minute (cleanup) crons and R2 binding', () => {
+    expect(config.triggers).toEqual({ crons: ['* * * * *', '*/15 * * * *'] })
+    // each cron string selects its own jobs in scheduled()
+    for (const cron of config.triggers.crons) expect(jobsForCron(cron)?.length).toBeGreaterThan(0)
     expect(config.r2_buckets.map((b: { binding: string }) => b.binding)).toContain('ATTACHMENTS')
   })
 })

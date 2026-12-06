@@ -3,7 +3,7 @@ import { purgeOrphanAttachments } from '../src/domain/attachments'
 import { sweepRateLimits } from '../src/domain/rate-limit'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
-import { jobs, runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
+import { jobs, jobsForCron, runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import {
@@ -265,6 +265,18 @@ describe('scheduled jobs', () => {
       ['purgeOrphanAttachments', 15],
       ['sweepRateLimits', 15],
     ])
+  })
+
+  test('workers crons split the jobs: minute → mail, 15-minute → cleanup', () => {
+    expect(jobsForCron('* * * * *')?.map((j) => j.name)).toEqual([
+      'coalesceNotifications',
+      'deliverOutbox',
+    ])
+    expect(jobsForCron('*/15 * * * *')?.map((j) => j.name)).toEqual([
+      'purgeOrphanAttachments',
+      'sweepRateLimits',
+    ])
+    expect(jobsForCron('0 * * * *')).toBeNull()
   })
 
   test('node scheduler at 60s ticks uses the wall clock minute', async () => {
