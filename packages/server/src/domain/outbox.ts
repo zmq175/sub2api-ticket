@@ -600,11 +600,6 @@ async function recordHealth(deps: AppDeps, run: RunHealth): Promise<void> {
       .executeTakeFirst()
     prev = parseHealth(row?.valueJson)
   }
-  // Still failing for the same reason (e.g. a paused queue, once a minute): nothing to write.
-  if (run.okAt === null && isFailing(prev) && run.error === prev.lastError) {
-    healthCache.set(deps.db, prev)
-    return
-  }
   const next: EmailHealth = {
     lastOkAt: run.okAt ?? prev.lastOkAt,
     lastErrorAt: run.errorAt ?? prev.lastErrorAt,
