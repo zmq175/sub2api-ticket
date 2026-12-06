@@ -31,7 +31,12 @@ export function redact(v: unknown, seen = new WeakSet<object>()): unknown {
   if (v === null || typeof v !== 'object') return v
   if (seen.has(v)) return '[Circular]'
   seen.add(v)
-  if (v instanceof Error) return { name: v.name, message: redactString(v.message) }
+  if (v instanceof Error) {
+    const out: Record<string, unknown> = { name: v.name, message: redactString(v.message) }
+    if (typeof v.stack === 'string') out.stack = redactString(v.stack)
+    if (v.cause !== undefined) out.cause = redact(v.cause, seen)
+    return out
+  }
   if (Array.isArray(v)) return v.map((x) => redact(x, seen))
   const out: Record<string, unknown> = {}
   for (const [k, val] of Object.entries(v)) {

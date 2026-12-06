@@ -64,3 +64,30 @@ describe('createLogger', () => {
     expect(lines[0]).not.toContain('secret')
   })
 })
+
+describe('error serialization', () => {
+  test('includes a redacted stack and cause', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+    const cause = new Error('upstream https://s.test/p?token=cause-secret failed')
+    const err = new Error(`boom Bearer abc.def.ghi`, { cause })
+    err.stack = `Error: boom Bearer abc.def.ghi\n    at fetch (https://s.test/?token=stack-secret)\n    at ${jwt}`
+    const out = redact(err) as { name: string; message: string; stack: string; cause: unknown }
+    expect(out.name).toBe('Error')
+    expect(out.stack).toContain('at fetch')
+    const text = JSON.stringify(out)
+    for (const s of ['abc.def.ghi', 'stack-secret', jwt, 'cause-secret']) {
+      expect(text).not.toContain(s)
+    }
+    expect(out.cause).toMatchObject({ name: 'Error', message: expect.stringContaining('upstream') })
+  })
+
+  test('non-error causes are redacted too; circular causes do not loop', () => {
+    const a = new Error('a', { cause: { token: 'tok-1', note: 'n' } })
+    const ta = JSON.stringify(redact(a))
+    expect(ta).not.toContain('tok-1')
+    expect(ta).toContain('"note":"n"')
+    const b = new Error('b')
+    ;(b as { cause?: unknown }).cause = b
+    expect(() => JSON.stringify(redact(b))).not.toThrow()
+  })
+})

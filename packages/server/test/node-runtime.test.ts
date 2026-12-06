@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import BetterSqlite3 from 'better-sqlite3'
@@ -82,6 +82,30 @@ describe('node runtime', () => {
       })
       expect(r.status).toBe(413)
       expect(((await r.json()) as { error: { code: string } }).error.code).toBe('PAYLOAD_TOO_LARGE')
+    } finally {
+      await s.close()
+    }
+  })
+
+  test('missing index.html under WEB_DIST fails fast with a clear message', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'st-noweb-'))
+    const p = join(dir, 'noweb.db')
+    try {
+      await expect(startNodeServer(env(p), { webDist: empty })).rejects.toThrow(
+        /index\.html not found.*WEB_DIST/,
+      )
+      expect(existsSync(p)).toBe(false) // nothing was opened or migrated
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  })
+
+  test('creates the SQLite parent directory when it does not exist', async () => {
+    const nested = join(dir, 'fresh', 'nested', 'tickets.db')
+    const s = await startNodeServer(env(nested), { webDist })
+    try {
+      expect(existsSync(nested)).toBe(true)
+      expect((await fetch(`${s.url}/healthz`)).status).toBe(200)
     } finally {
       await s.close()
     }

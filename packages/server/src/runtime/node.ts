@@ -1,9 +1,9 @@
 // Node entry (Docker / bare metal). Never imported by the Workers bundle.
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -31,7 +31,18 @@ function migrationsDir(dialect: 'sqlite' | 'postgres'): string {
 
 function openDb(env: Env, logger: Logger): { db: Db; dialect: 'sqlite' | 'postgres' } {
   if (env.DB_DRIVER === 'sqlite') {
-    return { db: createSqliteDb(env.SQLITE_PATH), dialect: 'sqlite' }
+    const file = env.SQLITE_PATH
+    if (file !== ':memory:' && !file.startsWith('file:')) {
+      const parent = dirname(resolve(file))
+      try {
+        mkdirSync(parent, { recursive: true })
+      } catch (err) {
+        throw new Error(
+          `cannot create SQLite directory ${parent} for SQLITE_PATH=${file}: ${(err as Error).message}`,
+        )
+      }
+    }
+    return { db: createSqliteDb(file), dialect: 'sqlite' }
   }
   if (env.DB_DRIVER === 'postgres') {
     // parseEnv guarantees DATABASE_URL for postgres. A dropped idle connection is logged, not fatal.
@@ -48,6 +59,14 @@ export async function startNodeServer(
   opts: { webDist?: string } = {},
 ): Promise<NodeServer> {
   const logger = createLogger(env.LOG_LEVEL)
+  const webDist = resolve(opts.webDist ?? process.env.WEB_DIST ?? './web')
+  const indexPath = join(webDist, 'index.html')
+  // Fail before touching the database: without the SPA shell every page would be a 500.
+  if (!existsSync(indexPath)) {
+    throw new Error(
+      `index.html not found at ${indexPath}; set WEB_DIST to the built web UI (packages/web/dist)`,
+    )
+  }
   const { db, dialect } = openDb(env, logger)
   let server: ReturnType<typeof serve>
   try {
@@ -63,9 +82,7 @@ export async function startNodeServer(
       logger,
     })
 
-    const webDist = resolve(opts.webDist ?? process.env.WEB_DIST ?? './web')
     const root = relative(process.cwd(), webDist) || '.'
-    const indexPath = join(webDist, 'index.html')
 
     // `api` registers the security-header middleware on '*', so it also wraps the static and
     // SPA-fallback handlers below (same headers on HTML as on API responses).
