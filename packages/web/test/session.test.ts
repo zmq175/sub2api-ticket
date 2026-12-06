@@ -22,7 +22,7 @@ describe('bootstrapSession', () => {
     expect(res).toEqual({ user, role: 'user' })
     expect(api).toHaveBeenCalledWith('/api/auth/exchange', {
       method: 'POST',
-      body: JSON.stringify({ token: 'abc' }),
+      body: JSON.stringify({ token: 'abc', lang: 'zh' }),
     })
     expect(window.location.pathname + window.location.search).toBe(
       '/?theme=dark&lang=zh&ui_mode=embedded',

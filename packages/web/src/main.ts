@@ -12,6 +12,7 @@ async function main() {
   let router: ReturnType<typeof createAppRouter> | undefined
   setSessionInvalidHandler(() => {
     auth.user = null
+    auth.scope = null
     auth.error = 'EXPIRED'
     router?.replace('/session-error')
   })
@@ -23,6 +24,7 @@ async function main() {
   } else {
     auth.user = res.user
     auth.role = res.role
+    auth.scope = res.scope ?? null
   }
   router = createAppRouter()
   createApp(App).use(i18n).use(router).mount('#app')

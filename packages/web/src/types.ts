@@ -7,7 +7,13 @@ import type {
 } from '@sub2api-ticket/shared'
 
 export type SessionUser = { id: string; email: string; username: string; role: Role }
-export type SessionData = { session: string; expiresAt: number; user: SessionUser }
+export type SessionScope = { ticketNumber: number }
+export type SessionData = {
+  session: string
+  expiresAt: number
+  user: SessionUser
+  scope?: SessionScope | null
+}
 
 export type TicketDto = {
   id: string
