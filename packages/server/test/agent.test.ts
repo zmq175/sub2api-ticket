@@ -38,7 +38,21 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
     const list = async (s: { session: string }, qs = '') =>
       j(await req(s, 'GET', `/api/agent/tickets${qs}`))
     const nums = (r: { items: { number: number }[] }) => r.items.map((i) => i.number)
-    return { ...c, user, user2, agent, agent2, admin, categoryId, req, create, row, list, nums }
+    return {
+      ...c,
+      user,
+      user2,
+      agent,
+      agent2,
+      admin,
+      categoryId,
+      req,
+      create,
+      row,
+      list,
+      nums,
+      seedCategory,
+    }
   }
 
   test('queue views and counts', async () => {
@@ -231,11 +245,32 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
       status: 'open',
     })
     expect(reopen.status).toBe(409)
-    expect((await j(reopen)).error.code).toBe('INVALID_TRANSITION')
-    const bad = await c.req(c.agent, 'PATCH', `/api/agent/tickets/${t.number}`, {
-      categoryId: 'nope',
-    })
-    expect(bad.status).toBe(422) // non-status fields are still editable once closed
+    expect((await j(reopen)).error.code).toBe('TICKET_CLOSED')
+  })
+
+  test('closed tickets are terminal: every metadata patch → 409 TICKET_CLOSED, nothing written', async () => {
+    const c = await setup()
+    const t = await c.create()
+    const other = await c.seedCategory(c)
+    await c.req(c.agent, 'PATCH', `/api/agent/tickets/${t.number}`, { status: 'closed' })
+    const before = (await c.db.selectFrom('messages').selectAll().execute()).length
+    const audits = (await c.db.selectFrom('auditLogs').selectAll().execute()).length
+    for (const body of [
+      { priority: 'urgent' },
+      { categoryId: other },
+      { categoryId: 'nope' },
+      { assigneeId: c.agent.userId },
+      { assigneeId: null },
+      { status: 'open', priority: 'low' },
+    ]) {
+      const r = await c.req(c.agent, 'PATCH', `/api/agent/tickets/${t.number}`, body)
+      expect(r.status).toBe(409)
+      expect((await j(r)).error.code).toBe('TICKET_CLOSED')
+    }
+    expect((await c.db.selectFrom('messages').selectAll().execute()).length).toBe(before)
+    expect((await c.db.selectFrom('auditLogs').selectAll().execute()).length).toBe(audits)
+    const d = await j(await c.req(c.agent, 'GET', `/api/agent/tickets/${t.number}`))
+    expect(d.ticket).toMatchObject({ status: 'closed', priority: 'normal', assignee: null })
   })
 
   test('patch rejects invalid category and unknown ticket', async () => {

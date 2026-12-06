@@ -108,6 +108,7 @@ export default {
     priority: 'Priority',
     category: 'Category',
     assignee: 'Assignee',
+    closedNote: 'This ticket is closed and can no longer be changed',
     saved: 'Updated',
   },
   agent: {
@@ -162,6 +163,7 @@ export default {
     SUB2API_TOKEN_INVALID: 'Invalid sign-in token',
     VALIDATION_FAILED: 'Some input is invalid',
     TICKET_CHANGED: 'This ticket was changed by someone else. Reload and try again',
+    TICKET_CLOSED: 'This ticket is closed and can no longer be changed',
     NETWORK_TIMEOUT: 'The request timed out. Please try again',
   },
 }

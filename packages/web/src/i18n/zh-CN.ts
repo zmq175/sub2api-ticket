@@ -107,6 +107,7 @@ export default {
     priority: '优先级',
     category: '分类',
     assignee: '处理人',
+    closedNote: '工单已关闭，不能再修改',
     saved: '已更新',
   },
   agent: {
@@ -161,6 +162,7 @@ export default {
     SUB2API_TOKEN_INVALID: '登录凭证无效',
     VALIDATION_FAILED: '输入内容不符合要求',
     TICKET_CHANGED: '工单已被其他人修改，请刷新后重试',
+    TICKET_CLOSED: '工单已关闭，不能再修改',
     NETWORK_TIMEOUT: '请求超时，请稍后重试',
   },
 }

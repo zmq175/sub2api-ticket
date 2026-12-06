@@ -658,14 +658,9 @@ export async function patchTicket(
   const row = await findVisible(db, { user: agent, role: 'agent' }, number)
   const prevStatus = row.status as TicketStatus
   const prevPriority = row.priority as Priority
-
-  let nextStatus = prevStatus
-  if (body.status !== undefined) {
-    nextStatus = transition(
-      prevStatus,
-      { type: 'agent_set_status', to: body.status },
-      row.assigneeId !== null,
-    )
+  // Ruling R11: closed is terminal for metadata too (status, priority, category, assignee).
+  if (prevStatus === 'closed') {
+    throw new AppError(409, 'TICKET_CLOSED', 'Ticket is closed and can no longer be changed')
   }
   const nextPriority = body.priority ?? prevPriority
 
@@ -703,6 +698,16 @@ export async function patchTicket(
         : { id: row.assigneeId, username: '' }
     }
     nextAssignee = body.assigneeId
+  }
+
+  // The transition sees the assignee as it will be after this patch, not as it was before.
+  let nextStatus: TicketStatus = prevStatus
+  if (body.status !== undefined) {
+    nextStatus = transition(
+      prevStatus,
+      { type: 'agent_set_status', to: body.status },
+      nextAssignee !== null,
+    )
   }
 
   const changes: { payload: TicketEventPayload; audit: AuditEntry }[] = []

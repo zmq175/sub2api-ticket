@@ -18,7 +18,13 @@ describe('i18n', () => {
 
 describe('server error codes', () => {
   it('have messages for codes the API emits', () => {
-    for (const code of ['VALIDATION_FAILED', 'TICKET_CHANGED', 'NETWORK_TIMEOUT', 'RATE_LIMITED']) {
+    for (const code of [
+      'VALIDATION_FAILED',
+      'TICKET_CHANGED',
+      'NETWORK_TIMEOUT',
+      'RATE_LIMITED',
+      'TICKET_CLOSED',
+    ]) {
       expect(Object.keys(en.errors)).toContain(code)
       expect(Object.keys(zh.errors)).toContain(code)
     }

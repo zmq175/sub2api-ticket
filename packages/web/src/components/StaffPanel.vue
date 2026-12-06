@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PRIORITIES, TICKET_STATUSES } from '@sub2api-ticket/shared'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../api'
 import { useErrorText } from '../format'
 import type { AssigneeDto, CategoryDto, TicketDto } from '../types'
@@ -16,6 +16,9 @@ const emit = defineEmits<{ updated: [] }>()
 const errorText = useErrorText()
 const error = ref('')
 const busy = ref(false)
+// Closed is terminal (server answers 409 TICKET_CLOSED), so nothing here is editable.
+const closed = computed(() => props.ticket.status === 'closed')
+const locked = computed(() => busy.value || closed.value)
 
 async function patch(body: Record<string, unknown>) {
   busy.value = true
@@ -40,13 +43,14 @@ const val = (e: Event) => (e.target as HTMLSelectElement).value
 <template>
   <aside class="card space-y-4 p-4">
     <h2 class="text-sm font-semibold">{{ $t('staff.title') }}</h2>
+    <p v-if="closed" class="text-sm text-gray-500 dark:text-gray-400" data-test="closed-note">{{ $t('staff.closedNote') }}</p>
     <p v-if="error" class="error-text">{{ error }}</p>
     <label class="block">
       <span class="label">{{ $t('staff.status') }}</span>
       <select
         class="input"
         :value="ticket.status"
-        :disabled="busy"
+        :disabled="locked"
         @change="patch({ status: val($event) })"
       >
         <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ $t(`status.${s}`) }}</option>
@@ -57,7 +61,7 @@ const val = (e: Event) => (e.target as HTMLSelectElement).value
       <select
         class="input"
         :value="ticket.priority"
-        :disabled="busy"
+        :disabled="locked"
         @change="patch({ priority: val($event) })"
       >
         <option v-for="p in PRIORITIES" :key="p" :value="p">{{ $t(`priority.${p}`) }}</option>
@@ -68,7 +72,7 @@ const val = (e: Event) => (e.target as HTMLSelectElement).value
       <select
         class="input"
         :value="ticket.categoryId"
-        :disabled="busy"
+        :disabled="locked"
         @change="patch({ categoryId: val($event) })"
       >
         <option v-for="c in categories" :key="c.id" :value="c.id">
@@ -81,7 +85,7 @@ const val = (e: Event) => (e.target as HTMLSelectElement).value
       <select
         class="input"
         :value="ticket.assignee?.id ?? ''"
-        :disabled="busy"
+        :disabled="locked"
         @change="patch({ assigneeId: val($event) || null })"
       >
         <option value="">{{ $t('common.unassigned') }}</option>
