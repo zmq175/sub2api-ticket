@@ -1,6 +1,7 @@
 import type { AttachmentDto, AttachmentMime } from '@sub2api-ticket/shared'
-import type { Selectable } from 'kysely'
-import type { AttachmentsTable } from '../db/schema'
+import { type CompiledQuery, type Selectable, sql } from 'kysely'
+import { chunks } from '../db/chunks'
+import type { AttachmentsTable, Db } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
@@ -209,4 +210,78 @@ export async function serveFile(
     return new Response(null, { status: 200, headers })
   }
   return new Response(obj.body, { status: 200, headers })
+}
+
+/**
+ * Checks that every id is an unlinked upload of `uploaderId`. Not-found, not-own and already-linked
+ * are one code on purpose, so ids of other users cannot be probed. `ids` must be de-duplicated.
+ */
+export async function validateAttachmentIds(
+  deps: AppDeps,
+  uploaderId: string,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) return
+  const { maxPerMessage } = await getAttachmentSettings(deps.db)
+  if (ids.length > maxPerMessage) {
+    throw new AppError(
+      422,
+      'TOO_MANY_ATTACHMENTS',
+      `At most ${maxPerMessage} attachments per message`,
+    )
+  }
+  const found = await deps.db
+    .selectFrom('attachments')
+    .select('id')
+    .where('id', 'in', ids)
+    .where('uploaderId', '=', uploaderId)
+    .where('messageId', 'is', null)
+    .execute()
+  if (found.length !== ids.length) {
+    throw new AppError(422, 'ATTACHMENT_INVALID', 'One or more attachments are invalid')
+  }
+}
+
+/**
+ * Links unlinked uploads to a message. Must run in the write batch after the message insert: the
+ * EXISTS guard makes it a no-op when a guarded message insert lost its race. At most 20 ids
+ * (schema cap) plus a handful of parameters stays under D1's 100-parameter limit.
+ */
+export function linkAttachmentsQuery(
+  db: Db,
+  p: { ids: string[]; uploaderId: string; ticketId: string; messageId: string; now: number },
+): CompiledQuery {
+  return db
+    .updateTable('attachments')
+    .set({ messageId: p.messageId, ticketId: p.ticketId, linkedAt: p.now })
+    .where('id', 'in', p.ids)
+    .where('uploaderId', '=', p.uploaderId)
+    .where('messageId', 'is', null)
+    .where(sql<boolean>`exists (select 1 from messages where id = ${p.messageId})`)
+    .compile()
+}
+
+/** Attachments grouped by message id, oldest upload first, each with a freshly signed URL. */
+export async function attachmentsByMessage(
+  deps: AppDeps,
+  messageIds: string[],
+): Promise<Map<string, AttachmentDto[]>> {
+  const out = new Map<string, AttachmentDto[]>()
+  const parts = await Promise.all(
+    chunks([...new Set(messageIds)]).map((part) =>
+      deps.db
+        .selectFrom('attachments')
+        .selectAll()
+        .where('messageId', 'in', part)
+        .orderBy('createdAt', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+    ),
+  )
+  for (const row of parts.flat()) {
+    const list = out.get(row.messageId as string) ?? []
+    list.push(await toAttachmentDto(deps, row))
+    out.set(row.messageId as string, list)
+  }
+  return out
 }
