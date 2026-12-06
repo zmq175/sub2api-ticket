@@ -4,8 +4,12 @@
 
 # ---- deps: install the whole workspace --------------------------------------------------------
 FROM node:24-slim AS deps
-# better-sqlite3 ships linux x64/arm64 (glibc + musl) prebuilt binaries, so no compiler is needed.
-RUN corepack enable
+# better-sqlite3 falls back to a source build when no prebuilt binary matches this Node ABI/arch,
+# so the build stages carry a toolchain. The runtime stage below stays slim (no compiler).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ \
+ && rm -rf /var/lib/apt/lists/* \
+ && corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/
