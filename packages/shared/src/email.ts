@@ -53,8 +53,13 @@ export interface EmailSettingsDto {
     passwordSet: boolean
   } | null
   resendApiKeySet: boolean
-  /** Decided by the runtime. */
-  available: { smtpSecure: SmtpSecure[]; resend: boolean; cloudflare: boolean }
+  /** Decided by the runtime. `blockedPorts`: SMTP ports it cannot connect to (Workers: 25). */
+  available: {
+    smtpSecure: SmtpSecure[]
+    resend: boolean
+    cloudflare: boolean
+    blockedPorts: number[]
+  }
 }
 
 export const NotificationSettings = z.strictObject({

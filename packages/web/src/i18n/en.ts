@@ -215,6 +215,9 @@ export default {
     passwordUnset: 'Not set',
     resendKey: 'Resend API key',
     clear: 'Clear',
+    passwordResetOnChange:
+      'The host or user name changed: the saved password will be removed when you save. Enter it again.',
+    portBlocked: 'Port {port} is blocked on this runtime. Use 465 (TLS) or 587 (STARTTLS).',
     willClear: 'Will be cleared on save',
     sender: 'Sender',
     fromName: 'Sender name',

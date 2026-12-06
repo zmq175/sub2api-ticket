@@ -1,7 +1,12 @@
 import type { AddressInfo, Server } from 'node:net'
 import { SMTPServer, type SMTPServerOptions } from 'smtp-server'
 import { afterAll, describe, expect, test, vi } from 'vitest'
-import type { AppDeps, CloudflareEmailMessage, MailDeps } from '../src/deps'
+import {
+  type AppDeps,
+  type CloudflareEmailMessage,
+  type MailDeps,
+  workerMailCapabilities,
+} from '../src/deps'
 import type { ResolvedEmailConfig } from '../src/domain/email-settings'
 import { getEmailSettings } from '../src/domain/email-settings'
 import { MailError, type MailMessage } from '../src/mail/message'
@@ -390,7 +395,7 @@ describe.each(dialectsUnderTest())('transports (%s)', (d) => {
     // secure 'none' read on Workers capabilities
     const workers: AppDeps = {
       ...deps,
-      mailCapabilities: { smtpSecure: ['tls', 'starttls'], cloudflare: false, resend: true },
+      mailCapabilities: workerMailCapabilities(false),
     }
     e = await mailFailure(() => createTransport(workers, smtpCfg({ secure: 'none' })))
     expect(e).toBeInstanceOf(TransportUnavailableError)

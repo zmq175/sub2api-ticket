@@ -33,7 +33,10 @@ const available = ref<EmailSettingsDto['available']>({
   smtpSecure: [],
   resend: false,
   cloudflare: false,
+  blockedPorts: [],
 })
+/** Host and user name as stored: the saved password belongs to them (see passwordWillReset). */
+const savedAccount = ref<{ host: string; username: string } | null>(null)
 const form = reactive({
   enabled: false,
   provider: null as EmailProvider | null,
@@ -74,6 +77,7 @@ function fillEmail(s: EmailSettingsDto) {
   form.secure = s.smtp?.secure ?? s.available.smtpSecure[0] ?? 'starttls'
   form.username = s.smtp?.username ?? ''
   form.passwordSet = s.smtp?.passwordSet ?? false
+  savedAccount.value = s.smtp ? { host: s.smtp.host, username: s.smtp.username } : null
   form.resendKeySet = s.resendApiKeySet
   form.password = ''
   form.resendKey = ''
@@ -117,6 +121,16 @@ const providers = computed(() => [
     why: t('emailSettings.cloudflareUnavailable'),
   },
 ])
+/** The server clears a saved password when the host or user name changes without a new one. */
+const passwordWillReset = computed(() => {
+  const saved = savedAccount.value
+  if (!form.passwordSet || !saved || form.password || form.clearPassword) return false
+  return (
+    form.host.trim().toLowerCase() !== saved.host.toLowerCase() || form.username !== saved.username
+  )
+})
+const portBlocked = computed(() => available.value.blockedPorts.includes(Number(form.port)))
+
 /** A stored value this runtime cannot use stays visible (disabled) instead of a blank select. */
 const secureUnsupported = computed(
   () => !!form.host && !available.value.smtpSecure.includes(form.secure),
@@ -269,6 +283,9 @@ onMounted(load)
             </select>
           </label>
         </div>
+        <p v-if="portBlocked" class="error-text text-xs" data-test="port-blocked">
+          {{ $t('emailSettings.portBlocked', { port: Number(form.port) }) }}
+        </p>
         <label class="block">
           <span class="label">{{ $t('emailSettings.username') }}</span>
           <input id="smtp-username" v-model="form.username" class="input" autocomplete="off" />
@@ -297,6 +314,13 @@ onMounted(load)
           </div>
           <span v-if="form.clearPassword" class="mt-1 block text-xs text-amber-700">
             {{ $t('emailSettings.willClear') }}
+          </span>
+          <span
+            v-else-if="passwordWillReset"
+            class="mt-1 block text-xs text-amber-700"
+            data-test="password-reset-hint"
+          >
+            {{ $t('emailSettings.passwordResetOnChange') }}
           </span>
         </div>
       </fieldset>

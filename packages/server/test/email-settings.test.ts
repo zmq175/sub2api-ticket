@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'vitest'
+import { NODE_MAIL_CAPABILITIES, workerMailCapabilities } from '../src/deps'
 import { getDecryptedEmailConfig, getEmailSettings } from '../src/domain/email-settings'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs } from './helpers'
 
@@ -47,7 +48,12 @@ describe.each(dialectsUnderTest())('email settings (%s)', (d) => {
       replyTo: '',
       smtp: null,
       resendApiKeySet: false,
-      available: { smtpSecure: ['tls', 'starttls', 'none'], resend: true, cloudflare: false },
+      available: {
+        smtpSecure: ['tls', 'starttls', 'none'],
+        resend: true,
+        cloudflare: false,
+        blockedPorts: [],
+      },
     })
   })
 
@@ -125,11 +131,7 @@ describe.each(dialectsUnderTest())('email settings (%s)', (d) => {
   })
 
   test('rejects unavailable transport for runtime', async () => {
-    const { req, admin } = await setup({
-      smtpSecure: ['tls', 'starttls'],
-      cloudflare: false,
-      resend: true,
-    })
+    const { req, admin } = await setup(workerMailCapabilities(false))
     const none = smtpBody()
     none.smtp = { ...none.smtp, secure: 'none' } as never
     const r = await req('settings', admin, 'PUT', none)
@@ -147,20 +149,61 @@ describe.each(dialectsUnderTest())('email settings (%s)', (d) => {
     expect(cf.status).toBe(422)
     expect((await j(cf)).error.code).toBe('EMAIL_TRANSPORT_UNAVAILABLE')
 
+    // port 25 is blocked on Workers: refused at save, not at the first send
+    const p25 = smtpBody()
+    p25.smtp = { ...p25.smtp, port: 25, secure: 'starttls' } as never
+    const r25 = await req('settings', admin, 'PUT', p25)
+    expect(r25.status).toBe(422)
+    expect((await j(r25)).error).toMatchObject({
+      code: 'EMAIL_TRANSPORT_UNAVAILABLE',
+      message: expect.stringContaining('25'),
+    })
+
     const g = await j(await req('settings', admin, 'GET'))
     expect(g.available).toEqual({
       smtpSecure: ['tls', 'starttls'],
       resend: true,
       cloudflare: false,
+      blockedPorts: [25],
     })
   })
 
-  test('cloudflare allowed when the runtime has it', async () => {
-    const { req, admin } = await setup({
+  test('port 25 is fine on Node', async () => {
+    const { req, admin } = await setup(NODE_MAIL_CAPABILITIES)
+    const p25 = smtpBody()
+    p25.smtp = { ...p25.smtp, port: 25, secure: 'none' } as never
+    expect((await req('settings', admin, 'PUT', p25)).status).toBe(200)
+    expect(workerMailCapabilities(true)).toEqual({
       smtpSecure: ['tls', 'starttls'],
       cloudflare: true,
       resend: true,
+      blockedPorts: [25],
     })
+  })
+
+  test('changing the SMTP host or user without a new password clears the stored one (R16)', async () => {
+    const { req, admin, deps } = await setup()
+    const put = async (smtp: Record<string, unknown>) => {
+      const body = smtpBody({ enabled: false })
+      body.smtp = { ...body.smtp, password: undefined, ...smtp } as never
+      const r = await req('settings', admin, 'PUT', body)
+      expect(r.status).toBe(200)
+      return (await j(r)).smtp
+    }
+    expect((await put({ password: PASSWORD })).passwordSet).toBe(true)
+    // same host and user, other fields changed: kept
+    expect((await put({ port: 587, secure: 'starttls' })).passwordSet).toBe(true)
+    // a new host without a password: cleared, so the secret cannot be sent to that host
+    expect((await put({ host: 'evil.example' })).passwordSet).toBe(false)
+    expect((await getEmailSettings(deps)).smtp?.passwordSealed).toBeNull()
+    // a new host with a password: stored
+    expect((await put({ host: 'evil.example', password: PASSWORD })).passwordSet).toBe(true)
+    // a new user name without a password: cleared too
+    expect((await put({ host: 'evil.example', username: 'other' })).passwordSet).toBe(false)
+  })
+
+  test('cloudflare allowed when the runtime has it', async () => {
+    const { req, admin } = await setup(workerMailCapabilities(true))
     const cf = await req('settings', admin, 'PUT', {
       enabled: true,
       provider: 'cloudflare',

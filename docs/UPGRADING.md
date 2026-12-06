@@ -24,7 +24,9 @@ As an admin open **Email → Settings**:
    - **Cloudflare Email**: Workers only, see below.
 
    The SMTP password and the Resend API key are stored encrypted with a key derived from
-   `APP_SECRET`; the page only shows whether one is set.
+   `APP_SECRET`; the page only shows whether one is set. Changing the SMTP host or user name
+   without typing the password again removes the saved password (so it is never sent to a host it
+   was not entered for): enter it again in the same save.
 2. Tick **Enable email notifications**, save, then use **Send test email**. The test is sent
    synchronously and shows the provider's error message if it fails.
 3. Check the notification settings on the same page: deep links (below), the coalescing window
@@ -77,8 +79,7 @@ mail, for the unsubscribe link and as the host part of `Message-ID`.
   more than 10 minutes), so you can also verify by sending a test notification and checking that
   `/healthz` stays `"ok"`.
 - **SMTP on Workers** can only use port **465** (`TLS`) or **587** (`STARTTLS`). `none` is not
-  available (the settings page refuses it), and port 25 is blocked by the platform (sending to it
-  fails at once with "port 25 is blocked on Workers").
+  available, and port 25 is blocked by the platform; the settings page refuses both when you save.
 - **Cloudflare Email** (provider "Cloudflare Email") needs a **Workers paid plan**:
   1. Add the binding to `wrangler.jsonc` (it is already there, commented out):
 
@@ -163,6 +164,8 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
    - **Cloudflare Email**：仅限 Workers，见下文。
 
    SMTP 密码和 Resend API Key 用从 `APP_SECRET` 派生的密钥加密存储，页面上只显示"已设置"与否。
+   修改 SMTP 主机或用户名而没有重新输入密码时，已保存的密码会被清除（密码不会被发往并非为它填写的
+   主机）：请在同一次保存时重新输入密码。
 2. 勾选 **启用邮件通知** 并保存，然后点 **发送测试邮件**。测试邮件同步发送，失败时会显示发信服务
    返回的原因。
 3. 检查同一页面的通知设置：深链接（见下文）、合并窗口（默认 120 秒，可设 0–600：同一收件人在窗口内
@@ -202,9 +205,8 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
   Triggers，或看 `wrangler deploy` 输出的 `triggers` 一行）。只保留旧的 `*/15` 触发器时，邮件会
   排队但永远不会发出。开启邮件后，如果邮件这样卡住（有邮件到期超过 10 分钟未发送），
   `GET /healthz` 会显示 `"email": "failing"`；也可以触发一封测试通知，确认 `/healthz` 保持 `"ok"`。
-- **Workers 上的 SMTP** 只能用 **465**（`TLS`）或 **587**（`STARTTLS`）端口。Workers 上不提供 `none`
-  （设置页面保存时会拒绝）；平台禁止连接 25 端口（发送时立即失败，提示 "port 25 is blocked on
-  Workers"）。
+- **Workers 上的 SMTP** 只能用 **465**（`TLS`）或 **587**（`STARTTLS`）端口。Workers 上不提供 `none`，
+  平台也禁止连接 25 端口；设置页面保存时会拒绝这两种配置。
 - **Cloudflare Email**（发信方式选"Cloudflare Email"）需要 **Workers 付费套餐**：
   1. 在 `wrangler.jsonc` 中加入绑定（模板里已有这一行，取消注释即可）：
 

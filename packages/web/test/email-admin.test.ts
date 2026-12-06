@@ -18,7 +18,12 @@ const settings: EmailSettingsDto = {
   replyTo: '',
   smtp: { host: 'smtp.x.com', port: 587, secure: 'starttls', username: 'u', passwordSet: true },
   resendApiKeySet: true,
-  available: { smtpSecure: ['tls', 'starttls'], resend: true, cloudflare: false },
+  available: {
+    smtpSecure: ['tls', 'starttls'],
+    resend: true,
+    cloudflare: false,
+    blockedPorts: [25],
+  },
 }
 const notif = {
   linksEnabled: true,
@@ -118,6 +123,36 @@ describe('EmailSettingsAdmin', () => {
     await flushPromises()
     expect(w.get('[data-test="save-email"]').attributes('disabled')).toBeUndefined()
     expect(w.get('[data-test="save-notif"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('warns that a new host or user name clears the saved password', async () => {
+    stub(settingsHandler)
+    const w = mountSettings()
+    await flushPromises()
+    expect(w.find('[data-test="password-reset-hint"]').exists()).toBe(false)
+    await w.get('#smtp-host').setValue('smtp.other.com')
+    expect(w.get('[data-test="password-reset-hint"]').text()).toBe(
+      i18n.global.t('emailSettings.passwordResetOnChange'),
+    )
+    // typing a new password answers it
+    await w.get('#smtp-password').setValue('new')
+    expect(w.find('[data-test="password-reset-hint"]').exists()).toBe(false)
+    await w.get('#smtp-password').setValue('')
+    await w.get('#smtp-host').setValue('smtp.x.com')
+    expect(w.find('[data-test="password-reset-hint"]').exists()).toBe(false)
+    await w.get('#smtp-username').setValue('someone-else')
+    expect(w.find('[data-test="password-reset-hint"]').exists()).toBe(true)
+  })
+
+  it('flags a port this runtime blocks', async () => {
+    stub(settingsHandler)
+    const w = mountSettings()
+    await flushPromises()
+    expect(w.find('[data-test="port-blocked"]').exists()).toBe(false)
+    await w.get('#smtp-port').setValue('25')
+    expect(w.get('[data-test="port-blocked"]').text()).toBe(
+      i18n.global.t('emailSettings.portBlocked', { port: 25 }),
+    )
   })
 
   it('greys out unavailable transports and offers only available smtp security', async () => {

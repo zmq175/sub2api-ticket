@@ -9,12 +9,26 @@ export interface MailCapabilities {
   smtpSecure: ('tls' | 'starttls' | 'none')[]
   cloudflare: boolean
   resend: true
+  /** SMTP ports this runtime cannot connect to; refused when the settings are saved. */
+  blockedPorts: number[]
 }
 
 export const NODE_MAIL_CAPABILITIES: MailCapabilities = {
   smtpSecure: ['tls', 'starttls', 'none'],
   cloudflare: false,
   resend: true,
+  blockedPorts: [],
+}
+
+/** Workers: TLS or STARTTLS only, outbound port 25 is blocked by the platform, Cloudflare Email
+ *  only with a `send_email` binding. */
+export function workerMailCapabilities(hasEmailBinding: boolean): MailCapabilities {
+  return {
+    smtpSecure: ['tls', 'starttls'],
+    cloudflare: hasEmailBinding,
+    resend: true,
+    blockedPorts: [25],
+  }
 }
 
 /** What the Cloudflare `send_email` binding accepts (builder form); Message-ID is set by the platform. */

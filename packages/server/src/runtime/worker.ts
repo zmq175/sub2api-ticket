@@ -2,7 +2,7 @@
 import type { Hono } from 'hono'
 import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
-import type { AppDeps, MailDeps } from '../deps'
+import { type AppDeps, type MailDeps, workerMailCapabilities } from '../deps'
 import { parseEnv } from '../env'
 import { jobsForCron, runJobs, runScheduledJobs } from '../jobs/scheduled'
 import { createLogger } from '../logging/logger'
@@ -70,11 +70,7 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
     storage: createR2Store(env.ATTACHMENTS),
-    mailCapabilities: {
-      smtpSecure: ['tls', 'starttls'],
-      cloudflare: env.EMAIL != null,
-      resend: true,
-    },
+    mailCapabilities: workerMailCapabilities(env.EMAIL != null),
     mail: createWorkerMail(env),
     clientIpSource: 'cf-connecting-ip',
   }

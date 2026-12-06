@@ -213,6 +213,8 @@ export default {
     passwordUnset: '未设置',
     resendKey: 'Resend API Key',
     clear: '清除',
+    passwordResetOnChange: '主机或用户名已修改：保存时会清除已保存的密码，请重新输入。',
+    portBlocked: '当前运行环境禁止使用 {port} 端口，请改用 465（TLS）或 587（STARTTLS）。',
     willClear: '保存后将清除',
     sender: '发件人',
     fromName: '发件人名称',

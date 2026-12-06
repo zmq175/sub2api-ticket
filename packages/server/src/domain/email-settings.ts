@@ -107,6 +107,7 @@ export function toEmailSettingsDto(
       smtpSecure: [...caps.smtpSecure],
       resend: caps.resend,
       cloudflare: caps.cloudflare,
+      blockedPorts: [...caps.blockedPorts],
     },
   }
 }
@@ -150,6 +151,13 @@ export async function putEmailSettings(
       `SMTP encryption "${body.smtp.secure}" is not available on this runtime`,
     )
   }
+  if (body.smtp && caps.blockedPorts.includes(body.smtp.port)) {
+    throw new AppError(
+      422,
+      'EMAIL_TRANSPORT_UNAVAILABLE',
+      `SMTP port ${body.smtp.port} is blocked on this runtime; use 465 (TLS) or 587 (STARTTLS)`,
+    )
+  }
 
   const secret = deps.env.APP_SECRET
   const resendApiKeySealed = await mergeSecret(
@@ -160,6 +168,14 @@ export async function putEmailSettings(
   if (body.enabled && body.provider === 'resend' && !resendApiKeySealed) {
     throw invalid('A Resend API key is required')
   }
+  // R16: the stored password only ever goes to the host and user it was entered for. Pointing the
+  // settings at another host (or user) without typing a password clears it, so a write-only
+  // secret cannot be sent somewhere else.
+  const sameAccount =
+    !!current.smtp &&
+    !!body.smtp &&
+    current.smtp.host.toLowerCase() === body.smtp.host.toLowerCase() &&
+    current.smtp.username === body.smtp.username
   const smtp = body.smtp && {
     host: body.smtp.host,
     port: body.smtp.port,
@@ -168,7 +184,7 @@ export async function putEmailSettings(
     passwordSealed: await mergeSecret(
       secret,
       body.smtp.password,
-      current.smtp?.passwordSealed ?? null,
+      sameAccount ? (current.smtp?.passwordSealed ?? null) : null,
     ),
   }
   const next: StoredEmailSettings = {
