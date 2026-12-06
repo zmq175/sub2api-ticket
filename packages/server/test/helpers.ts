@@ -5,11 +5,12 @@ import { createApp } from '../src/app'
 import { createPostgresDb, createSqliteDb } from '../src/db/dialects'
 import { migrateNode } from '../src/db/migrate'
 import type { Db, Dialect } from '../src/db/schema'
-import type { AppDeps, MailCapabilities } from '../src/deps'
+import type { AppDeps, MailCapabilities, MailDeps } from '../src/deps'
 import { NODE_MAIL_CAPABILITIES } from '../src/deps'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
+import { connectNode } from '../src/mail/socket-node'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import { createFakeSub2api } from './fake-sub2api'
@@ -71,10 +72,13 @@ export async function createTestContext({
   dialect,
   storage,
   mailCapabilities,
+  mail,
 }: {
   dialect: Dialect
   storage?: BlobStore
   mailCapabilities?: MailCapabilities
+  /** Defaults to the Node SMTP socket; pass `cloudflareSend` to fake the Cloudflare binding. */
+  mail?: Partial<MailDeps>
 }) {
   const db = await freshDb(dialect)
   const logs: string[] = []
@@ -95,6 +99,7 @@ export async function createTestContext({
     logger: createLogger('debug', (l) => logs.push(l)),
     storage: storage ?? createMemoryStore(),
     mailCapabilities: mailCapabilities ?? NODE_MAIL_CAPABILITIES,
+    mail: { connect: connectNode, ...mail },
   }
   return {
     app: createApp(deps),

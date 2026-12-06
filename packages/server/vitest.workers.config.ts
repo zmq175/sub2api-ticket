@@ -23,6 +23,11 @@ export default defineConfig(async () => {
         },
       }),
     ],
-    test: { include: ['test/worker/**/*.test.ts'], setupFiles: ['test/worker/setup.ts'] },
+    test: {
+      include: ['test/worker/**/*.test.ts'],
+      setupFiles: ['test/worker/setup.ts'],
+      // Node-side: a local SMTP server for the workerd socket round trip (test/worker/mail.test.ts).
+      globalSetup: ['test/worker/global-setup.ts'],
+    },
   }
 })

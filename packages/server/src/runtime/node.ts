@@ -16,6 +16,7 @@ import { type AppDeps, NODE_MAIL_CAPABILITIES } from '../deps'
 import { type Env, parseEnv } from '../env'
 import { startNodeScheduler } from '../jobs/scheduled'
 import { createLogger, type Logger } from '../logging/logger'
+import { connectNode } from '../mail/socket-node'
 import { createLocalStore } from '../storage/local'
 import { createS3Store } from '../storage/s3'
 import type { BlobStore } from '../storage/types'
@@ -115,6 +116,7 @@ export async function startNodeServer(
       logger,
       storage,
       mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: { connect: connectNode },
     }
     const api = createApp(deps)
 

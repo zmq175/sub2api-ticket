@@ -2,10 +2,11 @@
 import type { Hono } from 'hono'
 import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
-import type { AppDeps } from '../deps'
+import type { AppDeps, MailDeps } from '../deps'
 import { parseEnv } from '../env'
 import { runScheduledJobs } from '../jobs/scheduled'
 import { createLogger } from '../logging/logger'
+import { connectWorker } from '../mail/socket-worker'
 import { securityHeaderValues } from '../security/headers'
 import { createR2Store } from '../storage/r2'
 
@@ -22,7 +23,16 @@ export interface WorkerEnv {
   BOOTSTRAP_ADMIN_EMAILS?: string
   LOG_LEVEL?: string
   /** Cloudflare Email `send_email` binding; its presence enables the cloudflare provider. */
-  EMAIL?: unknown
+  EMAIL?: SendEmail
+}
+
+/** Workers mail plumbing: TCP sockets for SMTP, and the EMAIL binding when it is configured. */
+export function createWorkerMail(env: Pick<WorkerEnv, 'EMAIL'>): MailDeps {
+  const binding = env.EMAIL
+  return {
+    connect: connectWorker,
+    cloudflareSend: binding ? (m) => binding.send(m) : undefined,
+  }
 }
 
 /** A required binding is absent from wrangler.jsonc: a deployment error, not a request error. */
@@ -65,6 +75,7 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
       cloudflare: env.EMAIL != null,
       resend: true,
     },
+    mail: createWorkerMail(env),
   }
   cached = { env, app: createApp(deps), deps }
   return cached

@@ -36,6 +36,7 @@ describe('workers runtime (D1)', () => {
       logger: createLogger('error'),
       storage: createMemoryStore(),
       mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: {},
     })
     const login = async (id: number, email: string, role = 'user') => {
       sub2api.addUser({ token: `tok-${id}`, id, email, role })
@@ -99,6 +100,7 @@ describe('workers runtime (D1)', () => {
       logger: createLogger('error'),
       storage: createMemoryStore(),
       mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: {},
     })
     sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
     const ex = await app.request('/api/auth/exchange', {

@@ -15,6 +15,7 @@ export type AuditAction =
   | 'email.notifications'
   | 'email.template.update'
   | 'email.template.reset'
+  | 'email.test'
 
 export interface AuditEntry {
   actorId: string | null

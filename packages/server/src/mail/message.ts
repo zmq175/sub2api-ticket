@@ -147,14 +147,40 @@ function randomBoundary(): string {
   return `=_${Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')}`
 }
 
-/** Builds the full RFC 5322 message (CRLF line endings) as multipart/alternative text + html. */
-export function buildMime(msg: MailMessage, date: Date): string {
+/**
+ * Validates everything that ends up in a header (addresses, subject, display name, Message-ID,
+ * extra headers) and returns the normalized Message-ID and the canonicalized extra headers.
+ * Shared by the MIME builder and the API transports (Resend, Cloudflare), so every provider
+ * enforces the same injection rules. Throws a permanent MailError.
+ */
+export function validateMessage(msg: MailMessage): {
+  messageId: string
+  headers: [name: string, value: string][]
+} {
   assertAddress('from', msg.from.address)
   assertAddress('to', msg.to)
   if (msg.replyTo !== undefined && msg.replyTo !== '') assertAddress('reply-to', msg.replyTo)
   assertNoNewline('subject', msg.subject)
   assertNoNewline('display name', msg.from.name)
   assertNoNewline('Message-ID', msg.messageId)
+  const messageId = normalizeMessageId(msg.messageId)
+  const headers: [string, string][] = []
+  for (const [key, value] of Object.entries(msg.headers)) {
+    const canonical = EXTRA_HEADERS.find((h) => h.toLowerCase() === key.toLowerCase())
+    if (!canonical) throw invalid(`header not allowed: ${key.replace(/[^\x21-\x7e]/g, '?')}`)
+    assertNoNewline(canonical, value)
+    if (NON_PRINTABLE_ASCII.test(value.replace(/ /g, ''))) {
+      throw invalid(`${canonical} must be printable ASCII`)
+    }
+    if (canonical.length + 2 + value.length > 998) throw invalid(`${canonical} is too long`)
+    headers.push([canonical, value])
+  }
+  return { messageId, headers }
+}
+
+/** Builds the full RFC 5322 message (CRLF line endings) as multipart/alternative text + html. */
+export function buildMime(msg: MailMessage, date: Date): string {
+  const { messageId, headers } = validateMessage(msg)
 
   const head: string[] = []
   const add = (name: string, value: string) => head.push(`${name}: ${value}`)
@@ -164,17 +190,8 @@ export function buildMime(msg: MailMessage, date: Date): string {
   add('To', msg.to)
   if (msg.replyTo) add('Reply-To', msg.replyTo)
   add('Subject', encodeText(msg.subject))
-  add('Message-ID', normalizeMessageId(msg.messageId))
-  for (const [key, value] of Object.entries(msg.headers)) {
-    const canonical = EXTRA_HEADERS.find((h) => h.toLowerCase() === key.toLowerCase())
-    if (!canonical) throw invalid(`header not allowed: ${key.replace(/[^\x21-\x7e]/g, '?')}`)
-    assertNoNewline(canonical, value)
-    if (NON_PRINTABLE_ASCII.test(value.replace(/ /g, ''))) {
-      throw invalid(`${canonical} must be printable ASCII`)
-    }
-    if (canonical.length + 2 + value.length > 998) throw invalid(`${canonical} is too long`)
-    add(canonical, value)
-  }
+  add('Message-ID', messageId)
+  for (const [k, v] of headers) add(k, v)
   const boundary = randomBoundary()
   add('MIME-Version', '1.0')
   add('Content-Type', `multipart/alternative; boundary="${boundary}"`)

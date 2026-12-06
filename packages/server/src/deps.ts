@@ -1,6 +1,7 @@
 import type { Db, Dialect } from './db/schema'
 import type { Env } from './env'
 import type { Logger } from './logging/logger'
+import type { SmtpConnect } from './mail/smtp'
 import type { BlobStore } from './storage/types'
 
 export interface MailCapabilities {
@@ -15,6 +16,26 @@ export const NODE_MAIL_CAPABILITIES: MailCapabilities = {
   resend: true,
 }
 
+/** What the Cloudflare `send_email` binding accepts (builder form); Message-ID is set by the platform. */
+export interface CloudflareEmailMessage {
+  to: string
+  from: string | { email: string; name: string }
+  replyTo?: string
+  subject: string
+  html: string
+  text: string
+  /** Platform allowlist only: In-Reply-To, References, List-Unsubscribe, List-Unsubscribe-Post. */
+  headers: Record<string, string>
+}
+
+/** Runtime-provided mail plumbing. A missing member means the transport is unavailable here. */
+export interface MailDeps {
+  /** Node: node:net/tls; Workers: cloudflare:sockets. */
+  connect?: SmtpConnect
+  /** Workers with a `send_email` binding named EMAIL. */
+  cloudflareSend?: (msg: CloudflareEmailMessage) => Promise<{ messageId: string }>
+}
+
 export interface AppDeps {
   env: Env
   db: Db
@@ -24,4 +45,5 @@ export interface AppDeps {
   logger: Logger
   storage: BlobStore
   mailCapabilities: MailCapabilities
+  mail: MailDeps
 }
