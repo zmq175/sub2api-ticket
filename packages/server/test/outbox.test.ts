@@ -485,6 +485,7 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(await verifyTicketLink(c.deps.env.APP_SECRET, must(link?.[2]), c.deps.now())).toEqual({
       ticketId: t.id,
       userId: c.user.userId,
+      exp: expect.any(Number),
     })
     // valid for 14 days, not longer
     expect(
