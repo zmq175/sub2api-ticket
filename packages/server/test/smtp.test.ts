@@ -462,4 +462,50 @@ describe('smtpSend protocol handling (scripted socket)', () => {
     expect(e.permanent).toBe(true)
     expect(e.message).toContain('no service for you')
   })
+
+  test('a TLS upgrade that completes after the timeout is closed, not leaked', async () => {
+    const closedLate = vi.fn(async () => {})
+    let resolveUpgrade: (s: SmtpSocket) => void = () => {}
+    const plainClose = vi.fn(async () => {})
+    const queue: string[] = ['220 fake\r\n']
+    const te = new TextEncoder()
+    const plain: SmtpSocket = {
+      async read() {
+        const c = queue.shift()
+        return c === undefined ? null : te.encode(c)
+      },
+      async write(b) {
+        const cmd = new TextDecoder().decode(b).trim()
+        if (cmd.startsWith('EHLO')) queue.push('250-fake\r\n250 STARTTLS\r\n')
+        if (cmd === 'STARTTLS') queue.push('220 go\r\n')
+      },
+      startTls: () =>
+        new Promise<SmtpSocket>((r) => {
+          resolveUpgrade = r
+        }),
+      close: plainClose,
+    }
+    const e = await failure(
+      smtpSend(
+        async () => plain,
+        { host: 'h', port: 1, secure: 'starttls', username: '', password: '', heloName: 'me' },
+        ENV,
+        RAW,
+        { timeoutMs: 50 },
+      ),
+    )
+    expect(e.permanent).toBe(false)
+    expect(e.message).toMatch(/TLS handshake/)
+    expect(plainClose).toHaveBeenCalled()
+    // The abandoned upgrade finally completes: its socket must be closed.
+    resolveUpgrade({
+      read: async () => null,
+      write: async () => {},
+      startTls: async () => {
+        throw new Error('no')
+      },
+      close: closedLate,
+    })
+    await vi.waitFor(() => expect(closedLate).toHaveBeenCalledTimes(1))
+  })
 })

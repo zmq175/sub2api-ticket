@@ -141,6 +141,22 @@ describe('buildMime', () => {
     }
   })
 
+  test('Message-ID is bounded to one 998-byte header line and has no line breaks', () => {
+    const long = `<${'a'.repeat(1000)}@tickets.example.com>`
+    expect(() => buildMime(msg({ messageId: long }), DATE)).toThrow(MailError)
+    for (const messageId of ['<a@b>\r\nBcc: x@evil', '<a@b>\n', 'a\r@b']) {
+      expect(() => buildMime(msg({ messageId }), DATE)).toThrow(MailError)
+    }
+    // Exactly at the limit is fine: "Message-ID: " (12) + 986 = 998.
+    const core = `${'a'.repeat(986 - 2 - '@tickets.example.com'.length)}@tickets.example.com`
+    const raw = buildMime(msg({ messageId: `<${core}>` }), DATE)
+    const line = raw.split('\r\n').find((l) => l.startsWith('Message-ID:')) as string
+    expect(line.length).toBe(998)
+    expect(() => buildMime(msg({ messageId: `<a${core}>` }), DATE)).toThrow(
+      /Message-ID is too long/,
+    )
+  })
+
   test('required headers, threading headers and multipart/alternative body', () => {
     const text = 'Hello 你好\nsecond line\r\n.dot line'
     const html = '<p>Hello 你好</p>\n<p>😀</p>'

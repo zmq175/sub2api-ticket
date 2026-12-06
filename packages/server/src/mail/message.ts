@@ -136,6 +136,8 @@ function normalizeMessageId(id: string): string {
   if (!/^[^\s<>@]+@[^\s<>@]+$/.test(core) || NON_PRINTABLE_ASCII.test(core)) {
     throw invalid('invalid Message-ID')
   }
+  // One unfolded header line: "Message-ID: <...>" must fit in 998 bytes (ASCII, so chars = bytes).
+  if ('Message-ID: '.length + core.length + 2 > 998) throw invalid('Message-ID is too long')
   return `<${core}>`
 }
 

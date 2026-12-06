@@ -250,9 +250,14 @@ export async function smtpSend(
       // No fallback to plaintext: without STARTTLS nothing (AUTH, MAIL) is ever sent.
       if (!caps.starttls) throw new SmtpError('server does not offer STARTTLS', null, true)
       await command('STARTTLS', [220], 'STARTTLS rejected')
+      const plain = sock
+      const upgrading = (async () => plain.startTls())()
       try {
-        sock = await withTimeout(sock.startTls(), timeoutMs, 'the TLS handshake')
+        sock = await withTimeout(upgrading, timeoutMs, 'the TLS handshake')
       } catch (e) {
+        // An upgrade that completes after the timeout is closed rather than leaked (the
+        // plaintext socket is closed in `finally`).
+        upgrading.then((s) => s.close()).catch(() => {})
         if (e instanceof SmtpError) throw e
         throw new SmtpError(
           `TLS handshake failed: ${(e as Error)?.message ?? String(e)}`,
