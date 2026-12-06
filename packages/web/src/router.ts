@@ -48,6 +48,31 @@ export function createAppRouter() {
         meta: { roles: ['admin'] },
       },
       {
+        path: '/admin/email/settings',
+        component: () => import('./pages/EmailSettingsAdmin.vue'),
+        meta: { roles: ['admin'] },
+      },
+      {
+        path: '/admin/email/templates',
+        component: () => import('./pages/EmailTemplatesAdmin.vue'),
+        meta: { roles: ['admin'] },
+      },
+      {
+        path: '/admin/email/outbox',
+        component: () => import('./pages/EmailOutboxAdmin.vue'),
+        meta: { roles: ['admin'] },
+      },
+      {
+        path: '/me/notifications',
+        component: () => import('./pages/NotificationPrefs.vue'),
+        meta: { roles: STAFF },
+      },
+      {
+        path: '/unsubscribe',
+        component: () => import('./pages/Unsubscribe.vue'),
+        meta: { public: true },
+      },
+      {
         path: '/session-error',
         component: () => import('./pages/SessionError.vue'),
         meta: { public: true },
@@ -59,6 +84,11 @@ export function createAppRouter() {
   router.beforeEach((to) => {
     if (to.meta.public) return true
     if (!auth.user) return { path: '/session-error', replace: true }
+    if (auth.scope) {
+      // A link session may only see its own ticket (agent or user variant by role).
+      const home = `${auth.role === 'user' ? '' : '/agent'}/t/${auth.scope.ticketNumber}`
+      return to.path === home ? true : { path: home, replace: true }
+    }
     if (to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: '/', replace: true }
     return true
   })
