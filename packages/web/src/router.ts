@@ -43,6 +43,11 @@ export function createAppRouter() {
         meta: { roles: ['admin'] },
       },
       {
+        path: '/admin/settings/attachments',
+        component: () => import('./pages/AttachmentSettingsAdmin.vue'),
+        meta: { roles: ['admin'] },
+      },
+      {
         path: '/session-error',
         component: () => import('./pages/SessionError.vue'),
         meta: { public: true },

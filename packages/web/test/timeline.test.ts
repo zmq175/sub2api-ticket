@@ -8,6 +8,7 @@ import { ui } from '../src/ui'
 const ev = (event: MessageDto['event']): MessageDto => ({
   id: 'm',
   kind: 'event',
+  attachments: [],
   body: '',
   author: null,
   event,
