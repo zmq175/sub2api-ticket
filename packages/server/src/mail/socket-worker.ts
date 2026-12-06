@@ -48,7 +48,7 @@ class WorkerSocket implements SmtpSocket {
 export function createWorkerConnect(connectImpl: WorkerConnectImpl): SmtpConnect {
   return async ({ host, port, secure }) => {
     // Platform limit: outbound port 25 is always blocked on Workers.
-    if (port === 25) throw new SmtpError('port 25 is blocked on Workers', null, true)
+    if (port === 25) throw new SmtpError('port 25 is blocked on Workers', null, true, true)
     const sock = connectImpl(
       { hostname: host, port },
       { secureTransport: SECURE_TRANSPORT[secure], allowHalfOpen: false },

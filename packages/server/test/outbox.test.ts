@@ -1,3 +1,5 @@
+import type { AddressInfo, Server } from 'node:net'
+import { SMTPServer } from 'smtp-server'
 import { afterAll, describe, expect, test } from 'vitest'
 import { NODE_MAIL_CAPABILITIES } from '../src/deps'
 import {
@@ -11,7 +13,49 @@ import { sealSecret } from '../src/security/secret-box'
 import { verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
-afterAll(closeAll)
+const smtpServers: { close: () => Promise<void> }[] = []
+afterAll(async () => {
+  await Promise.all(smtpServers.map((s) => s.close()))
+  await closeAll()
+})
+
+const SMTP_USER = 'mailer@x.com'
+const SMTP_PASS = 'right-password'
+
+/** A local SMTP server (plain, AUTH PLAIN/LOGIN) that rejects RCPT to `reject@x.com` with 550. */
+async function startSmtp() {
+  const rec = { auths: 0, mails: [] as string[] }
+  const server = new SMTPServer({
+    logger: false,
+    disableReverseLookup: true,
+    hideSTARTTLS: true,
+    allowInsecureAuth: true,
+    authMethods: ['PLAIN', 'LOGIN'],
+    onAuth(auth, _s, cb) {
+      rec.auths++
+      if (auth.username === SMTP_USER && auth.password === SMTP_PASS) return cb(null, { user: 1 })
+      cb(Object.assign(new Error('Invalid login'), { responseCode: 535 }))
+    },
+    onRcptTo(addr, _s, cb) {
+      if (addr.address === 'reject@x.com') {
+        return cb(Object.assign(new Error('No such user'), { responseCode: 550 }))
+      }
+      cb()
+    },
+    onData(stream, session, cb) {
+      stream.on('data', () => {})
+      stream.on('end', () => {
+        rec.mails.push(...session.envelope.rcptTo.map((r) => r.address))
+        cb()
+      })
+    },
+  })
+  server.on('error', () => {})
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const port = ((server as unknown as { server: Server }).server.address() as AddressInfo).port
+  smtpServers.push({ close: () => new Promise<void>((r) => server.close(() => r())) })
+  return { port, rec }
+}
 
 // biome-ignore lint/suspicious/noExplicitAny: test helper for loosely-typed JSON
 const j = async (r: Response): Promise<any> => r.json()
@@ -645,18 +689,145 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 1 })
     expect(await rowById(c, id)).toMatchObject({ status: 'failed', attempts: 1 })
 
-    // a stored provider this runtime cannot use fails each row and does not crash the run
+    // a stored provider this runtime cannot use pauses delivery (R15): nothing is failed
     await c.setEmail({ provider: 'cloudflare' })
     const a = await pendingRow(c)
     const b = await pendingRow(c)
     // (createTestContext wires no cloudflareSend)
-    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 2 })
-    for (const x of [a, b]) {
-      expect(await rowById(c, x)).toMatchObject({
-        status: 'failed',
-        lastError: 'transport not available in this runtime',
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    expect(await rowById(c, a)).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      lastError: 'transport not available in this runtime',
+    })
+    expect(await rowById(c, b)).toMatchObject({ status: 'pending', attempts: 0, lastError: null })
+  })
+
+  async function healthEmail(c: Awaited<ReturnType<typeof setup>>) {
+    const r = await c.app.request('/healthz')
+    expect(r.status).toBe(200)
+    return (await j(r)).email as string
+  }
+
+  async function useSmtp(c: Awaited<ReturnType<typeof setup>>, port: number, password: string) {
+    await c.setEmail({
+      provider: 'smtp',
+      smtp: {
+        host: '127.0.0.1',
+        port,
+        secure: 'none',
+        username: SMTP_USER,
+        passwordSealed: await sealSecret(c.deps.env.APP_SECRET, password),
+      },
+    })
+  }
+
+  test('an SMTP auth failure pauses delivery without consuming attempts', async () => {
+    const c = await setup()
+    const { port, rec } = await startSmtp()
+    await useSmtp(c, port, 'wrong-password')
+    const a = await pendingRow(c, { attempts: 2 })
+    const b = await pendingRow(c)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    // stopped after the first row: one AUTH attempt, the second row never claimed
+    expect(rec.auths).toBe(1)
+    const ra = await rowById(c, a)
+    expect(ra).toMatchObject({ status: 'pending', attempts: 2, leaseUntil: null })
+    expect(ra.lastError).toMatch(/authentication failed \(535/)
+    expect(must(ra.nextAttemptAt) - c.now()).toBe(MIN)
+    expect(await rowById(c, b)).toMatchObject({ status: 'pending', attempts: 0, lastError: null })
+    expect(await healthEmail(c)).toBe('failing')
+    const stored = await c.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'email_health')
+      .executeTakeFirstOrThrow()
+    expect(JSON.parse(stored.valueJson).lastError).toMatch(/authentication failed/)
+    expect(stored.valueJson).not.toContain('wrong-password')
+
+    // fixed config: the next run sends both
+    await useSmtp(c, port, SMTP_PASS)
+    c.advance(MIN)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 2, retried: 0, failed: 0 })
+    expect(rec.mails.sort()).toEqual(['u@x.com', 'u@x.com'])
+    expect(await rowById(c, a)).toMatchObject({ status: 'sent', attempts: 2 })
+    expect(await healthEmail(c)).toBe('ok')
+  })
+
+  test('a Resend 401 pauses delivery without consuming attempts', async () => {
+    const c = await setup()
+    const a = await pendingRow(c)
+    const b = await pendingRow(c)
+    c.setRespond(() => Response.json({ message: 'API key is invalid' }, { status: 401 }))
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    expect(c.calls).toHaveLength(1)
+    for (const id of [a, b]) {
+      expect(await rowById(c, id)).toMatchObject({ status: 'pending', attempts: 0 })
+    }
+    expect(await healthEmail(c)).toBe('failing')
+    // each run tries one row only: the paused one is due again in a minute, so this run tries b
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 0, retried: 0, failed: 0 })
+    expect(c.calls).toHaveLength(2)
+    expect(await rowById(c, b)).toMatchObject({ status: 'pending', attempts: 0 })
+    c.setRespond(() => Response.json({ id: 'ok' }))
+    c.advance(MIN)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 2, retried: 0, failed: 0 })
+    expect(await healthEmail(c)).toBe('ok')
+  })
+
+  test('a 550 at RCPT fails only that row; the run goes on', async () => {
+    const c = await setup()
+    const { port, rec } = await startSmtp()
+    await useSmtp(c, port, SMTP_PASS)
+    const bad = await pendingRow(c, { toEmail: 'reject@x.com', nextAttemptAt: c.now() - 1 })
+    const good = await pendingRow(c)
+    expect(await deliverOutbox(c.deps)).toEqual({ sent: 1, retried: 0, failed: 1 })
+    expect(await rowById(c, bad)).toMatchObject({ status: 'failed', attempts: 1 })
+    expect((await rowById(c, bad)).lastError).toContain('550')
+    expect(await rowById(c, good)).toMatchObject({ status: 'sent' })
+    expect(rec.mails).toEqual(['u@x.com'])
+  })
+
+  test('resend all failed re-queues every failed row with one audit entry', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    const failedIds: string[] = []
+    for (let i = 0; i < 60; i++) {
+      failedIds.push(await pendingRow(c, { status: 'failed', attempts: 6, nextAttemptAt: null }))
+    }
+    const sent = await pendingRow(c, { status: 'sent', sentAt: c.now() })
+    const sending = await pendingRow(c, { status: 'sending', leaseUntil: c.now() + MIN })
+    expect((await c.req(c.agent, 'POST', '/api/admin/email/outbox/resend-failed')).status).toBe(403)
+    c.advance(1000)
+    const r = await c.req(admin, 'POST', '/api/admin/email/outbox/resend-failed')
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({ count: 60 })
+    for (const id of failedIds) {
+      expect(await rowById(c, id)).toMatchObject({
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: c.now(),
       })
     }
+    expect((await rowById(c, sent)).status).toBe('sent')
+    expect((await rowById(c, sending)).status).toBe('sending')
+    const audit = await c.db
+      .selectFrom('auditLogs')
+      .selectAll()
+      .where('action', '=', 'email.outbox.resend_failed')
+      .execute()
+    expect(audit).toHaveLength(1)
+    expect(JSON.parse(must(audit[0]).dataJson ?? '{}')).toEqual({ count: 60 })
+    // nothing left: no audit entry for an empty run
+    const again = await c.req(admin, 'POST', '/api/admin/email/outbox/resend-failed')
+    expect(await j(again)).toEqual({ count: 0 })
+    expect(
+      await c.db
+        .selectFrom('auditLogs')
+        .select('id')
+        .where('action', '=', 'email.outbox.resend_failed')
+        .execute(),
+    ).toHaveLength(1)
   })
 
   test('stale sending rows are released', async () => {

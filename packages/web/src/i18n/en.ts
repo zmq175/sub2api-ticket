@@ -277,6 +277,9 @@ export default {
     attempts: 'Attempts',
     lastError: 'Last error',
     resend: 'Resend',
+    resendFailed: 'Resend all failed',
+    resendFailedConfirm: 'Queue every failed email again? They are sent on the next delivery run.',
+    resendFailedDone: '{n} failed email(s) queued again',
     resent: 'Queued again',
     statusLabel: {
       pending: 'Pending',

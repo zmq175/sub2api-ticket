@@ -39,7 +39,7 @@ import {
   signUnsubscribe,
   type UnsubscribePref,
 } from '../security/ticket-link'
-import { guardedAuditQuery } from './audit'
+import { auditQuery, guardedAuditQuery } from './audit'
 import {
   getDecryptedEmailConfig,
   getNotificationSettings,
@@ -520,6 +520,8 @@ async function renderWithFallback(
 export interface EmailHealth {
   lastOkAt: number | null
   lastErrorAt: number | null
+  /** Secret-free text of the latest failure (configuration errors included). */
+  lastError: string | null
 }
 
 const HEALTH_KEY = 'email_health'
@@ -527,22 +529,30 @@ const HEALTH_KEY = 'email_health'
 const healthCache = new WeakMap<Db, EmailHealth>()
 
 function parseHealth(json: string | undefined): EmailHealth {
-  const out: EmailHealth = { lastOkAt: null, lastErrorAt: null }
+  const out: EmailHealth = { lastOkAt: null, lastErrorAt: null, lastError: null }
   if (!json) return out
   try {
     const v = JSON.parse(json) as Record<string, unknown>
     if (typeof v.lastOkAt === 'number') out.lastOkAt = v.lastOkAt
     if (typeof v.lastErrorAt === 'number') out.lastErrorAt = v.lastErrorAt
+    if (typeof v.lastError === 'string') out.lastError = v.lastError
   } catch {
     // unreadable: treated as no history
   }
   return out
 }
 
-async function recordHealth(
-  deps: AppDeps,
-  run: { okAt: number | null; errorAt: number | null; last: 'ok' | 'error' },
-): Promise<void> {
+interface RunHealth {
+  okAt: number | null
+  errorAt: number | null
+  last: 'ok' | 'error'
+  error: string | null
+}
+
+const isFailing = (h: EmailHealth) =>
+  h.lastErrorAt !== null && (h.lastOkAt === null || h.lastErrorAt > h.lastOkAt)
+
+async function recordHealth(deps: AppDeps, run: RunHealth): Promise<void> {
   let prev = healthCache.get(deps.db)
   if (!prev) {
     const row = await deps.db
@@ -552,9 +562,15 @@ async function recordHealth(
       .executeTakeFirst()
     prev = parseHealth(row?.valueJson)
   }
+  // Still failing for the same reason (e.g. a paused queue, once a minute): nothing to write.
+  if (run.okAt === null && isFailing(prev) && run.error === prev.lastError) {
+    healthCache.set(deps.db, prev)
+    return
+  }
   const next: EmailHealth = {
     lastOkAt: run.okAt ?? prev.lastOkAt,
     lastErrorAt: run.errorAt ?? prev.lastErrorAt,
+    lastError: run.error ?? prev.lastError,
   }
   // The run's final outcome wins a same-millisecond tie.
   if (run.last === 'ok' && next.lastOkAt !== null && next.lastErrorAt !== null) {
@@ -564,7 +580,13 @@ async function recordHealth(
     if (next.lastErrorAt <= next.lastOkAt) next.lastErrorAt = next.lastOkAt + 1
   }
   healthCache.set(deps.db, next)
-  if (next.lastOkAt === prev.lastOkAt && next.lastErrorAt === prev.lastErrorAt) return
+  if (
+    next.lastOkAt === prev.lastOkAt &&
+    next.lastErrorAt === prev.lastErrorAt &&
+    next.lastError === prev.lastError
+  ) {
+    return
+  }
   const valueJson = JSON.stringify(next)
   const now = deps.now()
   await deps.db
@@ -596,10 +618,7 @@ export async function emailHealthState(
     enabled = false
   }
   if (!enabled) return 'disabled'
-  const h = parseHealth(get(HEALTH_KEY))
-  if (h.lastErrorAt !== null && (h.lastOkAt === null || h.lastErrorAt > h.lastOkAt)) {
-    return 'failing'
-  }
+  if (isFailing(parseHealth(get(HEALTH_KEY)))) return 'failing'
   return 'ok'
 }
 
@@ -651,15 +670,23 @@ export interface DeliverHooks {
   afterSelect?: () => Promise<void>
 }
 
+/** A paused row (configuration error) is due again after this; no attempt is used. */
+const PAUSE_MS = MINUTE
+
 /**
  * Sends due `pending` rows, oldest first. Nothing is read beyond the settings (and nothing is
  * written) while sending is off or unconfigured: mail simply waits. Leases of crashed runs are
  * released first. Each row is claimed (`sending` + 10-minute lease) just before its send, and only
  * if it is still exactly what was selected (pending, due, same `attempts`), so an overlapping run
- * that already sent or rescheduled it wins and the row is never sent twice or early. A transport
- * this runtime cannot build fails each claimed row permanently. Transient failures back off
- * min(2^attempts, 360) minutes (2, 4, 8, 16, 32); permanent ones, or the 6th failure, end in
- * `failed`.
+ * that already sent or rescheduled it wins and the row is never sent twice or early.
+ *
+ * Failures, by MailError kind (ruling R15):
+ * - `config` (bad credentials, TLS, unreachable host, transport not available on this runtime):
+ *   the run stops, the row goes back to `pending` without using an attempt (due again in a
+ *   minute) and health turns `failing`. The rest of the queue is not touched.
+ * - `transient`: back off min(2^attempts, 360) minutes (2, 4, 8, 16, 32); the 6th failure ends in
+ *   `failed`.
+ * - `permanent`: `failed` at once.
  *
  * Queries: config 1 + release 1 + select 1 + 2 per row (claim, result) + health ≤ 2.
  */
@@ -700,11 +727,7 @@ export async function deliverOutbox(
   } catch (e) {
     transportError = e instanceof MailError ? e : new MailError(errorText(e), true)
   }
-  const run: { okAt: number | null; errorAt: number | null; last: 'ok' | 'error' } = {
-    okAt: null,
-    errorAt: null,
-    last: 'ok',
-  }
+  const run: RunHealth = { okAt: null, errorAt: null, last: 'ok', error: null }
 
   for (const row of due) {
     const now = deps.now()
@@ -725,13 +748,35 @@ export async function deliverOutbox(
       sent = await (transport as MailTransport).send(toMessage(row, cfg, host))
     } catch (e) {
       const done = deps.now()
-      const attempts = attemptsBefore + 1
-      const permanent = e instanceof MailError && e.permanent
+      const kind = e instanceof MailError ? e.kind : 'transient'
       const lastError = cleanError(
         e instanceof MailError ? e.message : `unexpected error: ${errorText(e)}`,
         cfg,
       )
-      const giveUp = permanent || attempts >= MAX_ATTEMPTS
+      run.errorAt = done
+      run.last = 'error'
+      run.error = lastError
+      if (kind === 'config') {
+        // The setup is broken, not this mail: put it back as it was and stop the run.
+        await db
+          .updateTable('emailOutbox')
+          .set({
+            status: 'pending',
+            nextAttemptAt: done + PAUSE_MS,
+            leaseUntil: null,
+            lastError,
+            updatedAt: done,
+          })
+          .where('id', '=', row.id)
+          .execute()
+        deps.logger.warn('email delivery paused: configuration error', {
+          outboxId: row.id,
+          error: lastError,
+        })
+        break
+      }
+      const attempts = attemptsBefore + 1
+      const giveUp = kind === 'permanent' || attempts >= MAX_ATTEMPTS
       await db
         .updateTable('emailOutbox')
         .set({
@@ -748,12 +793,10 @@ export async function deliverOutbox(
         .execute()
       if (giveUp) result.failed++
       else result.retried++
-      run.errorAt = done
-      run.last = 'error'
       deps.logger.warn('email delivery failed', {
         outboxId: row.id,
         attempts,
-        permanent,
+        permanent: kind === 'permanent',
         error: lastError,
       })
       continue
@@ -897,4 +940,61 @@ export async function resendOutbox(deps: AppDeps, actorId: string, id: string): 
     ),
   ])
   return (await findOutbox(db, id)) as OutboxDto
+}
+
+/** Rows one "resend all failed" re-queues; the admin clicks again for more. */
+export const RESEND_FAILED_LIMIT = 500
+
+/**
+ * Queues every `failed` mail again (oldest first, at most RESEND_FAILED_LIMIT per call), like
+ * `resendOutbox`: pending, attempts 0, due now. One `atomic` batch: the updates (≤ 50 ids per
+ * statement for D1, each still guarded by status = 'failed') and one audit entry with the count.
+ * No audit entry when there was nothing to re-queue.
+ */
+export async function resendFailedOutbox(
+  deps: AppDeps,
+  actorId: string,
+): Promise<{ count: number }> {
+  const { db } = deps
+  const rows = await db
+    .selectFrom('emailOutbox')
+    .select('id')
+    .where('status', '=', 'failed')
+    .orderBy('createdAt')
+    .orderBy('id')
+    .limit(RESEND_FAILED_LIMIT)
+    .execute()
+  const ids = rows.map((r) => r.id)
+  if (ids.length === 0) return { count: 0 }
+  const now = deps.now()
+  await atomic(db, deps.dialect, [
+    ...chunks(ids).map((part) =>
+      db
+        .updateTable('emailOutbox')
+        .set({
+          status: 'pending',
+          attempts: 0,
+          nextAttemptAt: now,
+          leaseUntil: null,
+          sentAt: null,
+          providerMessageId: null,
+          updatedAt: now,
+        })
+        .where('id', 'in', part)
+        .where('status', '=', 'failed')
+        .compile(),
+    ),
+    auditQuery(
+      db,
+      {
+        actorId,
+        action: 'email.outbox.resend_failed',
+        targetType: 'email_outbox',
+        targetId: 'failed',
+        data: { count: ids.length },
+      },
+      now,
+    ),
+  ])
+  return { count: ids.length }
 }

@@ -1,12 +1,24 @@
 // RFC 5322 / MIME message builder. Workers-safe: TextEncoder + WebCrypto only (no node:*, no Buffer).
 
-/** Any delivery failure. `permanent` = retrying cannot help (bad address, 5xx, invalid message). */
+/**
+ * How the outbox treats a failed send (ruling R15):
+ * - `config`: the sending setup itself is broken (credentials, TLS, unreachable host, transport not
+ *   available here). Every message would fail the same way: delivery pauses, no attempt is used.
+ * - `permanent`: this message can never be delivered (bad recipient, rejected content): the row fails.
+ * - `transient`: try this message again later (backoff).
+ */
+export type MailErrorKind = 'config' | 'permanent' | 'transient'
+
+/** Any delivery failure. `permanent` = retrying the same send cannot help (bad address, 5xx,
+ *  invalid message); `kind` adds whether the cause is the configuration (see MailErrorKind). */
 export class MailError extends Error {
   readonly permanent: boolean
-  constructor(message: string, permanent: boolean) {
+  readonly kind: MailErrorKind
+  constructor(message: string, permanent: boolean, opts: { config?: boolean } = {}) {
     super(message)
     this.name = 'MailError'
     this.permanent = permanent
+    this.kind = opts.config ? 'config' : permanent ? 'permanent' : 'transient'
   }
 }
 

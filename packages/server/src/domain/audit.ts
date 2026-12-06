@@ -17,6 +17,7 @@ export type AuditAction =
   | 'email.template.reset'
   | 'email.test'
   | 'email.outbox.resend'
+  | 'email.outbox.resend_failed'
 
 export interface AuditEntry {
   actorId: string | null

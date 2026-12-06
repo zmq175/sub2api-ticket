@@ -324,6 +324,62 @@ describe.each(dialectsUnderTest())('transports (%s)', (d) => {
     expect(e.message).toBe('timed out after 0.08s')
   })
 
+  test('errors are classified: config pauses the queue, permanent fails the row', async () => {
+    let reply: () => Response = () => Response.json({ id: 'x' })
+    const fakeFetch = (async () => reply()) as unknown as typeof fetch
+    const { deps } = await ctxWith(undefined, fakeFetch)
+    const t = createTransport(deps, resendCfg)
+    for (const status of [401, 403]) {
+      reply = () => Response.json({ message: 'API key is invalid' }, { status })
+      const e = await mailFailure(t.send(MSG))
+      expect(e.kind, String(status)).toBe('config')
+      expect(e.message).toContain(String(status))
+    }
+    for (const [status, kind] of [
+      [422, 'permanent'],
+      [400, 'permanent'],
+      [429, 'transient'],
+      [500, 'transient'],
+    ] as const) {
+      reply = () => Response.json({ message: 'x' }, { status })
+      expect((await mailFailure(t.send(MSG))).kind, String(status)).toBe(kind)
+    }
+    // No request reached Resend (DNS, connection refused): host-level, pauses.
+    deps.fetch = (async () => {
+      throw new TypeError('fetch failed')
+    }) as unknown as typeof fetch
+    expect((await mailFailure(t.send(MSG))).kind).toBe('config')
+    // A transport this runtime cannot build, or a config missing its secret.
+    expect((await mailFailure(() => createTransport(deps, cloudflareCfg))).kind).toBe('config')
+    expect(
+      (await mailFailure(() => createTransport(deps, { ...resendCfg, resendApiKey: null }))).kind,
+    ).toBe('config')
+    expect(
+      (await mailFailure(() => createTransport(deps, { ...smtpCfg(), smtp: null }))).kind,
+    ).toBe('config')
+
+    // Cloudflare: recipient and sender codes stay permanent per row (ruling R15).
+    let fail: unknown = null
+    const cf = createTransport(
+      {
+        ...deps,
+        mail: {
+          cloudflareSend: async () => {
+            if (fail) throw fail
+            return { messageId: 'm' }
+          },
+        },
+      },
+      cloudflareCfg,
+    )
+    for (const code of ['E_SENDER_NOT_VERIFIED', 'E_RECIPIENT_SUPPRESSED']) {
+      fail = Object.assign(new Error(code), { code })
+      expect((await mailFailure(cf.send(MSG))).kind, code).toBe('permanent')
+    }
+    fail = Object.assign(new Error('x'), { code: 'E_RATE_LIMIT_EXCEEDED' })
+    expect((await mailFailure(cf.send(MSG))).kind).toBe('transient')
+  })
+
   test('a provider this runtime lacks is a permanent "unavailable" error', async () => {
     const { deps } = await ctxWith()
     // cloudflare read on Node (no binding)

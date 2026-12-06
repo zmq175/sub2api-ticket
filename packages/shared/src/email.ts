@@ -102,6 +102,11 @@ export interface OutboxDto {
   sentAt: number | null
 }
 
+/** `POST /api/admin/email/outbox/resend-failed`: how many failed mails were queued again. */
+export interface ResendFailedDto {
+  count: number
+}
+
 export interface StaffPrefsDto {
   newTicket: boolean
   assigned: boolean

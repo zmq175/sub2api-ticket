@@ -19,7 +19,7 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
-import { listOutbox, OutboxQuery, resendOutbox } from '../domain/outbox'
+import { listOutbox, OutboxQuery, resendFailedOutbox, resendOutbox } from '../domain/outbox'
 import { getPrefs, putPrefs, setPref } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
 import type { UserRow } from '../domain/users'
@@ -232,6 +232,10 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
 
   api.get('/admin/email/outbox', auth, admin, async (c) =>
     c.json(await listOutbox(deps, OutboxQuery.parse(c.req.query()))),
+  )
+  // At most RESEND_FAILED_LIMIT rows per call; returns `{ count }`.
+  api.post('/admin/email/outbox/resend-failed', auth, admin, async (c) =>
+    c.json(await resendFailedOutbox(deps, c.get('user').id)),
   )
   api.post('/admin/email/outbox/:id/resend', auth, admin, async (c) =>
     c.json(await resendOutbox(deps, c.get('user').id, c.req.param('id'))),

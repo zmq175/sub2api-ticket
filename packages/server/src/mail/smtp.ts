@@ -29,14 +29,21 @@ export interface SmtpSendConfig {
   heloName: string
 }
 
-/** SMTP failure. `code` is the server's reply code when there was one. */
+/** SMTP failure. `code` is the server's reply code when there was one. `config`: the failure is
+ *  about the server or the account (connect, greeting, EHLO, STARTTLS/TLS, AUTH, the configured
+ *  sender), not about this message (see MailErrorKind). */
 export class SmtpError extends MailError {
   readonly code: number | null
-  constructor(message: string, code: number | null, permanent: boolean) {
-    super(message, permanent)
+  constructor(message: string, code: number | null, permanent: boolean, config = false) {
+    super(message, permanent, { config })
     this.name = 'SmtpError'
     this.code = code
   }
+}
+
+/** The same error, marked as a configuration (session-level) failure. */
+function asConfig(e: SmtpError): SmtpError {
+  return e.kind === 'config' ? e : new SmtpError(e.message, e.code, e.permanent, true)
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -166,7 +173,10 @@ const failed = (what: string, r: Reply) =>
 
 /**
  * Delivers one message. Throws SmtpError (a MailError): 5xx → permanent; 4xx, connection
- * failures, timeouts and protocol errors → transient. Messages never contain credentials.
+ * failures, timeouts and protocol errors → transient. Anything that fails before MAIL FROM
+ * (connect, greeting, EHLO, STARTTLS/TLS, AUTH, local checks of the configured sender, HELO name
+ * and credentials) is also marked `config`: it would fail for every message alike. Messages never
+ * contain credentials.
  */
 export async function smtpSend(
   connect: SmtpConnect,
@@ -194,12 +204,14 @@ export async function smtpSend(
   }
 
   // Everything that can be rejected locally is rejected before any network I/O.
-  if (!isSafeAddress(envelope.from)) throw new SmtpError('invalid sender address', null, true)
   if (!isSafeAddress(envelope.to)) throw new SmtpError('invalid recipient address', null, true)
+  if (!isSafeAddress(envelope.from)) {
+    throw new SmtpError('invalid sender address', null, true, true)
+  }
   if (!/^[\x21-\x7e]{1,255}$/.test(cfg.heloName))
-    throw new SmtpError('invalid HELO name', null, true)
+    throw new SmtpError('invalid HELO name', null, true, true)
   if (/[\0\r\n]/.test(cfg.username) || cfg.password.includes('\0')) {
-    throw new SmtpError('username or password contains invalid characters', null, true)
+    throw new SmtpError('username or password contains invalid characters', null, true, true)
   }
   const data = utf8(toSmtpData(raw))
 
@@ -210,7 +222,7 @@ export async function smtpSend(
     let msg = e.message
     for (const s of secrets) if (s) msg = msg.split(s).join('***')
     if (msg === e.message) throw e
-    throw new SmtpError(msg, e.code, e.permanent)
+    throw new SmtpError(msg, e.code, e.permanent, e.kind === 'config')
   }
 
   const pending = connect({ host: cfg.host, port: cfg.port, secure: cfg.secure })
@@ -220,8 +232,13 @@ export async function smtpSend(
   } catch (e) {
     // A connection that completes after the timeout is closed rather than leaked.
     pending.then((s) => s.close()).catch(() => {})
-    if (e instanceof SmtpError) throw e
-    throw new SmtpError(`connection failed: ${(e as Error)?.message ?? String(e)}`, null, false)
+    if (e instanceof SmtpError) throw asConfig(e)
+    throw new SmtpError(
+      `connection failed: ${(e as Error)?.message ?? String(e)}`,
+      null,
+      false,
+      true,
+    )
   }
 
   const reader = new ReplyReader(sock, step)
@@ -261,6 +278,8 @@ export async function smtpSend(
     throw failed('EHLO rejected', r)
   }
 
+  /** Until MAIL FROM every failure is about the server or the account (see the doc above). */
+  let session = true
   try {
     const greeting = await read()
     if (greeting.code !== 220) throw failed('server refused the connection', greeting)
@@ -315,6 +334,7 @@ export async function smtpSend(
       }
     }
 
+    session = false
     await command(`MAIL FROM:<${envelope.from}>`, [250], 'sender rejected')
     await command(`RCPT TO:<${envelope.to}>`, [250, 251], 'recipient rejected')
     await command('DATA', [354], 'DATA rejected')
@@ -329,7 +349,7 @@ export async function smtpSend(
     } catch {}
     return { response: replyText(done) }
   } catch (e) {
-    return redact(e)
+    return redact(session && e instanceof SmtpError ? asConfig(e) : e)
   } finally {
     // Closing quietly: never let a hung close or its error mask the outcome.
     const s = sock

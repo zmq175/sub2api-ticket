@@ -277,6 +277,41 @@ describe('EmailOutboxAdmin', () => {
     expect(w.find('[data-test="resend"]').exists()).toBe(false)
   })
 
+  it('resend all failed asks first, re-queues and reloads the list', async () => {
+    let failed = true
+    const f = stub((p, init) => {
+      if (p.startsWith('/api/admin/email/outbox?'))
+        return json({ items: [row({ status: failed ? 'failed' : 'pending' })], total: 1 })
+      if (p === '/api/admin/email/outbox/resend-failed' && init?.method === 'POST') {
+        failed = false
+        return json({ count: 3 })
+      }
+      return undefined
+    })
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+    window.confirm = confirm
+    const w = mount(EmailOutboxAdmin, { global: { plugins: [i18n] } })
+    await flushPromises()
+    await w.get('[data-test="resend-failed"]').trigger('click')
+    await flushPromises()
+    expect(callsTo(f, '/api/admin/email/outbox/resend-failed', 'POST')).toHaveLength(0)
+    confirm.mockReturnValue(true)
+    const loads = f.mock.calls.filter((c) =>
+      String(c[0]).startsWith('/api/admin/email/outbox?'),
+    ).length
+    await w.get('[data-test="resend-failed"]').trigger('click')
+    await flushPromises()
+    expect(callsTo(f, '/api/admin/email/outbox/resend-failed', 'POST')).toHaveLength(1)
+    expect(w.get('[data-test="resend-failed-result"]').text()).toBe(
+      i18n.global.t('emailOutbox.resendFailedDone', { n: 3 }),
+    )
+    expect(
+      f.mock.calls.filter((c) => String(c[0]).startsWith('/api/admin/email/outbox?')).length,
+    ).toBe(loads + 1)
+    expect(w.find('[data-test="resend"]').exists()).toBe(false)
+  })
+
   it('filters by status and resets to page 1', async () => {
     const f = stub((p) =>
       p.startsWith('/api/admin/email/outbox?') ? json({ items: [], total: 0 }) : undefined,

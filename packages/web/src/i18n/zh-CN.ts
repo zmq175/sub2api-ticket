@@ -275,6 +275,9 @@ export default {
     attempts: '次数',
     lastError: '最后错误',
     resend: '重发',
+    resendFailed: '全部失败重发',
+    resendFailedConfirm: '确定把所有发送失败的邮件重新排队吗？它们会在下一次投递时发送。',
+    resendFailedDone: '已重新排队 {n} 封失败的邮件',
     resent: '已重新排队',
     statusLabel: {
       pending: '待发送',

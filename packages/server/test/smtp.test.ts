@@ -552,3 +552,88 @@ describe('smtpSend protocol handling (scripted socket)', () => {
     await vi.waitFor(() => expect(closedLate).toHaveBeenCalledTimes(1))
   })
 })
+
+// R15: session-level failures (before MAIL FROM) pause the queue; message-level ones do not.
+describe('smtpSend error classification', { timeout: 15_000 }, () => {
+  const kindOf = async (p: Promise<unknown>) => (await failure(p)).kind
+
+  test('AUTH rejection, missing STARTTLS, certificate and connect failures are config errors', async () => {
+    const auth = await startServer({ allowInsecureAuth: true, hideSTARTTLS: true })
+    expect(
+      await kindOf(
+        smtpSend(testConnect(), { ...cfg(auth.port, 'none'), password: 'wrong' }, ENV, RAW),
+      ),
+    ).toBe('config')
+
+    const noTls = await startServer({ allowInsecureAuth: true, disabledCommands: ['STARTTLS'] })
+    expect(await kindOf(smtpSend(testConnect(), cfg(noTls.port, 'starttls'), ENV, RAW))).toBe(
+      'config',
+    )
+
+    const tls = await startServer({ secure: true })
+    const cert = await failure(smtpSend(connectNode, cfg(tls.port, 'tls'), ENV, RAW))
+    expect(cert.kind).toBe('config')
+    expect(cert.permanent).toBe(false)
+
+    const probe = createServer()
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r))
+    const closed = (probe.address() as AddressInfo).port
+    await new Promise<void>((r) => probe.close(() => r()))
+    expect(await kindOf(smtpSend(testConnect(), cfg(closed, 'none'), ENV, RAW))).toBe('config')
+  })
+
+  test('greeting, EHLO and STARTTLS failures are config errors (scripted)', async () => {
+    const base = { host: 'h', port: 1, username: 'u', password: 'p', heloName: 'me' }
+    const greet = fake(ok, ['554 no service for you\r\n'])
+    expect(await kindOf(smtpSend(greet.connect, { ...base, secure: 'none' }, ENV, RAW))).toBe(
+      'config',
+    )
+    const tlsRefused = fake((cmd, tls) => {
+      if (cmd.startsWith('EHLO')) return ['250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n']
+      if (cmd === 'STARTTLS') return ['454 TLS not available\r\n']
+      return ok(cmd, tls)
+    })
+    expect(
+      await kindOf(smtpSend(tlsRefused.connect, { ...base, secure: 'starttls' }, ENV, RAW)),
+    ).toBe('config')
+    const authTemp = fake((cmd, tls) => (cmd.startsWith('AUTH') ? ['454 later\r\n'] : ok(cmd, tls)))
+    expect(await kindOf(smtpSend(authTemp.connect, { ...base, secure: 'none' }, ENV, RAW))).toBe(
+      'config',
+    )
+    // A bad sender address is configuration too (it is the configured from address).
+    const local = fake(ok)
+    expect(
+      await kindOf(
+        smtpSend(local.connect, { ...base, secure: 'none' }, { ...ENV, from: 'a b@x' }, RAW),
+      ),
+    ).toBe('config')
+    expect(local.connect).not.toHaveBeenCalled()
+  })
+
+  test('message-level rejections stay permanent or transient', async () => {
+    const base = {
+      host: 'h',
+      port: 1,
+      username: '',
+      password: '',
+      heloName: 'me',
+      secure: 'none' as const,
+    }
+    const rcpt = fake((cmd, tls) =>
+      cmd.startsWith('RCPT') ? ['550 no such user\r\n'] : ok(cmd, tls),
+    )
+    const e = await failure(smtpSend(rcpt.connect, base, ENV, RAW))
+    expect(e.kind).toBe('permanent')
+    expect(e.permanent).toBe(true)
+    const data = fake((cmd, tls) => (cmd === '<end-of-data>' ? ['552 too big\r\n'] : ok(cmd, tls)))
+    expect(await kindOf(smtpSend(data.connect, base, ENV, RAW))).toBe('permanent')
+    const busy = fake((cmd, tls) => (cmd.startsWith('MAIL') ? ['451 later\r\n'] : ok(cmd, tls)))
+    expect(await kindOf(smtpSend(busy.connect, base, ENV, RAW))).toBe('transient')
+    const lost = fake((cmd, tls) => (cmd.startsWith('MAIL') ? [] : ok(cmd, tls)))
+    expect(await kindOf(smtpSend(lost.connect, base, ENV, RAW))).toBe('transient')
+    const badRcpt = fake(ok)
+    expect(await kindOf(smtpSend(badRcpt.connect, base, { ...ENV, to: 'x y@z' }, RAW))).toBe(
+      'permanent',
+    )
+  })
+})

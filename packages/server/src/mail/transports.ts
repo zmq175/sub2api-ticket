@@ -7,15 +7,15 @@ import { buildMime, deadlineText, MailError, type MailMessage, validateMessage }
 import { smtpSend } from './smtp'
 
 export interface MailTransport {
-  /** Throws MailError (`permanent` = do not retry). */
+  /** Throws MailError (`kind`: config pauses delivery, permanent fails the row, transient retries). */
   send(msg: MailMessage): Promise<{ providerMessageId: string | null }>
 }
 
 /** The stored provider (or SMTP encryption) cannot be used on this runtime, e.g. a config saved
- *  on Workers read on Node. Permanent: retrying on the same runtime cannot help. */
+ *  on Workers read on Node. A configuration error: delivery pauses until the settings change. */
 export class TransportUnavailableError extends MailError {
   constructor() {
-    super('transport not available in this runtime', true)
+    super('transport not available in this runtime', true, { config: true })
     this.name = 'TransportUnavailableError'
   }
 }
@@ -78,7 +78,14 @@ function resendTransport(deps: AppDeps, apiKey: string, deadlineMs: number): Mai
         })
       } catch (e) {
         if (signal.aborted) throw new MailError(deadlineText(deadlineMs), false)
-        throw new MailError(`resend request failed: ${cleanReason(errorText(e), [apiKey])}`, false)
+        // No response at all (DNS, refused, TLS): host-level, so delivery pauses (R15).
+        throw new MailError(
+          `resend request failed: ${cleanReason(errorText(e), [apiKey])}`,
+          false,
+          {
+            config: true,
+          },
+        )
       }
       if (res.ok) {
         const data = (await res.json().catch(() => null)) as { id?: unknown } | null
@@ -89,7 +96,11 @@ function resendTransport(deps: AppDeps, apiKey: string, deadlineMs: number): Mai
       const reason =
         typeof data?.message === 'string' ? `: ${cleanReason(data.message, [apiKey])}` : ''
       const permanent = res.status >= 400 && res.status < 500 && res.status !== 429
-      throw new MailError(`resend rejected the message (${res.status}${reason})`, permanent)
+      // 401/403: the API key is wrong or lacks permission, so every message would fail alike.
+      const config = res.status === 401 || res.status === 403
+      throw new MailError(`resend rejected the message (${res.status}${reason})`, permanent, {
+        config,
+      })
     },
   }
 }
@@ -153,7 +164,9 @@ export function createTransport(
 ): MailTransport {
   const deadlineMs = opts.deadlineMs ?? deps.mail.deadlineMs ?? DEFAULT_SEND_DEADLINE_MS
   if (cfg.provider === 'resend') {
-    if (!cfg.resendApiKey) throw new MailError('Resend API key is not configured', true)
+    if (!cfg.resendApiKey) {
+      throw new MailError('Resend API key is not configured', true, { config: true })
+    }
     return resendTransport(deps, cfg.resendApiKey, deadlineMs)
   }
   if (cfg.provider === 'cloudflare') {
@@ -162,7 +175,7 @@ export function createTransport(
     return cloudflareTransport(send, deadlineMs)
   }
   const smtp = cfg.smtp
-  if (!smtp) throw new MailError('SMTP settings are not configured', true)
+  if (!smtp) throw new MailError('SMTP settings are not configured', true, { config: true })
   const connect = deps.mail.connect
   if (!connect || !deps.mailCapabilities.smtpSecure.includes(smtp.secure)) {
     throw new TransportUnavailableError()
