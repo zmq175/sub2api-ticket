@@ -155,6 +155,42 @@ describe('EmailSettingsAdmin', () => {
     )
   })
 
+  it('a fresh SMTP form is STARTTLS on 587; changing encryption moves a default port', async () => {
+    stub((p, init) =>
+      p === '/api/admin/email/settings'
+        ? json({ ...settings, provider: null, enabled: false, smtp: null })
+        : settingsHandler(p, init),
+    )
+    const w = mountSettings()
+    await flushPromises()
+    const port = () => (w.get('#smtp-port').element as HTMLInputElement).value
+    expect((w.get('#smtp-secure').element as HTMLSelectElement).value).toBe('starttls')
+    expect(port()).toBe('587')
+    await w.get('#smtp-secure').setValue('tls')
+    expect(port()).toBe('465')
+    await w.get('#smtp-secure').setValue('starttls')
+    expect(port()).toBe('587')
+    await w.get('#smtp-port').setValue('')
+    await w.get('#smtp-secure').setValue('tls')
+    expect(port()).toBe('465')
+    // a custom port is left alone
+    await w.get('#smtp-port').setValue('2525')
+    await w.get('#smtp-secure').setValue('starttls')
+    expect(port()).toBe('2525')
+  })
+
+  it('loading stored settings never rewrites the stored port', async () => {
+    stub((p, init) =>
+      p === '/api/admin/email/settings'
+        ? json({ ...settings, smtp: { ...settings.smtp, secure: 'tls', port: 587 } })
+        : settingsHandler(p, init),
+    )
+    const w = mountSettings()
+    await flushPromises()
+    expect((w.get('#smtp-port').element as HTMLInputElement).value).toBe('587')
+    expect((w.get('#smtp-secure').element as HTMLSelectElement).value).toBe('tls')
+  })
+
   it('greys out unavailable transports and offers only available smtp security', async () => {
     stub(settingsHandler)
     const w = mountSettings()

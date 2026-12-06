@@ -73,8 +73,12 @@ function fillEmail(s: EmailSettingsDto) {
   form.fromAddress = s.fromAddress
   form.replyTo = s.replyTo
   form.host = s.smtp?.host ?? ''
-  form.port = s.smtp?.port ?? 587
-  form.secure = s.smtp?.secure ?? s.available.smtpSecure[0] ?? 'starttls'
+  // A fresh form: STARTTLS on 587 when offered (implicit TLS on 587 never works).
+  form.secure =
+    s.smtp?.secure ??
+    (s.available.smtpSecure.includes('starttls') ? 'starttls' : s.available.smtpSecure[0]) ??
+    'starttls'
+  form.port = s.smtp?.port ?? DEFAULT_PORT[form.secure] ?? 587
   form.username = s.smtp?.username ?? ''
   form.passwordSet = s.smtp?.passwordSet ?? false
   savedAccount.value = s.smtp ? { host: s.smtp.host, username: s.smtp.username } : null
@@ -137,6 +141,16 @@ const secureUnsupported = computed(
 )
 const secureLabel = (s: SmtpSecure) =>
   t(`emailSettings.secure${s === 'tls' ? 'Tls' : s === 'starttls' ? 'Starttls' : 'None'}`)
+
+/** The usual port per encryption; a port still at one of these follows the encryption choice. */
+const DEFAULT_PORT: Partial<Record<SmtpSecure, number>> = { tls: 465, starttls: 587 }
+const DEFAULT_PORTS = new Set<unknown>(['', 25, 465, 587])
+
+/** User changed the encryption (never called when stored settings load). */
+function onSecureChange() {
+  const port = DEFAULT_PORT[form.secure]
+  if (port && DEFAULT_PORTS.has(form.port)) form.port = port
+}
 
 /** Blank keeps the stored secret (key omitted); "Clear" sends null. */
 function secretField(value: string, clear: boolean): string | null | undefined {
@@ -273,7 +287,7 @@ onMounted(load)
           </label>
           <label class="block">
             <span class="label">{{ $t('emailSettings.secure') }}</span>
-            <select id="smtp-secure" v-model="form.secure" class="input">
+            <select id="smtp-secure" v-model="form.secure" class="input" @change="onSecureChange">
               <option v-if="secureUnsupported" :value="form.secure" disabled>
                 {{ secureLabel(form.secure) }} — {{ $t('emailSettings.secureUnsupported') }}
               </option>
