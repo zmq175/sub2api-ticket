@@ -149,6 +149,47 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect((await upload(other, big)).status).toBe(201)
   })
 
+  const counters = async (db: Awaited<ReturnType<typeof setup>>['db'], userId: string) => {
+    const rows = await db.selectFrom('rateLimits').selectAll().execute()
+    const get = (k: string) => Number(rows.find((r) => r.key === k)?.count ?? 0)
+    return { count: get(`upload-count:${userId}`), bytes: get(`upload-bytes:${userId}`) }
+  }
+
+  test('an over-quota attempt does not use up the remaining headroom', async () => {
+    const { upload, user, setSettings, db } = await setup()
+    await setSettings({ dailyBytesPerUser: 1 * MiB })
+    const small = makePng(400 * 1024)
+    expect((await upload(user, small)).status).toBe(201)
+    const before = await counters(db, user.userId)
+    const r = await upload(user, makePng(700 * 1024))
+    expect(r.status).toBe(429)
+    expect((await j(r)).error.code).toBe('UPLOAD_QUOTA_EXCEEDED')
+    expect(await counters(db, user.userId)).toEqual(before) // count refunded, bytes never charged
+    expect((await upload(user, small)).status).toBe(201)
+    expect((await upload(user, small)).status).toBe(429)
+  })
+
+  test('storage failure refunds both counters', async () => {
+    const { upload, user, storage, db, setSettings } = await setup()
+    await setSettings({ dailyBytesPerUser: 1 * MiB })
+    const orig = storage.put
+    storage.put = async () => {
+      throw new Error('bucket down')
+    }
+    const big = makePng(900 * 1024)
+    expect((await upload(user, big)).status).toBe(503)
+    expect(await counters(db, user.userId)).toEqual({ count: 0, bytes: 0 })
+    storage.put = orig
+    expect((await upload(user, big)).status).toBe(201)
+  })
+
+  test('insert failure refunds both counters', async () => {
+    const { upload, user, db } = await setup()
+    await db.schema.dropTable('attachments').execute()
+    expect((await upload(user, makePng())).status).toBe(500)
+    expect(await counters(db, user.userId)).toEqual({ count: 0, bytes: 0 })
+  })
+
   test('daily upload count limit is RATE_LIMITED and resets after 24h', async () => {
     const { upload, user, db, deps } = await setup()
     await db
@@ -158,6 +199,7 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     const r = await upload(user, makePng())
     expect(r.status).toBe(429)
     expect((await j(r)).error.code).toBe('RATE_LIMITED')
+    expect((await counters(db, user.userId)).count).toBe(300)
     // sessions only live 12h, so age the window instead of advancing the clock
     await db
       .updateTable('rateLimits')

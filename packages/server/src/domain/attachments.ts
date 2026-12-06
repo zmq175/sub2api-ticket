@@ -7,7 +7,7 @@ import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
 import { ImageCorruptError, inspectImage, stripMetadata } from '../media/image'
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
-import { checkRateLimit } from './rate-limit'
+import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
 import type { UserRow } from './users'
 
@@ -82,29 +82,34 @@ export async function uploadAttachment(
   }
 
   const now = deps.now()
-  await checkRateLimit(
-    deps.db,
-    deps.dialect,
-    `upload-count:${uploader.id}`,
-    MAX_UPLOADS_PER_DAY,
-    DAY_MS,
-    now,
-  )
+  const size = clean.byteLength
+  const countKey = `upload-count:${uploader.id}`
+  const bytesKey = `upload-bytes:${uploader.id}`
+  // Check-before-add: a rejected or failed upload must not use up the daily quota.
+  const counted = await consumeQuota(deps.db, countKey, MAX_UPLOADS_PER_DAY, DAY_MS, now)
+  if (!counted) {
+    throw new AppError(429, 'RATE_LIMITED', 'Too many requests, please try again later')
+  }
+  const refundCount = () => refundQuota(deps.db, countKey, counted.windowStart, 1)
+  let charged: { windowStart: number } | null
   try {
-    await checkRateLimit(
-      deps.db,
-      deps.dialect,
-      `upload-bytes:${uploader.id}`,
-      settings.dailyBytesPerUser,
-      DAY_MS,
-      now,
-      clean.byteLength,
-    )
+    charged = await consumeQuota(deps.db, bytesKey, settings.dailyBytesPerUser, DAY_MS, now, size)
   } catch (err) {
-    if (err instanceof AppError && err.code === 'RATE_LIMITED') {
-      throw new AppError(429, 'UPLOAD_QUOTA_EXCEEDED', 'Daily upload quota exceeded')
-    }
+    await refundCount().catch(() => {})
     throw err
+  }
+  if (!charged) {
+    await refundCount()
+    throw new AppError(429, 'UPLOAD_QUOTA_EXCEEDED', 'Daily upload quota exceeded')
+  }
+  const bytesWindow = charged.windowStart
+  const refund = async () => {
+    try {
+      await refundCount()
+      await refundQuota(deps.db, bytesKey, bytesWindow, size)
+    } catch (err) {
+      deps.logger.error('upload quota refund failed', { err })
+    }
   }
 
   const d = new Date(now)
@@ -113,11 +118,13 @@ export async function uploadAttachment(
     await deps.storage.put(storageKey, clean, info.mime)
   } catch (err) {
     deps.logger.error('attachment storage put failed', { err })
+    await refund()
     throw new AppError(503, 'STORAGE_UNAVAILABLE', 'File storage is unavailable')
   }
 
+  let row: AttachmentRow
   try {
-    const row = await deps.db
+    row = await deps.db
       .insertInto('attachments')
       .values({
         id: uuidv7(),
@@ -126,7 +133,7 @@ export async function uploadAttachment(
         messageId: null,
         storageKey,
         mime: info.mime,
-        size: clean.byteLength,
+        size,
         width: info.width,
         height: info.height,
         filename: sanitizeFilename(filename),
@@ -135,13 +142,14 @@ export async function uploadAttachment(
       })
       .returningAll()
       .executeTakeFirstOrThrow()
-    return await toAttachmentDto(deps, row)
   } catch (err) {
     await deps.storage.delete(storageKey).catch((e) => {
       deps.logger.error('orphan attachment cleanup failed', { err: e, storageKey })
     })
+    await refund()
     throw err
   }
+  return toAttachmentDto(deps, row)
 }
 
 export async function deleteAttachment(deps: AppDeps, user: UserRow, id: string): Promise<void> {

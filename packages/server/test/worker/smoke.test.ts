@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { createApp } from '../../src/app'
 import { atomic } from '../../src/db/atomic'
 import { createD1Db } from '../../src/db/d1'
+import { consumeQuota, refundQuota } from '../../src/domain/rate-limit'
 import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
@@ -176,6 +177,21 @@ describe('workers runtime (D1)', () => {
       .executeTakeFirst()
     expect(row).toMatchObject({ nameZh: '一般问题', nameEn: 'General', sort: 0, active: 1 })
     expect(row?.createdAt).toBeGreaterThan(1_600_000_000_000)
+  })
+
+  test('upload quota on d1 is check-before-add and refundable', async () => {
+    const db = createD1Db(env.DB)
+    const now = 1_800_000_000_000
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 6)).toEqual({ windowStart: now })
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 5)).toBeNull()
+    await refundQuota(db, 'q-d1', now, 2)
+    expect(await consumeQuota(db, 'q-d1', 10, 1000, now, 6)).toEqual({ windowStart: now })
+    const row = await db
+      .selectFrom('rateLimits')
+      .select('count')
+      .where('key', '=', 'q-d1')
+      .executeTakeFirst()
+    expect(row?.count).toBe(10)
   })
 
   test('atomic on d1 is all-or-nothing', async () => {

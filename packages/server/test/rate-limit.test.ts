@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'vitest'
-import { checkRateLimit } from '../src/domain/rate-limit'
+import { checkRateLimit, consumeQuota, refundQuota } from '../src/domain/rate-limit'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 afterAll(closeAll)
@@ -62,5 +62,61 @@ describe.each(dialectsUnderTest())('rate limit amount (%s)', (d) => {
     // a new window restarts from `amount`
     await hit(10_000_000_000, deps.now() + 1000)
     await expect(hit(1, deps.now() + 1000)).rejects.toMatchObject({ status: 429 })
+  })
+})
+
+describe.each(dialectsUnderTest())('quota (check before add) (%s)', (d) => {
+  const count = async (db: Awaited<ReturnType<typeof createTestContext>>['db'], key: string) =>
+    Number(
+      (await db.selectFrom('rateLimits').select('count').where('key', '=', key).executeTakeFirst())
+        ?.count ?? -1,
+    )
+
+  test('a rejected charge leaves the counter unchanged', async () => {
+    const { db, deps } = await createTestContext({ dialect: d })
+    const now = deps.now()
+    expect(await consumeQuota(db, 'q', 10, 1000, now, 6)).toEqual({ windowStart: now })
+    expect(await consumeQuota(db, 'q', 10, 1000, now, 5)).toBeNull()
+    expect(await count(db, 'q')).toBe(6)
+    expect(await consumeQuota(db, 'q', 10, 1000, now, 4)).toEqual({ windowStart: now })
+    expect(await count(db, 'q')).toBe(10)
+    expect(await consumeQuota(db, 'q', 10, 1000, now, 1)).toBeNull()
+    // larger than the whole limit: rejected without creating a row
+    expect(await consumeQuota(db, 'fresh', 10, 1000, now, 11)).toBeNull()
+    expect(await count(db, 'fresh')).toBe(-1)
+  })
+
+  test('an expired window restarts from amount', async () => {
+    const { db, deps } = await createTestContext({ dialect: d })
+    const now = deps.now()
+    await consumeQuota(db, 'q', 10, 1000, now, 10)
+    expect(await consumeQuota(db, 'q', 10, 1000, now + 1000, 3)).toEqual({
+      windowStart: now + 1000,
+    })
+    expect(await count(db, 'q')).toBe(3)
+  })
+
+  test('refund subtracts within the same window only, never below 0', async () => {
+    const { db, deps } = await createTestContext({ dialect: d })
+    const now = deps.now()
+    const c = await consumeQuota(db, 'q', 10, 1000, now, 7)
+    await refundQuota(db, 'q', c?.windowStart as number, 3)
+    expect(await count(db, 'q')).toBe(4)
+    await refundQuota(db, 'q', c?.windowStart as number, 9)
+    expect(await count(db, 'q')).toBe(0)
+    // a refund for an old window does not touch the new one
+    await consumeQuota(db, 'q', 10, 1000, now + 1000, 5)
+    await refundQuota(db, 'q', now, 5)
+    expect(await count(db, 'q')).toBe(5)
+  })
+
+  test('large byte amounts (bigint on postgres)', async () => {
+    const { db, deps } = await createTestContext({ dialect: d })
+    const now = deps.now()
+    const lim = 10 * 1024 * 1024 * 1024
+    expect(await consumeQuota(db, 'b', lim, 1000, now, 6_000_000_000)).not.toBeNull()
+    expect(await consumeQuota(db, 'b', lim, 1000, now, 6_000_000_000)).toBeNull()
+    expect(await consumeQuota(db, 'b', lim, 1000, now, 4_000_000_000)).not.toBeNull()
+    expect(await count(db, 'b')).toBe(10_000_000_000)
   })
 })
