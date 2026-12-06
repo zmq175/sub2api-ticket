@@ -66,6 +66,9 @@ importers:
       kysely-d1:
         specifier: ^0.4.0
         version: 0.4.0(kysely@0.29.9)
+      marked:
+        specifier: ^18.4.0
+        version: 18.4.0
       pg:
         specifier: ^8.23.1
         version: 8.23.1
