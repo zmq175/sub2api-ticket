@@ -32,6 +32,7 @@ FROM node:24-slim AS runtime
 ENV NODE_ENV=production \
     DB_DRIVER=sqlite \
     SQLITE_PATH=/data/tickets.db \
+    STORAGE_DIR=/data/attachments \
     PORT=8080 \
     WEB_DIST=/app/web
 WORKDIR /app

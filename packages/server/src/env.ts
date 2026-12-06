@@ -2,6 +2,14 @@ import { z } from 'zod'
 
 const httpUrl = z.url({ protocol: /^https?$/ })
 
+const boolFlag = z.preprocess(
+  (v) => (v === '' ? undefined : v),
+  z
+    .enum(['true', 'false', '1', '0'])
+    .default('true')
+    .transform((v) => v === 'true' || v === '1'),
+)
+
 const emptyToUndef = (v: unknown) => (v === '' ? undefined : v)
 
 const schema = z.object({
@@ -11,6 +19,14 @@ const schema = z.object({
   DB_DRIVER: z.enum(['sqlite', 'postgres', 'd1']),
   SQLITE_PATH: z.preprocess(emptyToUndef, z.string().default('./data/tickets.db')),
   DATABASE_URL: z.preprocess(emptyToUndef, z.string().optional()),
+  STORAGE_DRIVER: z.preprocess(emptyToUndef, z.enum(['local', 's3', 'r2']).default('local')),
+  STORAGE_DIR: z.preprocess(emptyToUndef, z.string().default('./data/attachments')),
+  S3_ENDPOINT: z.preprocess(emptyToUndef, httpUrl.optional()),
+  S3_BUCKET: z.preprocess(emptyToUndef, z.string().optional()),
+  S3_ACCESS_KEY_ID: z.preprocess(emptyToUndef, z.string().optional()),
+  S3_SECRET_ACCESS_KEY: z.preprocess(emptyToUndef, z.string().optional()),
+  S3_REGION: z.preprocess(emptyToUndef, z.string().default('auto')),
+  S3_FORCE_PATH_STYLE: boolFlag,
   PORT: z.preprocess(emptyToUndef, z.coerce.number().int().min(1).max(65535).default(8080)),
   BOOTSTRAP_ADMIN_EMAILS: z
     .string()
@@ -24,6 +40,13 @@ const schema = z.object({
   LOG_LEVEL: z.preprocess(emptyToUndef, z.enum(['debug', 'info', 'warn', 'error']).default('info')),
 })
 
+const S3_REQUIRED = [
+  'S3_ENDPOINT',
+  'S3_BUCKET',
+  'S3_ACCESS_KEY_ID',
+  'S3_SECRET_ACCESS_KEY',
+] as const
+
 export type Env = z.infer<typeof schema>
 
 export function parseEnv(raw: Record<string, string | undefined>): Env {
@@ -34,6 +57,9 @@ export function parseEnv(raw: Record<string, string | undefined>): Env {
   // Checked on raw input so it is reported even when other fields fail.
   if (raw.DB_DRIVER === 'postgres' && !raw.DATABASE_URL && !fields.includes('DATABASE_URL')) {
     fields.push('DATABASE_URL')
+  }
+  if (raw.STORAGE_DRIVER === 's3') {
+    for (const k of S3_REQUIRED) if (!raw[k] && !fields.includes(k)) fields.push(k)
   }
   if (r.success && fields.length === 0) return r.data
   throw new Error(`Invalid environment: ${fields.join(', ')}`)

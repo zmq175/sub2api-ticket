@@ -11,7 +11,7 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     const { app } = await createTestContext({ dialect: d })
     const res = await app.request('/healthz')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ ok: true, db: true })
+    expect(await res.json()).toEqual({ ok: true, db: true, storage: true })
     expect(res.headers.get('content-security-policy')).toContain(
       'frame-ancestors https://sub2api.test',
     )
@@ -32,7 +32,21 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     }
     const res = await createApp(broken).request('/healthz')
     expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ ok: false, db: false })
+    expect(await res.json()).toEqual({ ok: false, db: false, storage: true })
+  })
+
+  test('healthz 503 when storage check fails (db still reported)', async () => {
+    const { deps, logs } = await createTestContext({ dialect: d })
+    const storage = {
+      ...deps.storage,
+      check: async () => {
+        throw new Error('disk gone')
+      },
+    }
+    const res = await createApp({ ...deps, storage }).request('/healthz')
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ ok: false, db: true, storage: false })
+    expect(logs.join('\n')).toContain('healthz storage check failed')
   })
 
   test('unknown api route is 404 NOT_FOUND', async () => {

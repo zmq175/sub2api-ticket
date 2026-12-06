@@ -5,7 +5,8 @@
 //      (REPLACE_WITH_YOUR_D1_DATABASE_ID is a placeholder, not a valid id).
 //   2. Set `vars.SUB2API_BASE_URL` (your sub2api instance) and `vars.PUBLIC_URL` (this app's public URL).
 //   3. `wrangler secret put APP_SECRET` (at least 32 random characters). Never put it in this file.
-//   4. `pnpm --filter @sub2api-ticket/server deploy:cf` (builds web, applies D1 migrations, deploys).
+//   4. `wrangler r2 bucket create sub2api-ticket-attachments` (keep it private: no public access, no custom domain).
+//   5. `pnpm --filter @sub2api-ticket/server deploy:cf` (builds web, applies D1 migrations, deploys).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sub2api-ticket",
@@ -37,6 +38,7 @@
       "migrations_dir": "migrations/sqlite"
     }
   ],
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
   "vars": {
     "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
     "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com"

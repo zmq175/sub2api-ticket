@@ -5,11 +5,14 @@ import { createD1Db } from '../db/d1'
 import { parseEnv } from '../env'
 import { createLogger } from '../logging/logger'
 import { securityHeaderValues } from '../security/headers'
+import { createR2Store } from '../storage/r2'
 
 export interface WorkerEnv {
   DB: D1Database
   /** Static SPA assets (wrangler `assets.binding`). */
   ASSETS: Fetcher
+  /** Private R2 bucket for attachments (wrangler `r2_buckets`). */
+  ATTACHMENTS: R2Bucket
   SUB2API_BASE_URL: string
   PUBLIC_URL: string
   /** Worker secret: `wrangler secret put APP_SECRET`. */
@@ -30,6 +33,7 @@ function getApp(env: WorkerEnv): Hono {
     BOOTSTRAP_ADMIN_EMAILS: env.BOOTSTRAP_ADMIN_EMAILS,
     LOG_LEVEL: env.LOG_LEVEL,
     DB_DRIVER: 'd1',
+    STORAGE_DRIVER: 'r2',
   })
   const app = createApp({
     env: parsed,
@@ -38,6 +42,7 @@ function getApp(env: WorkerEnv): Hono {
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
+    storage: createR2Store(env.ATTACHMENTS),
   })
   cached = { env, app }
   return app

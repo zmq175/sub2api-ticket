@@ -14,6 +14,9 @@ import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
 import { type Env, parseEnv } from '../env'
 import { createLogger, type Logger } from '../logging/logger'
+import { createLocalStore } from '../storage/local'
+import { createS3Store } from '../storage/s3'
+import type { BlobStore } from '../storage/types'
 
 export interface NodeServer {
   url: string
@@ -54,6 +57,32 @@ function openDb(env: Env, logger: Logger): { db: Db; dialect: 'sqlite' | 'postgr
   throw new Error('DB_DRIVER=d1 is only valid on Cloudflare Workers')
 }
 
+function openStorage(env: Env): BlobStore {
+  if (env.STORAGE_DRIVER === 'local') {
+    const dir = resolve(env.STORAGE_DIR)
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch (err) {
+      throw new Error(
+        `cannot create attachment directory ${dir} for STORAGE_DIR=${env.STORAGE_DIR}: ${(err as Error).message}`,
+      )
+    }
+    return createLocalStore(dir)
+  }
+  if (env.STORAGE_DRIVER === 's3') {
+    // parseEnv guarantees the S3_* fields for s3.
+    return createS3Store({
+      endpoint: env.S3_ENDPOINT as string,
+      bucket: env.S3_BUCKET as string,
+      region: env.S3_REGION,
+      accessKeyId: env.S3_ACCESS_KEY_ID as string,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY as string,
+      forcePathStyle: env.S3_FORCE_PATH_STYLE,
+    })
+  }
+  throw new Error('STORAGE_DRIVER=r2 is only valid on Cloudflare Workers')
+}
+
 export async function startNodeServer(
   env: Env,
   opts: { webDist?: string } = {},
@@ -67,6 +96,7 @@ export async function startNodeServer(
       `index.html not found at ${indexPath}; set WEB_DIST to the built web UI (packages/web/dist)`,
     )
   }
+  const storage = openStorage(env)
   const { db, dialect } = openDb(env, logger)
   let server: ReturnType<typeof serve>
   try {
@@ -80,6 +110,7 @@ export async function startNodeServer(
       fetch: (input, init) => fetch(input, init),
       now: () => Date.now(),
       logger,
+      storage,
     })
 
     const root = relative(process.cwd(), webDist) || '.'

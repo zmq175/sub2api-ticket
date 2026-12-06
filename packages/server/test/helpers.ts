@@ -9,6 +9,8 @@ import type { AppDeps } from '../src/deps'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
+import { createMemoryStore } from '../src/storage/memory'
+import type { BlobStore } from '../src/storage/types'
 import { createFakeSub2api } from './fake-sub2api'
 
 export { createFakeSub2api, type FakeSub2api } from './fake-sub2api'
@@ -64,7 +66,13 @@ export async function closeAll(): Promise<void> {
   }
 }
 
-export async function createTestContext({ dialect }: { dialect: Dialect }) {
+export async function createTestContext({
+  dialect,
+  storage,
+}: {
+  dialect: Dialect
+  storage?: BlobStore
+}) {
   const db = await freshDb(dialect)
   const logs: string[] = []
   let t = 1_700_000_000_000
@@ -82,6 +90,7 @@ export async function createTestContext({ dialect }: { dialect: Dialect }) {
     fetch: (...a) => sub2api.fetch(...a),
     now: () => t,
     logger: createLogger('debug', (l) => logs.push(l)),
+    storage: storage ?? createMemoryStore(),
   }
   return {
     app: createApp(deps),
