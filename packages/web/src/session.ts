@@ -44,6 +44,8 @@ export async function bootstrapSession(
   if (token) {
     // Scrub before the (possibly slow) exchange so the token never lingers in the address bar.
     scrubUrl(loc)
+    // A new token means a (possibly different) user: never fall back to the previous session.
+    clearSession(storage)
     try {
       const data = await api<SessionData>('/api/auth/exchange', {
         method: 'POST',

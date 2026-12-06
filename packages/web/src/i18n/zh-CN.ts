@@ -166,5 +166,10 @@ export default {
     TICKET_CHANGED: '工单已被其他人修改，请刷新后重试',
     TICKET_CLOSED: '工单已关闭，不能再修改',
     NETWORK_TIMEOUT: '请求超时，请稍后重试',
+    MEMBER_IDENTITY_MISMATCH: '该邮箱与 sub2api 用户 ID 属于不同的用户',
+    NOT_FOUND: '内容不存在',
+    INTERNAL: '服务器出错，请稍后重试',
+    HTTP_ERROR: '请求失败，请稍后重试',
+    PAYLOAD_TOO_LARGE: '提交的内容过大',
   },
 }

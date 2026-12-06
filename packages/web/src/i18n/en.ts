@@ -167,5 +167,10 @@ export default {
     TICKET_CHANGED: 'This ticket was changed by someone else. Reload and try again',
     TICKET_CLOSED: 'This ticket is closed and can no longer be changed',
     NETWORK_TIMEOUT: 'The request timed out. Please try again',
+    MEMBER_IDENTITY_MISMATCH: 'That email and sub2api user ID belong to different users',
+    NOT_FOUND: 'Not found',
+    INTERNAL: 'Server error. Please try again later',
+    HTTP_ERROR: 'Request failed. Please try again later',
+    PAYLOAD_TOO_LARGE: 'The content is too large',
   },
 }

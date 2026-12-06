@@ -60,3 +60,29 @@ describe('NewTicket', () => {
     expect(w.find('form').exists()).toBe(true)
   })
 })
+
+describe('NewTicket subject limit', () => {
+  async function withCategory() {
+    stubCategories([{ id: 'c1', nameZh: '一般问题', nameEn: 'General', sort: 0, active: true }])
+    await loadCategories(true)
+    const w = await render()
+    await w.find('textarea').setValue('body')
+    return w
+  }
+
+  it('counts code points, so 200 emoji fit', async () => {
+    const w = await withCategory()
+    const input = w.find('[data-test="subject"]')
+    expect(input.attributes('maxlength')).toBeUndefined()
+    await input.setValue('😀'.repeat(200))
+    expect(w.find('[data-test="subject-count"]').text()).toBe('200/200')
+    expect(w.find('button.btn-primary').attributes('disabled')).toBeUndefined()
+  })
+
+  it('blocks submit past 200 code points', async () => {
+    const w = await withCategory()
+    await w.find('[data-test="subject"]').setValue('😀'.repeat(201))
+    expect(w.find('[data-test="subject-count"]').text()).toBe('201/200')
+    expect(w.find('button.btn-primary').attributes('disabled')).toBeDefined()
+  })
+})

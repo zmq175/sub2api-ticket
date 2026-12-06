@@ -64,7 +64,7 @@ test('embedded user creates ticket and token is scrubbed', async ({ page }) => {
 
   await frame.getByRole('link', { name: '新建工单' }).click()
   await frame.locator('select').first().selectOption({ label: '账单问题' })
-  await frame.locator('input[maxlength="200"]').fill(SUBJECT)
+  await frame.locator('[data-test="subject"]').fill(SUBJECT)
   await frame.locator('textarea').first().fill(BODY)
   await frame.getByRole('button', { name: '提交工单' }).click()
 

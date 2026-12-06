@@ -59,9 +59,14 @@ function reset() {
   Object.assign(form, blank())
 }
 
+/** A cleared number input yields '' (or NaN); the API expects an integer, so fall back to 0. */
+const sortValue = () =>
+  Number.isInteger(Number(form.sort)) && `${form.sort}` !== '' ? Number(form.sort) : 0
+
 function save() {
   const body = JSON.stringify({
     ...form,
+    sort: sortValue(),
     descriptionZh: form.descriptionZh || undefined,
     descriptionEn: form.descriptionEn || undefined,
   })
@@ -101,15 +106,23 @@ onMounted(load)
       </label>
       <label class="block">
         <span class="label">{{ $t('categories.descriptionZh') }}</span>
-        <input v-model="form.descriptionZh" class="input" />
+        <input v-model="form.descriptionZh" class="input" maxlength="500" />
       </label>
       <label class="block">
         <span class="label">{{ $t('categories.descriptionEn') }}</span>
-        <input v-model="form.descriptionEn" class="input" />
+        <input v-model="form.descriptionEn" class="input" maxlength="500" />
       </label>
       <label class="block">
         <span class="label">{{ $t('categories.sort') }}</span>
-        <input v-model.number="form.sort" type="number" step="1" class="input" />
+        <input
+          v-model.number="form.sort"
+          type="number"
+          step="1"
+          min="-2147483648"
+          max="2147483647"
+          class="input"
+          @blur="form.sort = sortValue()"
+        />
       </label>
       <label class="flex items-center gap-2 self-end pb-1.5 text-sm">
         <input v-model="form.active" type="checkbox" />

@@ -84,9 +84,10 @@ onMounted(async () => {
 watch(number, load)
 
 const isClosed = computed(() => ticket.value?.status === 'closed')
+const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
 const contextEntries = computed(() =>
   Object.entries(ticket.value?.context ?? {}).map(([k, v]) => [
-    k,
+    CONTEXT_LABELS.has(k) ? t(`newTicket.${k}`) : k,
     k === 'occurredAt' && typeof v === 'number' ? fmtTime(v) : String(v),
   ]),
 )

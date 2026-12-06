@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PRIORITIES } from '@sub2api-ticket/shared'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { auth } from '../auth'
@@ -24,6 +24,10 @@ const form = reactive({
   requestId: '',
   occurredAt: '',
 })
+// The server counts code points (an emoji is 1), unlike the input's UTF-16 `maxlength`.
+const SUBJECT_MAX = 200
+const subjectLength = computed(() => [...form.subject.trim()].length)
+const subjectTooLong = computed(() => subjectLength.value > SUBJECT_MAX)
 const showRelated = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -52,6 +56,7 @@ function buildContext() {
 }
 
 async function submit() {
+  if (subjectTooLong.value) return
   busy.value = true
   error.value = ''
   try {
@@ -104,7 +109,13 @@ async function submit() {
       </div>
       <label class="block">
         <span class="label">{{ $t('newTicket.subject') }}</span>
-        <input v-model="form.subject" class="input" required maxlength="200" />
+        <input v-model="form.subject" class="input" required data-test="subject" />
+        <span
+          class="mt-1 block text-right text-xs"
+          :class="subjectTooLong ? 'text-red-600' : 'text-gray-500'"
+          data-test="subject-count"
+          >{{ subjectLength }}/{{ SUBJECT_MAX }}</span
+        >
       </label>
       <div>
         <span class="label">{{ $t('newTicket.body') }}</span>
@@ -125,19 +136,19 @@ async function submit() {
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="block">
               <span class="label">{{ $t('newTicket.apiKeyName') }}</span>
-              <input v-model="form.apiKeyName" class="input" />
+              <input v-model="form.apiKeyName" class="input" maxlength="200" />
             </label>
             <label class="block">
               <span class="label">{{ $t('newTicket.group') }}</span>
-              <input v-model="form.group" class="input" />
+              <input v-model="form.group" class="input" maxlength="200" />
             </label>
             <label class="block">
               <span class="label">{{ $t('newTicket.model') }}</span>
-              <input v-model="form.model" class="input" />
+              <input v-model="form.model" class="input" maxlength="200" />
             </label>
             <label class="block">
               <span class="label">{{ $t('newTicket.requestId') }}</span>
-              <input v-model="form.requestId" class="input" />
+              <input v-model="form.requestId" class="input" maxlength="200" />
             </label>
             <label class="block">
               <span class="label">{{ $t('newTicket.occurredAt') }}</span>
@@ -148,7 +159,10 @@ async function submit() {
       </div>
       <div class="flex justify-end gap-2">
         <RouterLink to="/" class="btn-ghost">{{ $t('common.cancel') }}</RouterLink>
-        <button class="btn-primary" :disabled="busy || !form.body.trim() || !form.subject.trim()">
+        <button
+          class="btn-primary"
+          :disabled="busy || !form.body.trim() || !form.subject.trim() || subjectTooLong"
+        >
           {{ busy ? $t('newTicket.submitting') : $t('newTicket.submit') }}
         </button>
       </div>

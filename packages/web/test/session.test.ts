@@ -42,6 +42,21 @@ describe('bootstrapSession', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull()
   })
 
+  it("drops a previous user's session before exchanging a new token", async () => {
+    const other = { ...exchangeResult, session: 'other-sess', user: { ...user, id: 'u2' } }
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(other))
+    setUrl('/?user_id=1&token=new')
+    let storedDuringExchange: string | null = 'unset'
+    const api = vi.fn().mockImplementation(async () => {
+      storedDuringExchange = sessionStorage.getItem(SESSION_KEY)
+      throw Object.assign(new Error('x'), { code: 'SUB2API_UNAVAILABLE' })
+    })
+    const res = await bootstrapSession(window.location, sessionStorage, api)
+    expect(storedDuringExchange).toBeNull()
+    expect(res).toEqual({ error: 'EXCHANGE_FAILED', code: 'SUB2API_UNAVAILABLE' })
+    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull()
+  })
+
   it('scrubs the URL before the exchange request is awaited', async () => {
     setUrl('/?user_id=1&token=abc&theme=dark&src_host=x&src_url=y')
     let seen = ''
