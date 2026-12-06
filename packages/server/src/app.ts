@@ -9,7 +9,7 @@ import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
-import { registerEmailRoutes } from './routes/email'
+import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
@@ -64,6 +64,8 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
+  // RFC 8058 one-click target (POST only; GET /unsubscribe is the SPA page in each runtime).
+  registerOneClickUnsubscribe(app, deps)
 
   app.onError((err, c) => {
     if (err instanceof AppError) {

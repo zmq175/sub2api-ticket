@@ -29,7 +29,15 @@ describe('wrangler.jsonc', () => {
 
   test('only hashed JS/CSS bypass the Worker; everything else gets security headers', () => {
     const p: string[] = config.assets.run_worker_first
-    for (const path of ['/', '/?token=x', '/agent/t/1', '/assets/missing.png', '/assets/x']) {
+    for (const path of [
+      '/',
+      '/?token=x',
+      '/agent/t/1',
+      '/assets/missing.png',
+      '/assets/x',
+      // RFC 8058 one-click POST must reach the Worker, not the static asset layer
+      '/unsubscribe',
+    ]) {
       expect(runsWorkerFirst(p, path)).toBe(true)
     }
     for (const path of ['/assets/index-abc123.js', '/assets/index-abc123.css']) {

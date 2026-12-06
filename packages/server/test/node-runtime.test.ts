@@ -5,6 +5,7 @@ import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import { parseEnv } from '../src/env'
 import { startNodeServer } from '../src/runtime/node'
+import { signUnsubscribe } from '../src/security/ticket-link'
 import { migrationsDir } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'st-node-'))
@@ -56,6 +57,31 @@ describe('node runtime', () => {
       expect(js.status).toBe(200)
       expect(js.headers.get('content-type')).toContain('javascript')
       expect(js.headers.get('x-content-type-options')).toBe('nosniff')
+    } finally {
+      await s.close()
+    }
+  })
+
+  test('GET /unsubscribe is the SPA shell; one-click POST /unsubscribe is the app', async () => {
+    const s = await startNodeServer(env(dbPath), { webDist })
+    try {
+      // valid token for a user that does not exist: accepted, nothing written
+      const t = await signUnsubscribe(
+        'x'.repeat(32),
+        '0190b000-0000-7000-8000-0000000000ee',
+        'replies',
+      )
+      const g = await fetch(`${s.url}/unsubscribe?t=${t}`)
+      expect(g.status).toBe(200)
+      expect(await g.text()).toContain('spa-shell')
+      const p = await fetch(`${s.url}/unsubscribe?t=${t}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'List-Unsubscribe=One-Click',
+      })
+      expect(p.status).toBe(200)
+      expect(p.headers.get('content-type')).toContain('text/plain')
+      expect(p.headers.get('x-content-type-options')).toBe('nosniff')
     } finally {
       await s.close()
     }

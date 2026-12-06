@@ -6,7 +6,8 @@ import {
   TemplatePut,
   TestEmailBody,
 } from '@sub2api-ticket/shared'
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
+import { z } from 'zod'
 import { requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import { writeAudit } from '../domain/audit'
@@ -18,7 +19,7 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
-import { getPrefs, putPrefs } from '../domain/prefs'
+import { getPrefs, putPrefs, setPref } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
 import type { UserRow } from '../domain/users'
 import { AppError } from '../errors'
@@ -36,9 +37,71 @@ import {
   validateTemplate,
 } from '../mail/templates'
 import { createTransport, TransportUnavailableError } from '../mail/transports'
+import { type UnsubscribePref, verifyUnsubscribe } from '../security/ticket-link'
 
 const TEST_SENDS_PER_MINUTE = 5
+/** Per client IP, shared by both unsubscribe endpoints (they need no auth). */
+const UNSUBSCRIBES_PER_MINUTE = 30
 const MINUTE = 60_000
+
+const UnsubscribeBody = z.object({ t: z.string() })
+
+/**
+ * Best-effort client address for rate-limit keys. On Workers `cf-connecting-ip` is set by
+ * Cloudflare; on Node behind a proxy `x-real-ip` / the last `x-forwarded-for` hop is what the
+ * proxy appended; otherwise the socket address. Not an authentication signal.
+ */
+function clientIp(c: Context): string {
+  const h = (name: string) => c.req.header(name)?.trim()
+  const xff = h('x-forwarded-for')
+    ?.split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
+    ?.incoming?.socket?.remoteAddress
+  const ip = h('cf-connecting-ip') || h('x-real-ip') || xff?.at(-1) || socket || 'unknown'
+  return ip.slice(0, 64)
+}
+
+/**
+ * Verifies a signed unsubscribe token and turns its pref off (idempotent). Any of the four prefs
+ * is accepted for any user (see setPref); a valid token for a user that no longer exists is
+ * accepted without writing. Throws 429 RATE_LIMITED or 403 LINK_INVALID.
+ */
+async function unsubscribe(deps: AppDeps, c: Context, t: string): Promise<UnsubscribePref> {
+  await checkRateLimit(
+    deps.db,
+    deps.dialect,
+    `unsubscribe:${clientIp(c)}`,
+    UNSUBSCRIBES_PER_MINUTE,
+    MINUTE,
+    deps.now(),
+  )
+  const v = await verifyUnsubscribe(deps.env.APP_SECRET, t)
+  if (!v) throw new AppError(403, 'LINK_INVALID', 'This link is invalid')
+  await setPref(deps, v.userId, v.pref, false)
+  return v.pref
+}
+
+/**
+ * RFC 8058 one-click unsubscribe: mail clients POST `List-Unsubscribe=One-Click` (any body and
+ * content type is accepted; the token is in the query string). No auth, CSRF or Origin check:
+ * the signed token is the only credential. Lives outside /api because it is the
+ * `List-Unsubscribe` URL itself; GET on the same path stays the SPA page, which never unsubscribes.
+ */
+export function registerOneClickUnsubscribe(app: Hono, deps: AppDeps): void {
+  app.post('/unsubscribe', async (c) => {
+    try {
+      await unsubscribe(deps, c, c.req.query('t') ?? '')
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e
+      const msg =
+        e.code === 'LINK_INVALID' ? 'This unsubscribe link is invalid.\n' : `${e.message}\n`
+      return c.text(msg, e.status as 403)
+    }
+    return c.text('You have been unsubscribed.\n')
+  })
+}
 
 function parseTarget(kind: string, locale: string): { kind: TemplateKind; locale: Locale } {
   if (!isTemplateKind(kind) || !isLocale(locale)) {
@@ -144,6 +207,12 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
   api.put('/me/notifications', auth, async (c) =>
     c.json(await putPrefs(deps, c.get('user'), c.get('role'), await c.req.json())),
   )
+
+  // Public: the signed token is the credential (the /unsubscribe page posts it after a click).
+  api.post('/unsubscribe', async (c) => {
+    const { t } = UnsubscribeBody.parse(await c.req.json())
+    return c.json({ ok: true, kind: await unsubscribe(deps, c, t) })
+  })
 
   api.get('/admin/email/templates', auth, admin, async (c) => c.json(await listTemplates(deps.db)))
   api.put('/admin/email/templates/:kind/:locale', auth, admin, async (c) => {

@@ -9,6 +9,7 @@ import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
 import worker from '../../src/runtime/worker'
+import { signUnsubscribe } from '../../src/security/ticket-link'
 import { createMemoryStore } from '../../src/storage/memory'
 import { createFakeSub2api } from '../fake-sub2api'
 
@@ -341,6 +342,61 @@ describe('workers runtime (D1)', () => {
     } finally {
       console.error = orig
     }
+  })
+
+  test('one-click POST /unsubscribe reaches the app; GET /unsubscribe is the SPA', async () => {
+    const userId = '0190b000-0000-7000-8000-00000000d1d1'
+    await createD1Db(env.DB)
+      .insertInto('users')
+      .values({
+        id: userId,
+        sub2apiUserId: 990_001,
+        email: 'unsub@x.com',
+        username: 'unsub',
+        sub2apiRole: 'user',
+        status: 'active',
+        locale: null,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      .execute()
+    const t = await signUnsubscribe(rawEnv.APP_SECRET, userId, 'replies')
+    const url = `https://tickets.test/unsubscribe?t=${t}`
+
+    const spa = await worker.fetch(new Request(url), workerEnv, ctx)
+    expect(spa.status).toBe(200)
+    expect(await spa.text()).toContain('<title>spa</title>')
+    const before = await env.DB.prepare(
+      'select count(*) as n from notification_prefs where user_id = ?',
+    )
+      .bind(userId)
+      .first<{ n: number }>()
+    expect(before?.n).toBe(0)
+
+    for (let i = 0; i < 2; i++) {
+      const r = await worker.fetch(
+        new Request(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'List-Unsubscribe=One-Click',
+        }),
+        workerEnv,
+        ctx,
+      )
+      expect(r.status).toBe(200)
+      expect(r.headers.get('content-type')).toContain('text/plain')
+    }
+    const row = await env.DB.prepare('select prefs_json from notification_prefs where user_id = ?')
+      .bind(userId)
+      .first<{ prefs_json: string }>()
+    expect(JSON.parse(row?.prefs_json ?? '{}')).toMatchObject({ replies: false })
+
+    const bad = await worker.fetch(
+      new Request('https://tickets.test/unsubscribe?t=nope', { method: 'POST' }),
+      workerEnv,
+      ctx,
+    )
+    expect(bad.status).toBe(403)
   })
 
   test.each(['/', '/agent/t/1', '/assets/missing.png'])(

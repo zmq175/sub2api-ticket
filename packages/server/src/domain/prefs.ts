@@ -88,7 +88,16 @@ export async function putPrefs(
   body: unknown,
 ): Promise<StaffPrefsDto | RequesterPrefsDto> {
   const patch = role === 'user' ? RequesterPrefsPut.parse(body) : StaffPrefsPut.parse(body)
-  const next: AllPrefs = { ...(await readAll(deps.db, user.id)) }
+  return toDto(await mergePrefs(deps, user.id, patch), role)
+}
+
+/** Read-merge-write of the stored switches; keys not in `patch` keep their stored value. */
+async function mergePrefs(
+  deps: Pick<AppDeps, 'db' | 'now'>,
+  userId: string,
+  patch: Partial<AllPrefs>,
+): Promise<AllPrefs> {
+  const next: AllPrefs = { ...(await readAll(deps.db, userId)) }
   for (const [k, v] of Object.entries(patch)) {
     if (typeof v === 'boolean') next[k as keyof AllPrefs] = v
   }
@@ -96,8 +105,30 @@ export async function putPrefs(
   const now = deps.now()
   await deps.db
     .insertInto('notificationPrefs')
-    .values({ userId: user.id, prefsJson, updatedAt: now })
+    .values({ userId, prefsJson, updatedAt: now })
     .onConflict((oc) => oc.column('userId').doUpdateSet({ prefsJson, updatedAt: now }))
     .execute()
-  return toDto(next, role)
+  return next
+}
+
+/**
+ * Sets one switch regardless of the user's current role (used by signed unsubscribe tokens).
+ * Storage holds all four keys for every user, so a `replies` switch for a staff member (who can
+ * also be a requester) or a staff switch for a demoted agent is stored and honoured as-is.
+ * Returns false, writing nothing, when the user does not exist.
+ */
+export async function setPref(
+  deps: Pick<AppDeps, 'db' | 'now'>,
+  userId: string,
+  key: keyof AllPrefs,
+  value: boolean,
+): Promise<boolean> {
+  const user = await deps.db
+    .selectFrom('users')
+    .select('id')
+    .where('id', '=', userId)
+    .executeTakeFirst()
+  if (!user) return false
+  await mergePrefs(deps, userId, { [key]: value })
+  return true
 }

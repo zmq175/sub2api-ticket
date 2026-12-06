@@ -81,8 +81,12 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
   return cached
 }
 
-function isApiPath(pathname: string): boolean {
-  return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')
+/** Requests the Hono app answers; everything else (including GET /unsubscribe) is the SPA. */
+function routesToApp(req: Request): boolean {
+  const { pathname } = new URL(req.url)
+  if (pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')) return true
+  // RFC 8058 one-click unsubscribe (mail clients POST to the List-Unsubscribe URL).
+  return req.method === 'POST' && pathname === '/unsubscribe'
 }
 
 function logMisconfig(err: MissingBindingError): void {
@@ -91,7 +95,7 @@ function logMisconfig(err: MissingBindingError): void {
 
 export default {
   async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    if (isApiPath(new URL(req.url).pathname)) {
+    if (routesToApp(req)) {
       let app: Hono
       try {
         app = getApp(env).app
