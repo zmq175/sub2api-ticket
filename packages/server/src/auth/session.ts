@@ -21,6 +21,8 @@ function sessionKey(secret: string): Promise<Uint8Array> {
       return new Uint8Array(bits)
     })()
     keyCache.set(secret, k)
+    // Do not cache a rejection: later requests must retry derivation.
+    k.catch(() => keyCache.delete(secret))
   }
   return k
 }

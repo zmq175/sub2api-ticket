@@ -88,6 +88,33 @@ describe.each(dialectsUnderTest())('auth (%s)', (d) => {
     expect((await j(res)).error.code).toBe('SUB2API_UNAVAILABLE')
   })
 
+  test.each([0, -3, 2147483648, 1.5])('profile id %s outside int32 range → 502', async (id) => {
+    const { app, sub2api } = await ctx()
+    sub2api.addUser({ token: 'bad', id, email: 'bad@x.com' })
+    const res = await post(app, 'bad')
+    expect(res.status).toBe(502)
+    expect((await j(res)).error.code).toBe('SUB2API_UNAVAILABLE')
+  })
+
+  test.each(['bigheader', 'bigstream'] as const)('oversized profile body (%s) → 502', async (m) => {
+    const { app, sub2api } = await ctx()
+    sub2api.mode(m)
+    const res = await post(app, 'tok1')
+    expect(res.status).toBe(502)
+    expect((await j(res)).error.code).toBe('SUB2API_UNAVAILABLE')
+  })
+
+  test('502 logs upstream failure kind and status, never the token', async () => {
+    const { app, sub2api, logs } = await ctx()
+    sub2api.mode('500')
+    await post(app, 'tok1')
+    const l = logs.find((x) => x.includes('sub2api token exchange failed'))
+    expect(l).toContain('upstream_status')
+    expect(l).toContain('500')
+    expect(l).toContain('"kind"')
+    expect(l).not.toContain('tok1')
+  })
+
   test('disabled sub2api user rejected → 403 USER_DISABLED', async () => {
     const { app, sub2api } = await ctx()
     sub2api.addUser({ token: 'dis', id: 11, email: 'd@x.com', status: 'disabled' })

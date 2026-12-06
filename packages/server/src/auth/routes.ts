@@ -3,7 +3,7 @@ import type { Hono } from 'hono'
 import type { AppDeps } from '../deps'
 import { resolveRole, upsertUserFromProfile } from '../domain/users'
 import { AppError } from '../errors'
-import { fetchProfile } from '../integrations/sub2api'
+import { fetchProfile, Sub2apiUnavailableError } from '../integrations/sub2api'
 import { requireAuth } from './middleware'
 import { signSession } from './session'
 
@@ -14,8 +14,15 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     try {
       profile = await fetchProfile(deps.env.SUB2API_BASE_URL, token, deps.fetch)
     } catch (err) {
-      if (err instanceof AppError)
+      if (err instanceof Sub2apiUnavailableError) {
+        deps.logger.warn('sub2api token exchange failed', {
+          code: err.code,
+          kind: err.kind,
+          upstream_status: err.upstreamStatus,
+        })
+      } else if (err instanceof AppError) {
         deps.logger.warn('sub2api token exchange failed', { code: err.code })
+      }
       throw err
     }
     const user = await upsertUserFromProfile(deps.db, profile, deps.now())

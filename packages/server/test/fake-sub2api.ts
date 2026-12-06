@@ -1,5 +1,5 @@
 // No Node-only imports: this file is also used by the Cloudflare Workers tests.
-export type FakeMode = 'ok' | 'timeout' | 'html' | '500' | 'redirect'
+export type FakeMode = 'ok' | 'timeout' | 'html' | '500' | 'redirect' | 'bigheader' | 'bigstream'
 
 interface FakeUser {
   id: number
@@ -39,6 +39,24 @@ export function createFakeSub2api() {
     if (current === 'redirect') {
       // Like a real server: answers 302; a follow-capable client would then call the other origin.
       return new Response(null, { status: 302, headers: { location: 'https://evil.test/profile' } })
+    }
+    if (current === 'bigheader') {
+      return new Response('{}', {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'content-length': String(2 * 1024 * 1024) },
+      })
+    }
+    if (current === 'bigstream') {
+      // No content-length: an endless body the client must cut off itself.
+      const chunk = new Uint8Array(64 * 1024).fill(32)
+      return new Response(
+        new ReadableStream({
+          pull(ctrl) {
+            ctrl.enqueue(chunk)
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
     }
     if (current === '500') return json(500, { code: 500, message: 'boom' })
     const url = new URL(req.url)
