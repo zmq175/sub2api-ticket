@@ -1,4 +1,4 @@
-# Single container, SQLite stored in ./data. Create a .env next to this file (see README) with:
+# Single container, SQLite stored in the named volume `tickets-data`. Create a .env next to this file (see README) with:
 #   SUB2API_BASE_URL=https://your-sub2api.example.com
 #   PUBLIC_URL=https://tickets.example.com
 #   APP_SECRET=<at least 32 random characters>
@@ -19,5 +19,16 @@ services:
       BOOTSTRAP_ADMIN_EMAILS: ${BOOTSTRAP_ADMIN_EMAILS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
-      # The image runs as uid 1000 (user `node`); the host directory must be writable by it.
-      - ./data:/data
+      # A named volume (not a ./data bind mount): Docker seeds it from the image's /data, which is
+      # owned by the non-root `node` user, so a fresh host needs no mkdir/chown.
+      - tickets-data:/data
+
+# Backup (the volume is named <project>_tickets-data, e.g. sub2api-ticket_tickets-data; see
+# `docker volume ls`). Stop the app first, or use `sqlite3 .backup`, for a consistent copy:
+#   docker compose stop app
+#   docker run --rm -v sub2api-ticket_tickets-data:/data -v "$PWD":/backup busybox \
+#     tar czf /backup/tickets-data-$(date +%F).tgz -C /data .
+#   docker compose start app
+# Restore: the same command with `tar xzf /backup/<file>.tgz -C /data` into an empty volume.
+volumes:
+  tickets-data:
