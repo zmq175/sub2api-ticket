@@ -48,7 +48,8 @@ export function uploadAttachment(
       }
       if (xhr.status >= 200 && xhr.status < 300) return resolve(json as AttachmentDto)
       const err = (json as { error?: { code?: string; message?: string } } | null)?.error
-      const code = err?.code ?? 'HTTP_ERROR'
+      // A reverse proxy's own 413 page (e.g. nginx client_max_body_size) is not our JSON.
+      const code = err?.code ?? (xhr.status === 413 ? 'ATTACHMENT_TOO_LARGE' : 'HTTP_ERROR')
       if (xhr.status === 401 && code === 'SESSION_INVALID') notifySessionInvalid()
       reject(new ApiError(xhr.status, code, err?.message ?? 'Request failed'))
     }
@@ -61,13 +62,24 @@ export function uploadAttachment(
 }
 
 export type CompressOptions = { maxEdge: number; quality: number; thresholdBytes: number }
-const DEFAULTS: CompressOptions = { maxEdge: 2560, quality: 0.85, thresholdBytes: 1 * MiB }
+export const COMPRESS_DEFAULTS: CompressOptions = {
+  maxEdge: 2560,
+  quality: 0.85,
+  thresholdBytes: 1 * MiB,
+}
+
+function toBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality))
+}
 
 /**
  * Downscales and re-encodes large raster images. Always falls back to the original on
  * anything unexpected (GIF, small images, missing browser APIs, decode errors, no gain).
  */
-export async function compressImage(file: File, o: CompressOptions = DEFAULTS): Promise<Blob> {
+export async function compressImage(
+  file: File,
+  o: CompressOptions = COMPRESS_DEFAULTS,
+): Promise<Blob> {
   if (file.type === 'image/gif') return file
   if (typeof createImageBitmap !== 'function') return file
   const outType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp'
@@ -83,11 +95,16 @@ export async function compressImage(file: File, o: CompressOptions = DEFAULTS): 
     const ctx = canvas.getContext('2d')
     if (!ctx || typeof canvas.toBlob !== 'function') return file
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    const out = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, outType, o.quality),
-    )
-    // Browsers silently fall back to PNG when they cannot encode the requested type.
-    if (!out || out.type !== outType || out.size >= file.size) return file
+    let out = await toBlob(canvas, outType, o.quality)
+    // Browsers that cannot encode WebP (Safari) silently return another type, usually PNG:
+    // a downscaled PNG still beats uploading the original unresized.
+    if (out && out.type !== outType && outType === 'image/webp') {
+      out = out.type === 'image/png' ? out : await toBlob(canvas, 'image/png')
+      if (out && out.type !== 'image/png') return file
+    } else if (out && out.type !== outType) {
+      return file
+    }
+    if (!out || out.size >= file.size) return file
     return out
   } catch {
     return file

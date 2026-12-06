@@ -1,7 +1,9 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetAttachmentConfigCache } from '../src/attachments'
 import { auth } from '../src/auth'
 import { categories, loadCategories } from '../src/categories'
+import AttachmentComposer from '../src/components/AttachmentComposer.vue'
 import { i18n } from '../src/i18n'
 import NewTicket from '../src/pages/NewTicket.vue'
 
@@ -39,6 +41,7 @@ beforeEach(async () => {
   i18n.global.locale.value = 'zh-CN'
   auth.role = 'user'
   categories.value = []
+  resetAttachmentConfigCache()
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -93,5 +96,28 @@ describe('NewTicket subject limit', () => {
     await w.find('[data-test="subject"]').setValue('😀'.repeat(201))
     expect(w.find('[data-test="subject-count"]').text()).toBe('201/200')
     expect(w.find('button.btn-primary').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('NewTicket attachments', () => {
+  it('renders the composer and submits attachmentIds', async () => {
+    stubCategories([{ id: 'c1', nameZh: '一般问题', nameEn: 'General', sort: 0, active: true }])
+    await loadCategories(true)
+    const w = await render()
+    expect(w.find('[data-test="att-zone"]').exists()).toBe(true)
+    const f = vi.mocked(fetch)
+    f.mockImplementation(async () => new Response(JSON.stringify({ number: 7 }), { status: 201 }))
+    w.findComponent(AttachmentComposer).vm.$emit('update:modelValue', [
+      '0190a000-0000-7000-8000-000000000001',
+    ])
+    await w.find('[data-test="subject"]').setValue('Help')
+    await w.find('textarea').setValue('body')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const post = f.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
+    expect(post?.[0]).toBe('/api/tickets')
+    expect(JSON.parse(((post?.[1] ?? {}) as RequestInit).body as string).attachmentIds).toEqual([
+      '0190a000-0000-7000-8000-000000000001',
+    ])
   })
 })

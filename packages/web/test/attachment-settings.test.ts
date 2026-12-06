@@ -63,6 +63,34 @@ describe('AttachmentSettingsAdmin', () => {
     expect(w.text()).toContain(i18n.global.t('attachmentSettings.saved'))
   })
 
+  it('cannot save until the settings have loaded; retry loads them', async () => {
+    let failGet = true
+    const f = vi.fn().mockImplementation(async (_p: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return json(defaults)
+      if (failGet) return json({ error: { code: 'INTERNAL', message: 'x' } }, 500)
+      return json({ ...defaults, maxPerMessage: 9 })
+    })
+    vi.stubGlobal('fetch', f)
+    const w = mount(AttachmentSettingsAdmin, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.find('.error-text').exists()).toBe(true)
+    const save = w.get('button.btn-primary')
+    expect(save.attributes('disabled')).toBeDefined()
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(putOf(f)).toBeUndefined()
+    failGet = false
+    await w.get('[data-test="att-settings-retry"]').trigger('click')
+    await flushPromises()
+    expect(w.find('.error-text').exists()).toBe(false)
+    expect(w.find('[data-test="att-settings-retry"]').exists()).toBe(false)
+    expect((w.get('#att-per-message').element as HTMLInputElement).value).toBe('9')
+    expect(w.get('button.btn-primary').attributes('disabled')).toBeUndefined()
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(putOf(f)).toBeDefined()
+  })
+
   it('rejects out-of-range values without calling the server', async () => {
     const f = stub(() => json(defaults))
     const w = mount(AttachmentSettingsAdmin, { global: { plugins: [i18n] } })

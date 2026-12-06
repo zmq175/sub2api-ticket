@@ -8,6 +8,7 @@ import { i18n } from '../src/i18n'
 const att = vi.hoisted(() => ({
   uploadAttachment: vi.fn(),
   compressImage: vi.fn(),
+  COMPRESS_DEFAULTS: { maxEdge: 2560, quality: 0.85, thresholdBytes: 1024 * 1024 },
 }))
 vi.mock('../src/attachments', () => att)
 
@@ -88,6 +89,30 @@ describe('AttachmentComposer', () => {
     pending[0]?.resolve(dto('a1'))
     await flushPromises()
     expect(w.emitted('update:modelValue')?.at(-1)).toEqual([['a1']])
+  })
+
+  function pasteEvent(files: File[], types: string[]) {
+    const ev = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'clipboardData', { value: { files, types } })
+    return ev
+  }
+
+  it('a files-only paste is taken over by the composer', async () => {
+    w = mountComposer()
+    const ev = pasteEvent([png()], ['Files'])
+    w.element.dispatchEvent(ev)
+    await flushPromises()
+    expect(ev.defaultPrevented).toBe(true)
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(1)
+  })
+
+  it('a paste with text and files lets the text through and still adds the files', async () => {
+    w = mountComposer()
+    const ev = pasteEvent([png()], ['text/plain', 'Files'])
+    w.element.dispatchEvent(ev)
+    await flushPromises()
+    expect(ev.defaultPrevented).toBe(false)
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(1)
   })
 
   it('ignores a paste without files so text pasting is untouched', async () => {
@@ -196,6 +221,21 @@ describe('AttachmentComposer', () => {
     await flushPromises()
     expect(att.compressImage).toHaveBeenCalledTimes(1)
     expect(att.uploadAttachment).toHaveBeenCalledTimes(2)
+  })
+
+  it('compresses files above maxBytes even when maxBytes is under 1 MiB', async () => {
+    const small = new Blob([new Uint8Array(300 * 1024)], { type: 'image/jpeg' })
+    att.compressImage.mockImplementation(async () => small)
+    w = mountComposer({ maxBytes: 500 * 1024 })
+    const jpg = new File([new Uint8Array(900 * 1000)], 'p.jpg', { type: 'image/jpeg' })
+    await paste(w, [jpg])
+    await flushPromises()
+    expect(att.compressImage).toHaveBeenCalledWith(jpg, {
+      maxEdge: 2560,
+      quality: 0.85,
+      thresholdBytes: 500 * 1024,
+    })
+    expect(att.uploadAttachment.mock.calls[0]?.[0]).toBe(small)
   })
 
   it('original defaults to checked when client compression is off', () => {

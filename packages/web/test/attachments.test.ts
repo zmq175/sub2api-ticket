@@ -2,6 +2,7 @@ import { MiB } from '@sub2api-ticket/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, setSessionInvalidHandler } from '../src/api'
 import {
+  COMPRESS_DEFAULTS,
   compressImage,
   getAttachmentConfig,
   resetAttachmentConfigCache,
@@ -99,6 +100,15 @@ describe('uploadAttachment', () => {
     FakeXhr.last.respond(413, { error: { code: 'ATTACHMENT_TOO_LARGE', message: 'big' } })
     await expect(p).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
     await expect(p).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('maps a 413 without a JSON body (reverse proxy limit) to ATTACHMENT_TOO_LARGE', async () => {
+    const p = uploadAttachment(new Blob(['abc']), 'a.png', () => {})
+    const x = FakeXhr.last
+    x.status = 413
+    x.responseText = '<html><body>413 Request Entity Too Large</body></html>'
+    x.onload?.()
+    await expect(p).rejects.toMatchObject({ status: 413, code: 'ATTACHMENT_TOO_LARGE' })
   })
 
   it('maps timeout, network failure and abort', async () => {
@@ -206,14 +216,51 @@ describe('compressImage', () => {
     expect(close).toHaveBeenCalledTimes(2)
   })
 
-  it('returns the original when the output is not smaller or the type is unsupported', async () => {
+  it('returns the original when the output is not smaller', async () => {
     stubBitmap(1000, 1000)
     stubCanvas(3 * MiB)
     const f = file('image/png', 2 * MiB)
     expect(await compressImage(f)).toBe(f)
-    vi.restoreAllMocks()
+  })
+
+  it('exports the defaults; a lower threshold compresses smaller files', async () => {
+    expect(COMPRESS_DEFAULTS).toEqual({ maxEdge: 2560, quality: 0.85, thresholdBytes: MiB })
     stubBitmap(1000, 1000)
-    stubCanvas(10, 'image/png') // the browser could not encode webp
+    stubCanvas(100 * 1024)
+    const f = file('image/jpeg', 900 * 1000)
+    expect(await compressImage(f)).toBe(f) // under the 1 MiB default
+    const out = await compressImage(f, { ...COMPRESS_DEFAULTS, thresholdBytes: 500 * 1024 })
+    expect(out).not.toBe(f)
+    expect(out.size).toBe(100 * 1024)
+  })
+
+  it('without webp encoding (Safari) a downscaled png is used when smaller', async () => {
+    stubBitmap(5120, 2560)
+    const { canvas } = stubCanvas(10, 'image/png') // the browser could not encode webp
+    const f = file('image/png', 3 * MiB)
+    const out = await compressImage(f)
+    expect(out).not.toBe(f)
+    expect(out.type).toBe('image/png')
+    expect(canvas.width).toBe(2560)
+    vi.restoreAllMocks()
+    stubBitmap(5120, 2560)
+    stubCanvas(4 * MiB, 'image/png') // not smaller: keep the original
     expect(await compressImage(f)).toBe(f)
+  })
+
+  it('re-encodes as png when the fallback type is neither webp nor png', async () => {
+    stubBitmap(5120, 2560)
+    const toBlob = vi.fn((cb: (b: Blob | null) => void, type: string) =>
+      cb(
+        new Blob([new Uint8Array(10)], { type: type === 'image/webp' ? 'image/bmp' : 'image/png' }),
+      ),
+    )
+    const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: vi.fn() }), toBlob }
+    const real = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((t: string) =>
+      t === 'canvas' ? canvas : real(t)) as typeof document.createElement)
+    const out = await compressImage(file('image/webp', 3 * MiB))
+    expect(out.type).toBe('image/png')
+    expect(toBlob.mock.calls.map((c) => c[1])).toEqual(['image/webp', 'image/png'])
   })
 })

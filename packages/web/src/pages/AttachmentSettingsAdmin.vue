@@ -10,6 +10,9 @@ const errorText = useErrorText()
 const error = ref('')
 const saved = ref(false)
 const busy = ref(false)
+/** Saving is only allowed once the stored settings loaded: never overwrite them with defaults. */
+const loaded = ref(false)
+const loadFailed = ref(false)
 const form = reactive({ maxMb: 10, maxPerMessage: 6, dailyMb: 100, compress: true })
 
 const URL_PATH = '/api/admin/settings/attachments'
@@ -22,10 +25,14 @@ function fill(s: AttachmentSettings) {
 }
 
 async function load() {
+  error.value = ''
+  loadFailed.value = false
   try {
     fill(await api<AttachmentSettings>(URL_PATH))
+    loaded.value = true
   } catch (e) {
     error.value = errorText(e)
+    loadFailed.value = true
   }
 }
 
@@ -45,6 +52,7 @@ function validate(s: AttachmentSettings): string {
 }
 
 async function save() {
+  if (!loaded.value) return
   error.value = ''
   saved.value = false
   const body: AttachmentSettings = {
@@ -75,7 +83,18 @@ onMounted(load)
 <template>
   <section class="mx-auto max-w-xl">
     <h1 class="mb-4 text-xl font-semibold">{{ $t('attachmentSettings.title') }}</h1>
-    <p v-if="error" class="error-text mb-3">{{ error }}</p>
+    <p v-if="error" class="error-text mb-3">
+      {{ error }}
+      <button
+        v-if="loadFailed"
+        type="button"
+        class="btn-ghost ml-2"
+        data-test="att-settings-retry"
+        @click="load"
+      >
+        {{ $t('common.retry') }}
+      </button>
+    </p>
     <p
       v-if="saved"
       role="status"
@@ -109,7 +128,7 @@ onMounted(load)
         <input id="att-compress" v-model="form.compress" type="checkbox" />
         {{ $t('attachmentSettings.compression') }}
       </label>
-      <button class="btn-primary" :disabled="busy">{{ $t('common.save') }}</button>
+      <button class="btn-primary" :disabled="busy || !loaded">{{ $t('common.save') }}</button>
     </form>
   </section>
 </template>

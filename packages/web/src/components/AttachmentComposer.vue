@@ -2,7 +2,7 @@
 import type { AttachmentConfig, AttachmentDto } from '@sub2api-ticket/shared'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ApiError, api } from '../api'
-import { compressImage, uploadAttachment } from '../attachments'
+import { COMPRESS_DEFAULTS, compressImage, uploadAttachment } from '../attachments'
 import { useErrorText } from '../format'
 
 type Item = {
@@ -78,7 +78,13 @@ async function process(item: Item, file: File, skipCompression: boolean) {
   try {
     if (item.ctrl.signal.aborted) return
     item.status = 'processing'
-    const blob = skipCompression ? file : await compressImage(file)
+    // Files over maxBytes (even when it is under the 1 MiB default threshold) get compressed.
+    const blob = skipCompression
+      ? file
+      : await compressImage(file, {
+          ...COMPRESS_DEFAULTS,
+          thresholdBytes: Math.min(COMPRESS_DEFAULTS.thresholdBytes, props.config.maxBytes),
+        })
     if (item.ctrl.signal.aborted) return
     if (blob.size > props.config.maxBytes) {
       return fail(item, new ApiError(413, 'ATTACHMENT_TOO_LARGE', 'Too large'))
@@ -155,11 +161,14 @@ function onDrop(e: DragEvent) {
   addFiles(Array.from(e.dataTransfer?.files ?? []))
 }
 
-/** Image pastes become attachments; pastes without files fall through to the textarea. */
+/**
+ * Image pastes become attachments; pastes without files fall through to the textarea. When the
+ * clipboard also has text (e.g. copied from a document), the text still pastes normally.
+ */
 function onPaste(e: ClipboardEvent) {
   const files = Array.from(e.clipboardData?.files ?? [])
   if (files.length === 0) return
-  e.preventDefault()
+  if (!Array.from(e.clipboardData?.types ?? []).includes('text/plain')) e.preventDefault()
   addFiles(files)
 }
 
