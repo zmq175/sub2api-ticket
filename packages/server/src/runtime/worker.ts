@@ -21,6 +21,8 @@ export interface WorkerEnv {
   APP_SECRET: string
   BOOTSTRAP_ADMIN_EMAILS?: string
   LOG_LEVEL?: string
+  /** Cloudflare Email `send_email` binding; its presence enables the cloudflare provider. */
+  EMAIL?: unknown
 }
 
 /** A required binding is absent from wrangler.jsonc: a deployment error, not a request error. */
@@ -58,6 +60,11 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
     storage: createR2Store(env.ATTACHMENTS),
+    mailCapabilities: {
+      smtpSecure: ['tls', 'starttls'],
+      cloudflare: env.EMAIL != null,
+      resend: true,
+    },
   }
   cached = { env, app: createApp(deps), deps }
   return cached

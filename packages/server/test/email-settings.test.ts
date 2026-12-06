@@ -1,0 +1,320 @@
+import { afterAll, describe, expect, test } from 'vitest'
+import { getDecryptedEmailConfig, getEmailSettings } from '../src/domain/email-settings'
+import { closeAll, createTestContext, dialectsUnderTest, loginAs } from './helpers'
+
+afterAll(closeAll)
+
+// biome-ignore lint/suspicious/noExplicitAny: loosely-typed JSON
+const j = async (r: Response): Promise<any> => r.json()
+
+const PASSWORD = 'p4ssw0rd-plain-XYZ'
+const API_KEY = 're_plain_key_123456'
+
+const smtpBody = (over: Record<string, unknown> = {}) => ({
+  enabled: true,
+  provider: 'smtp',
+  fromName: 'Support',
+  fromAddress: 'noreply@x.com',
+  replyTo: '',
+  smtp: { host: 'smtp.x.com', port: 465, secure: 'tls', username: 'u', password: PASSWORD },
+  ...over,
+})
+
+describe.each(dialectsUnderTest())('email settings (%s)', (d) => {
+  async function setup(caps?: Parameters<typeof createTestContext>[0]['mailCapabilities']) {
+    const c = await createTestContext({ dialect: d, mailCapabilities: caps })
+    const admin = await loginAs(c, { id: 1, email: 'admin@x.com', role: 'admin' })
+    const user = await loginAs(c, { id: 2, email: 'u@x.com' })
+    const agent = await loginAs(c, { id: 3, email: 'a@x.com', role: 'agent' })
+    const req = (path: string, s: { session: string }, method: string, body?: unknown) =>
+      c.app.request(`/api/admin/email/${path}`, {
+        method,
+        headers: { authorization: `Bearer ${s.session}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    return { ...c, admin, user, agent, req }
+  }
+
+  test('GET defaults', async () => {
+    const { req, admin } = await setup()
+    const r = await req('settings', admin, 'GET')
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({
+      enabled: false,
+      provider: null,
+      fromName: '',
+      fromAddress: '',
+      replyTo: '',
+      smtp: null,
+      resendApiKeySet: false,
+      available: { smtpSecure: ['tls', 'starttls', 'none'], resend: true, cloudflare: false },
+    })
+  })
+
+  test('GET hides secrets; blank password keeps, null clears', async () => {
+    const { req, admin, db, deps, logs } = await setup()
+    const r = await req('settings', admin, 'PUT', smtpBody())
+    expect(r.status).toBe(200)
+    const text = await r.text()
+    expect(text).not.toContain(PASSWORD)
+    expect(JSON.parse(text).smtp).toEqual({
+      host: 'smtp.x.com',
+      port: 465,
+      secure: 'tls',
+      username: 'u',
+      passwordSet: true,
+    })
+    const raw = await db.selectFrom('settings').selectAll().execute()
+    expect(JSON.stringify(raw)).not.toContain(PASSWORD)
+
+    // omitted and '' keep it
+    for (const password of [undefined, '']) {
+      const body = smtpBody()
+      body.smtp = { ...body.smtp, password } as never
+      const r2 = await req('settings', admin, 'PUT', body)
+      expect((await j(r2)).smtp.passwordSet).toBe(true)
+    }
+    expect((await getDecryptedEmailConfig(deps))?.smtp?.password).toBe(PASSWORD)
+
+    const g = await req('settings', admin, 'GET')
+    expect(await g.text()).not.toContain(PASSWORD)
+
+    // null clears
+    const body = smtpBody({ enabled: false })
+    body.smtp = { ...body.smtp, password: null } as never
+    const r3 = await req('settings', admin, 'PUT', body)
+    expect((await j(r3)).smtp.passwordSet).toBe(false)
+    expect(JSON.stringify(await getEmailSettings(deps))).not.toContain(PASSWORD)
+    expect(logs.join('\n')).not.toContain(PASSWORD)
+  })
+
+  test('resend key: write-only, keep, clear; required when enabled', async () => {
+    const { req, admin, db, deps } = await setup()
+    const base = {
+      enabled: true,
+      provider: 'resend',
+      fromName: '',
+      fromAddress: 'a@x.com',
+      replyTo: '',
+      smtp: null,
+    }
+    const none = await req('settings', admin, 'PUT', base)
+    expect(none.status).toBe(422)
+    expect((await j(none)).error.code).toBe('VALIDATION_FAILED')
+
+    const ok = await req('settings', admin, 'PUT', { ...base, resendApiKey: API_KEY })
+    expect(ok.status).toBe(200)
+    const t = await ok.text()
+    expect(t).not.toContain(API_KEY)
+    expect(JSON.parse(t).resendApiKeySet).toBe(true)
+    expect(JSON.stringify(await db.selectFrom('settings').selectAll().execute())).not.toContain(
+      API_KEY,
+    )
+    const keep = await req('settings', admin, 'PUT', base)
+    expect((await j(keep)).resendApiKeySet).toBe(true)
+    expect((await getDecryptedEmailConfig(deps))?.resendApiKey).toBe(API_KEY)
+
+    const clear = await req('settings', admin, 'PUT', { ...base, resendApiKey: null })
+    expect(clear.status).toBe(422)
+    const clear2 = await req('settings', admin, 'PUT', {
+      ...base,
+      enabled: false,
+      resendApiKey: null,
+    })
+    expect((await j(clear2)).resendApiKeySet).toBe(false)
+  })
+
+  test('rejects unavailable transport for runtime', async () => {
+    const { req, admin } = await setup({
+      smtpSecure: ['tls', 'starttls'],
+      cloudflare: false,
+      resend: true,
+    })
+    const none = smtpBody()
+    none.smtp = { ...none.smtp, secure: 'none' } as never
+    const r = await req('settings', admin, 'PUT', none)
+    expect(r.status).toBe(422)
+    expect((await j(r)).error.code).toBe('EMAIL_TRANSPORT_UNAVAILABLE')
+
+    const cf = await req('settings', admin, 'PUT', {
+      enabled: true,
+      provider: 'cloudflare',
+      fromName: '',
+      fromAddress: 'a@x.com',
+      replyTo: '',
+      smtp: null,
+    })
+    expect(cf.status).toBe(422)
+    expect((await j(cf)).error.code).toBe('EMAIL_TRANSPORT_UNAVAILABLE')
+
+    const g = await j(await req('settings', admin, 'GET'))
+    expect(g.available).toEqual({
+      smtpSecure: ['tls', 'starttls'],
+      resend: true,
+      cloudflare: false,
+    })
+  })
+
+  test('cloudflare allowed when the runtime has it', async () => {
+    const { req, admin } = await setup({
+      smtpSecure: ['tls', 'starttls'],
+      cloudflare: true,
+      resend: true,
+    })
+    const cf = await req('settings', admin, 'PUT', {
+      enabled: true,
+      provider: 'cloudflare',
+      fromName: '',
+      fromAddress: 'a@x.com',
+      replyTo: '',
+      smtp: null,
+    })
+    expect(cf.status).toBe(200)
+  })
+
+  test('enabled requires provider and from address', async () => {
+    const { req, admin } = await setup()
+    const base = {
+      enabled: true,
+      provider: null,
+      fromName: '',
+      fromAddress: '',
+      replyTo: '',
+      smtp: null,
+    }
+    const a = await req('settings', admin, 'PUT', base)
+    expect(a.status).toBe(422)
+    expect((await j(a)).error.code).toBe('VALIDATION_FAILED')
+    const b = await req('settings', admin, 'PUT', smtpBody({ fromAddress: '' }))
+    expect(b.status).toBe(422)
+    const c = await req('settings', admin, 'PUT', smtpBody({ smtp: null }))
+    expect(c.status).toBe(422)
+    const e = await req('settings', admin, 'PUT', { ...base, enabled: false })
+    expect(e.status).toBe(200)
+    const u = await req('settings', admin, 'PUT', { ...base, enabled: false, extra: 1 })
+    expect(u.status).toBe(400)
+  })
+
+  test('non-admin gets 403', async () => {
+    const { req, user, agent } = await setup()
+    for (const s of [user, agent]) {
+      for (const p of ['settings', 'notifications']) {
+        expect((await req(p, s, 'GET')).status).toBe(403)
+        expect((await req(p, s, 'PUT', {})).status).toBe(403)
+      }
+    }
+    const anon = await req('settings', { session: 'bad' }, 'GET')
+    expect(anon.status).toBe(401)
+  })
+
+  test('settings change is audited without secrets', async () => {
+    const { req, admin, db } = await setup()
+    await req('settings', admin, 'PUT', smtpBody())
+    await req('settings', admin, 'PUT', {
+      enabled: false,
+      provider: 'resend',
+      fromName: '',
+      fromAddress: '',
+      replyTo: '',
+      smtp: null,
+      resendApiKey: API_KEY,
+    })
+    await req('notifications', admin, 'PUT', {
+      linksEnabled: false,
+      coalesceSeconds: 30,
+      siteName: 'S',
+      openInSiteUrl: 'https://a.test',
+      defaultLocale: 'en',
+    })
+    const rows = await db.selectFrom('auditLogs').selectAll().orderBy('createdAt').execute()
+    const email = rows.filter((r) => r.action === 'email.settings')
+    const notif = rows.filter((r) => r.action === 'email.notifications')
+    expect(email).toHaveLength(2)
+    expect(notif).toHaveLength(1)
+    const all = JSON.stringify(rows)
+    expect(all).not.toContain(PASSWORD)
+    expect(all).not.toContain(API_KEY)
+    expect(all).not.toContain('v1.')
+    expect(JSON.parse(email[0]?.dataJson ?? '{}')).toMatchObject({
+      provider: 'smtp',
+      passwordSet: true,
+    })
+    expect(email[0]?.actorId).toBe(admin.userId)
+  })
+
+  test('notification settings: defaults, put, bounds', async () => {
+    const { req, admin } = await setup()
+    const g = await req('notifications', admin, 'GET')
+    expect(await j(g)).toEqual({
+      linksEnabled: true,
+      coalesceSeconds: 120,
+      siteName: '工单中心',
+      openInSiteUrl: 'https://sub2api.test',
+      defaultLocale: 'zh',
+    })
+    const body = {
+      linksEnabled: false,
+      coalesceSeconds: 600,
+      siteName: 'Desk',
+      openInSiteUrl: 'https://x.test/a',
+      defaultLocale: 'en',
+    }
+    const p = await req('notifications', admin, 'PUT', body)
+    expect(p.status).toBe(200)
+    expect(await j(p)).toEqual(body)
+    expect(await (await req('notifications', admin, 'GET')).json()).toEqual(body)
+    expect(
+      (await req('notifications', admin, 'PUT', { ...body, coalesceSeconds: 601 })).status,
+    ).toBe(400)
+    expect((await req('notifications', admin, 'PUT', { ...body, extra: 1 })).status).toBe(400)
+  })
+
+  test('getDecryptedEmailConfig is null unless enabled and complete', async () => {
+    const { req, admin, deps } = await setup()
+    expect(await getDecryptedEmailConfig(deps)).toBeNull()
+    await req('settings', admin, 'PUT', smtpBody({ enabled: false }))
+    expect(await getDecryptedEmailConfig(deps)).toBeNull()
+    await req('settings', admin, 'PUT', smtpBody())
+    expect(await getDecryptedEmailConfig(deps)).toMatchObject({
+      provider: 'smtp',
+      fromAddress: 'noreply@x.com',
+      smtp: { host: 'smtp.x.com', password: PASSWORD },
+    })
+  })
+
+  test('exchange stores locale from lang', async () => {
+    const c = await setup()
+    const ex = async (id: number, lang?: string) => {
+      c.sub2api.addUser({ token: `t${id}`, id, email: `e${id}@x.com`, role: 'user' })
+      const r = await c.app.request('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: `t${id}`, lang }),
+      })
+      expect(r.status).toBe(200)
+      const b = (await j(r)) as { user: { id: string } }
+      return (
+        await c.db
+          .selectFrom('users')
+          .select('locale')
+          .where('id', '=', b.user.id)
+          .executeTakeFirstOrThrow()
+      ).locale
+    }
+    expect(await ex(10, 'zh-CN')).toBe('zh')
+    expect(await ex(11, 'en-US')).toBe('en')
+    expect(await ex(12, 'fr')).toBe('en')
+    expect(await ex(13)).toBe('zh') // new user: defaultLocale
+    expect(await ex(11)).toBe('en') // absent: unchanged
+    expect(await ex(10)).toBe('zh')
+    expect(await ex(10, 'en')).toBe('en') // given: updated
+    await c.req('notifications', c.admin, 'PUT', {
+      linksEnabled: true,
+      coalesceSeconds: 120,
+      siteName: 'S',
+      openInSiteUrl: 'https://a.test',
+      defaultLocale: 'en',
+    })
+    expect(await ex(14)).toBe('en')
+  })
+})

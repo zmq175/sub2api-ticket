@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { createApp } from '../../src/app'
 import { atomic } from '../../src/db/atomic'
 import { createD1Db } from '../../src/db/d1'
+import { NODE_MAIL_CAPABILITIES } from '../../src/deps'
 import { consumeQuota, refundQuota } from '../../src/domain/rate-limit'
 import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
@@ -34,6 +35,7 @@ describe('workers runtime (D1)', () => {
       now: () => t++,
       logger: createLogger('error'),
       storage: createMemoryStore(),
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
     })
     const login = async (id: number, email: string, role = 'user') => {
       sub2api.addUser({ token: `tok-${id}`, id, email, role })
@@ -96,6 +98,7 @@ describe('workers runtime (D1)', () => {
       now: () => now,
       logger: createLogger('error'),
       storage: createMemoryStore(),
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
     })
     sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
     const ex = await app.request('/api/auth/exchange', {

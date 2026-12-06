@@ -1,7 +1,13 @@
 import { ExchangeBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import type { AppDeps } from '../deps'
-import { bindPendingMember, resolveRole, upsertUserFromProfile } from '../domain/users'
+import { getNotificationSettings } from '../domain/email-settings'
+import {
+  bindPendingMember,
+  localeFromLang,
+  resolveRole,
+  upsertUserFromProfile,
+} from '../domain/users'
 import { AppError } from '../errors'
 import { fetchProfile, Sub2apiUnavailableError } from '../integrations/sub2api'
 import { requireAuth } from './middleware'
@@ -9,7 +15,7 @@ import { signSession } from './session'
 
 export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
   api.post('/auth/exchange', async (c) => {
-    const { token } = ExchangeBody.parse(await c.req.json())
+    const { token, lang } = ExchangeBody.parse(await c.req.json())
     let profile: Awaited<ReturnType<typeof fetchProfile>>
     try {
       profile = await fetchProfile(deps.env.SUB2API_BASE_URL, token, deps.fetch)
@@ -25,7 +31,10 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
       }
       throw err
     }
-    const user = await upsertUserFromProfile(deps.db, profile, deps.now())
+    const user = await upsertUserFromProfile(deps.db, profile, deps.now(), {
+      given: localeFromLang(lang),
+      fallback: (await getNotificationSettings(deps)).defaultLocale,
+    })
     if (user.status !== 'active') throw new AppError(403, 'USER_DISABLED', 'Account is disabled')
     await bindPendingMember(deps.db, user)
     const role = await resolveRole(deps.db, user, deps.env.BOOTSTRAP_ADMIN_EMAILS)

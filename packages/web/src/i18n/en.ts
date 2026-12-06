@@ -216,5 +216,15 @@ export default {
     FILE_LINK_INVALID: 'Invalid image link',
     FILE_LINK_EXPIRED: 'The image link expired. Please refresh the page',
     STORAGE_UNAVAILABLE: 'File storage is unavailable. Please try again later',
+    EMAIL_NOT_CONFIGURED: 'Email notifications are not configured or not enabled',
+    EMAIL_SEND_FAILED: 'Failed to send the email',
+    EMAIL_TRANSPORT_UNAVAILABLE:
+      'This sending method or SMTP encryption is not available on this runtime',
+    LINK_INVALID: 'Invalid link',
+    LINK_EXPIRED: 'The link expired. Please sign in and open the ticket in the site',
+    LINKS_DISABLED: 'Email links are turned off. Please sign in and open the ticket in the site',
+    SCOPE_RESTRICTED: 'This link only grants access to a single ticket',
+    OUTBOX_NOT_FOUND: 'Email record not found',
+    TEMPLATE_INVALID: 'Invalid template: unknown variable, or the subject contains a line break',
   },
 }

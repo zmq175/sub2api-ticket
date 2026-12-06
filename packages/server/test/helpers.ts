@@ -5,7 +5,8 @@ import { createApp } from '../src/app'
 import { createPostgresDb, createSqliteDb } from '../src/db/dialects'
 import { migrateNode } from '../src/db/migrate'
 import type { Db, Dialect } from '../src/db/schema'
-import type { AppDeps } from '../src/deps'
+import type { AppDeps, MailCapabilities } from '../src/deps'
+import { NODE_MAIL_CAPABILITIES } from '../src/deps'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
@@ -69,9 +70,11 @@ export async function closeAll(): Promise<void> {
 export async function createTestContext({
   dialect,
   storage,
+  mailCapabilities,
 }: {
   dialect: Dialect
   storage?: BlobStore
+  mailCapabilities?: MailCapabilities
 }) {
   const db = await freshDb(dialect)
   const logs: string[] = []
@@ -91,6 +94,7 @@ export async function createTestContext({
     now: () => t,
     logger: createLogger('debug', (l) => logs.push(l)),
     storage: storage ?? createMemoryStore(),
+    mailCapabilities: mailCapabilities ?? NODE_MAIL_CAPABILITIES,
   }
   return {
     app: createApp(deps),

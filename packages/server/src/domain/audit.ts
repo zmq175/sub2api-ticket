@@ -11,6 +11,8 @@ export type AuditAction =
   | 'ticket.update'
   | 'ticket.assign'
   | 'settings.update'
+  | 'email.settings'
+  | 'email.notifications'
 
 export interface AuditEntry {
   actorId: string | null

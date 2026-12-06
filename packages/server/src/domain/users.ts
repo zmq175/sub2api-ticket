@@ -1,4 +1,4 @@
-import type { Role } from '@sub2api-ticket/shared'
+import type { Locale, Role } from '@sub2api-ticket/shared'
 import type { Selectable } from 'kysely'
 import type { Db, UsersTable } from '../db/schema'
 import { uuidv7 } from '../ids'
@@ -10,6 +10,8 @@ export async function upsertUserFromProfile(
   db: Db,
   p: Sub2apiProfile,
   now: number,
+  /** `given`: the client's language, stored when present. `fallback`: for brand-new users only. */
+  locale: { given: Locale | null; fallback: Locale } = { given: null, fallback: 'zh' },
 ): Promise<UserRow> {
   return await db
     .insertInto('users')
@@ -20,6 +22,7 @@ export async function upsertUserFromProfile(
       username: p.username,
       sub2apiRole: p.role,
       status: p.status,
+      locale: locale.given ?? locale.fallback,
       createdAt: now,
       updatedAt: now,
     })
@@ -29,11 +32,18 @@ export async function upsertUserFromProfile(
         username: p.username,
         sub2apiRole: p.role,
         status: p.status,
+        ...(locale.given ? { locale: locale.given } : {}),
         updatedAt: now,
       }),
     )
     .returningAll()
     .executeTakeFirstOrThrow()
+}
+
+/** `zh*` -> zh, anything else -> en; absent -> null (leave the stored value alone). */
+export function localeFromLang(lang: string | undefined): Locale | null {
+  if (!lang) return null
+  return lang.trim().toLowerCase().startsWith('zh') ? 'zh' : 'en'
 }
 
 export async function getUserById(db: Db, id: string): Promise<UserRow | undefined> {

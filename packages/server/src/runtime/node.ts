@@ -12,7 +12,7 @@ import { createApp } from '../app'
 import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
-import type { AppDeps } from '../deps'
+import { type AppDeps, NODE_MAIL_CAPABILITIES } from '../deps'
 import { type Env, parseEnv } from '../env'
 import { startNodeScheduler } from '../jobs/scheduled'
 import { createLogger, type Logger } from '../logging/logger'
@@ -114,6 +114,7 @@ export async function startNodeServer(
       now: () => Date.now(),
       logger,
       storage,
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
     }
     const api = createApp(deps)
 
