@@ -315,8 +315,9 @@ describe('workers runtime (D1)', () => {
     expect(r.status).toBe(200)
     const body = await j(r)
     expect(body).toMatchObject({ ok: true, db: true, storage: true })
-    // earlier tests in this file may have switched email on; the field is informational only
-    expect(['disabled', 'ok']).toContain(body.email)
+    // An earlier test in this file switches email on without an API key: that config cannot be
+    // used, so `email` is `failing` here. It is informational only and never affects `ok`.
+    expect(body.email).toBe('failing')
     const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
     expect(r2.status).toBe(404)
   })
