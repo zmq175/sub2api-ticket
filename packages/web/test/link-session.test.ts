@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { auth } from '../src/auth'
+import { auth, markSessionExpired } from '../src/auth'
 import LinkSessionBanner from '../src/components/LinkSessionBanner.vue'
 import { i18n } from '../src/i18n'
 import SessionError from '../src/pages/SessionError.vue'
@@ -28,6 +28,7 @@ afterEach(() => {
   auth.scope = null
   auth.error = null
   auth.code = null
+  auth.linkExpired = false
 })
 
 describe('link entry', () => {
@@ -136,4 +137,58 @@ describe('link errors', () => {
       expect(w.get('a[data-test="open-in-site"]').attributes('href')).toBe('https://acme.test/')
     },
   )
+})
+
+describe('expired sessions', () => {
+  const site = () =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json({ siteName: 'Acme', openInSiteUrl: 'https://acme.test/' })),
+    )
+
+  it('an expired link session says the mail link expired and offers open-in-site', async () => {
+    auth.user = user as never
+    auth.scope = { ticketNumber: 7 }
+    markSessionExpired()
+    expect(auth).toMatchObject({ user: null, scope: null, error: 'EXPIRED', linkExpired: true })
+    site()
+    const w = mount(SessionError, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.text()).toContain(i18n.global.t('link.expiredTitle'))
+    expect(w.text()).toContain(i18n.global.t('link.expiredHint'))
+    expect(w.text()).not.toContain(i18n.global.t('session.expiredHint'))
+    expect(w.get('a[data-test="open-in-site"]').attributes('href')).toBe('https://acme.test/')
+  })
+
+  it('an ordinary session still says to refresh the parent page', async () => {
+    auth.user = user as never
+    markSessionExpired()
+    expect(auth.linkExpired).toBe(false)
+    site()
+    const w = mount(SessionError, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.text()).toContain(i18n.global.t('session.expiredHint'))
+    expect(w.find('a[data-test="open-in-site"]').exists()).toBe(false)
+  })
+
+  it('reopening the tab after a link session expired is reported as an expired link', async () => {
+    setUrl('/t/7')
+    const api = vi.fn()
+    sessionStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ ...linkResult, expiresAt: Date.now() - 1000 }),
+    )
+    expect(await bootstrapSession(window.location, sessionStorage, api)).toEqual({
+      error: 'EXPIRED',
+      linkExpired: true,
+    })
+    sessionStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ ...linkResult, scope: undefined, expiresAt: Date.now() - 1000 }),
+    )
+    expect(await bootstrapSession(window.location, sessionStorage, api)).toEqual({
+      error: 'NO_TOKEN',
+    })
+    expect(api).not.toHaveBeenCalled()
+  })
 })

@@ -10,6 +10,8 @@ export type ApiFn = <T>(path: string, init?: RequestInit) => Promise<T>
 export type BootstrapResult =
   | { user: SessionUser; role: Role; scope?: SessionScope }
   | { error: 'NO_TOKEN' | 'EXCHANGE_FAILED'; code?: string }
+  /** The stored session was an email-link session and has run out. */
+  | { error: 'EXPIRED'; linkExpired: true }
 
 export function readSession(
   storage: Storage = sessionStorage,
@@ -22,6 +24,16 @@ export function readSession(
     // corrupted entry: treat as absent
   }
   return null
+}
+
+/** A stored session that has run out and was scoped to one ticket (an email-link session). */
+function expiredLinkSession(storage: Storage, now = Date.now()): boolean {
+  try {
+    const s = JSON.parse(storage.getItem(SESSION_KEY) ?? 'null') as SessionData | null
+    return !!s?.scope && typeof s.expiresAt === 'number' && s.expiresAt <= now
+  } catch {
+    return false
+  }
 }
 
 export function clearSession(storage: Storage = sessionStorage) {
@@ -92,5 +104,9 @@ export async function bootstrapSession(
   }
   const existing = readSession(storage)
   if (existing) return result(existing)
+  if (expiredLinkSession(storage)) {
+    clearSession(storage)
+    return { error: 'EXPIRED', linkExpired: true }
+  }
   return { error: 'NO_TOKEN' }
 }

@@ -190,6 +190,9 @@ export default {
       'You are viewing this ticket through an email link. You can only view and reply to this ticket.',
     openInSite: 'Open in {site}',
     errorTitle: 'Could not open the email link',
+    expiredTitle: 'Your email link session has ended',
+    expiredHint:
+      'Access through the link in your email has expired. Open the link in the email again, or open the ticket in the site.',
   },
   emailSettings: {
     title: 'Email settings',

@@ -188,6 +188,8 @@ export default {
     banner: '你正通过邮件链接访问，只能查看和回复这张工单',
     openInSite: '在 {site} 中打开',
     errorTitle: '无法通过邮件链接打开',
+    expiredTitle: '邮件链接的访问已结束',
+    expiredHint: '通过邮件链接的访问已过期。请重新点击邮件里的链接，或在站内打开这张工单。',
   },
   emailSettings: {
     title: '邮件设置',
