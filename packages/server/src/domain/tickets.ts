@@ -274,6 +274,23 @@ export async function getTicketFor(
   }
 }
 
+const changed = () =>
+  new AppError(409, 'TICKET_CHANGED', 'Ticket was modified concurrently, please reload')
+
+/**
+ * Message insert that only takes effect if the guarded ticket UPDATE just before it in the same
+ * batch won (status is now `status` and updated_at is `now`). D1 cannot branch on an affected-row
+ * count mid-batch, so the dependency is expressed in SQL instead. Casts keep PG parameter typing happy.
+ */
+function guardedMessageInsert(db: Db, m: MessageRow, status: TicketStatus): CompiledQuery {
+  return sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
+    select cast(${m.id} as text), cast(${m.ticketId} as text), cast(${m.authorId} as text),
+      cast(${m.kind} as text), cast(${m.body} as text), cast(${m.eventJson} as text),
+      cast(${m.createdAt} as bigint)
+    where exists (select 1 from tickets where id = ${m.ticketId} and status = ${status}
+      and updated_at = ${m.createdAt})`.compile(db)
+}
+
 interface Change {
   next: TicketStatus
   now: number
@@ -282,13 +299,14 @@ interface Change {
   reply: 'user' | 'agent' | null
 }
 
-/** Ticket UPDATE plus (when the status changed) the event message insert. */
-function statusChangeQueries(
-  db: Db,
-  row: TicketRow,
-  c: Change,
-  eventId: string,
-): { queries: CompiledQuery[]; event: MessageRow | null } {
+/**
+ * Status-guarded ticket UPDATE (`WHERE status = <status we read>`) plus the conditional event insert.
+ * Internal notes (no reply side, no status change) touch nothing on the ticket, so requesters
+ * cannot infer staff-only activity from `updatedAt` / `lastActivityAt`.
+ */
+function ticketChangeQueries(db: Db, row: TicketRow, c: Change, eventId: string): CompiledQuery[] {
+  const isChange = c.next !== row.status
+  if (c.reply === null && !isChange) return []
   const set: Record<string, number | string | null> = {
     updatedAt: c.now,
     lastActivityAt: c.now,
@@ -298,32 +316,47 @@ function statusChangeQueries(
     if (row.firstResponseAt === null) set.firstResponseAt = c.now
   }
   if (c.reply === 'user') set.lastUserReplyAt = c.now
-  const changed = c.next !== row.status
-  if (changed) {
+  if (isChange) {
     set.status = c.next
     if (c.next === 'resolved') set.resolvedAt = c.now
     if (c.next === 'closed') set.closedAt = c.now
   }
-  const queries = [db.updateTable('tickets').set(set).where('id', '=', row.id).compile()]
-  let event: MessageRow | null = null
-  if (changed) {
+  const queries = [
+    db
+      .updateTable('tickets')
+      .set(set)
+      .where('id', '=', row.id)
+      .where('status', '=', row.status)
+      .compile(),
+  ]
+  if (isChange) {
     const payload: TicketEventPayload = {
       type: 'status',
       from: row.status as TicketStatus,
       to: c.next,
     }
-    event = {
-      id: eventId,
-      ticketId: row.id,
-      authorId: c.actor.id,
-      kind: 'event',
-      body: '',
-      eventJson: JSON.stringify(payload),
-      createdAt: c.now,
-    }
-    queries.push(db.insertInto('messages').values(event).compile())
+    queries.push(
+      guardedMessageInsert(
+        db,
+        {
+          id: eventId,
+          ticketId: row.id,
+          authorId: c.actor.id,
+          kind: 'event',
+          body: '',
+          eventJson: JSON.stringify(payload),
+          createdAt: c.now,
+        },
+        c.next,
+      ),
+    )
   }
-  return { queries, event }
+  return queries
+}
+
+/** Test seam: runs after the ticket row is read and before the write batch. */
+export interface WriteHooks {
+  afterRead?: () => Promise<void>
 }
 
 export async function replyToTicket(
@@ -331,6 +364,7 @@ export async function replyToTicket(
   viewer: Viewer,
   number: number,
   body: ReplyBody,
+  hooks: WriteHooks = {},
 ): Promise<{ ticket: TicketDto; message: MessageDto }> {
   const { db } = deps
   const row = await findVisible(db, viewer, number)
@@ -366,7 +400,7 @@ export async function replyToTicket(
     eventJson: null,
     createdAt: now,
   }
-  const { queries } = statusChangeQueries(
+  const updates = ticketChangeQueries(
     db,
     row,
     {
@@ -377,7 +411,22 @@ export async function replyToTicket(
     },
     uuidv7(),
   )
-  await atomic(db, deps.dialect, [db.insertInto('messages').values(msg).compile(), ...queries])
+  await hooks.afterRead?.()
+  // Internal notes have no ticket UPDATE to guard; they are plain inserts.
+  const main =
+    updates.length === 0
+      ? db.insertInto('messages').values(msg).compile()
+      : guardedMessageInsert(db, msg, next)
+  // Order matters: the guarded UPDATE must precede the inserts that depend on it.
+  await atomic(db, deps.dialect, [...updates.slice(0, 1), main, ...updates.slice(1)])
+  if (updates.length > 0) {
+    const landed = await db
+      .selectFrom('messages')
+      .select('id')
+      .where('id', '=', msg.id)
+      .executeTakeFirst()
+    if (!landed) throw changed()
+  }
   const fresh = await db
     .selectFrom('tickets')
     .selectAll()
@@ -392,6 +441,7 @@ export async function closeTicket(
   deps: AppDeps,
   viewer: Viewer,
   number: number,
+  hooks: WriteHooks = {},
 ): Promise<TicketDto> {
   const { db } = deps
   const row = await findVisible(db, viewer, number)
@@ -404,17 +454,19 @@ export async function closeTicket(
     { type: 'user_close' },
     row.assigneeId !== null,
   )
-  const { queries } = statusChangeQueries(
+  const queries = ticketChangeQueries(
     db,
     row,
     { next, now, actor: viewer.user, reply: null },
     uuidv7(),
   )
+  await hooks.afterRead?.()
   await atomic(db, deps.dialect, queries)
   const fresh = await db
     .selectFrom('tickets')
     .selectAll()
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
+  if (fresh.status !== 'closed' || Number(fresh.closedAt) !== now) throw changed()
   return (await toTicketDtos(db, [fresh]))[0] as TicketDto
 }

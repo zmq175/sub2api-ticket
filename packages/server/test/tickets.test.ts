@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'vitest'
+import { closeTicket, replyToTicket } from '../src/domain/tickets'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 afterAll(closeAll)
@@ -248,5 +249,66 @@ describe.each(dialectsUnderTest())('tickets (%s)', (d) => {
     const { create } = await setup()
     const t = await create(undefined, { context: { model: 'gpt', requestId: 'r1' } })
     expect(t.context).toEqual({ model: 'gpt', requestId: 'r1' })
+  })
+
+  test('late reply cannot reopen a ticket closed concurrently', async () => {
+    const c = await setup()
+    const t = await c.create()
+    const agentUser = await c.db
+      .selectFrom('users')
+      .selectAll()
+      .where('id', '=', c.agent.userId)
+      .executeTakeFirstOrThrow()
+    await expect(
+      replyToTicket(
+        c.deps,
+        { user: agentUser, role: 'agent' },
+        t.number,
+        { body: 'late', kind: 'public' },
+        {
+          // the requester closes after the agent has read the (open) ticket
+          afterRead: async () => {
+            expect((await c.req(c.user, 'POST', `/api/tickets/${t.number}/close`)).status).toBe(200)
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'TICKET_CHANGED' })
+    const d = await j(await c.req(c.agent, 'GET', `/api/tickets/${t.number}`))
+    expect(d.ticket.status).toBe('closed')
+    expect(d.messages.map((m: { kind: string }) => m.kind)).toEqual(['public', 'event'])
+    expect(d.messages[1].event).toEqual({ type: 'status', from: 'open', to: 'closed' })
+  })
+
+  test('close racing an agent status change writes nothing inconsistent', async () => {
+    const c = await setup()
+    const t = await c.create()
+    const userRow = await c.db
+      .selectFrom('users')
+      .selectAll()
+      .where('id', '=', c.user.userId)
+      .executeTakeFirstOrThrow()
+    await expect(
+      closeTicket(c.deps, { user: userRow, role: 'user' }, t.number, {
+        afterRead: async () => {
+          await c.req(c.agent, 'POST', `/api/tickets/${t.number}/messages`, { body: 'x' })
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'TICKET_CHANGED' })
+    const d = await j(await c.req(c.user, 'GET', `/api/tickets/${t.number}`))
+    expect(d.ticket.status).toBe('in_progress')
+    expect(d.ticket.closedAt).toBeNull()
+    expect(d.messages.filter((m: { kind: string }) => m.kind === 'event')).toHaveLength(1)
+  })
+
+  test('internal note does not change requester-visible activity fields', async () => {
+    const { create, user, agent, req, advance } = await setup()
+    const t = await create()
+    advance(10_000)
+    await req(agent, 'POST', `/api/tickets/${t.number}/messages`, { body: 'n', kind: 'internal' })
+    const d = await j(await req(user, 'GET', `/api/tickets/${t.number}`))
+    expect(d.ticket.updatedAt).toBe(t.updatedAt)
+    expect(d.ticket.lastActivityAt).toBe(t.lastActivityAt)
+    const list = await j(await req(user, 'GET', '/api/tickets'))
+    expect(list.items[0].lastActivityAt).toBe(t.lastActivityAt)
   })
 })
