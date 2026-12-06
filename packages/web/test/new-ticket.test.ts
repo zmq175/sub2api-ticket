@@ -11,11 +11,20 @@ function stubCategories(list: unknown[]) {
   vi.stubGlobal(
     'fetch',
     vi.fn().mockImplementation(
-      async () =>
-        new Response(JSON.stringify(list), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
+      async (path: string) =>
+        new Response(
+          JSON.stringify(
+            path === '/api/attachments/config'
+              ? {
+                  maxBytes: 1000,
+                  maxPerMessage: 6,
+                  clientCompression: true,
+                  mimeTypes: ['image/png'],
+                }
+              : list,
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
     ),
   )
 }

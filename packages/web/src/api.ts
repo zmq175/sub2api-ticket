@@ -23,6 +23,12 @@ export function setSessionInvalidHandler(fn: () => void) {
   onSessionInvalid = fn
 }
 
+/** Shared by every transport (fetch and XHR): drop the dead session and send the user to the error page. */
+export function notifySessionInvalid() {
+  clearSession()
+  onSessionInvalid()
+}
+
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const s = readSession()
@@ -51,8 +57,7 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     const err = (json as { error?: { code?: string; message?: string } } | null)?.error
     const code = err?.code ?? 'HTTP_ERROR'
     if (res.status === 401 && code === 'SESSION_INVALID') {
-      clearSession()
-      onSessionInvalid()
+      notifySessionInvalid()
     }
     throw new ApiError(res.status, code, err?.message ?? res.statusText)
   }

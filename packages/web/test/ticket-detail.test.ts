@@ -43,7 +43,16 @@ describe('TicketDetail context', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async (path: string) => {
-        const body = path.startsWith('/api/categories') ? [] : { ticket, messages: [] }
+        const body = path.startsWith('/api/categories')
+          ? []
+          : path === '/api/attachments/config'
+            ? {
+                maxBytes: 1000,
+                maxPerMessage: 6,
+                clientCompression: true,
+                mimeTypes: ['image/png'],
+              }
+            : { ticket, messages: [] }
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { 'content-type': 'application/json' },

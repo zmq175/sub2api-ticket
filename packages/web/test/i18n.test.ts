@@ -33,6 +33,27 @@ describe('server error codes', () => {
   })
 })
 
+describe('attachment error codes', () => {
+  it.each([
+    'ATTACHMENT_TOO_LARGE',
+    'ATTACHMENT_EMPTY',
+    'ATTACHMENT_TYPE_UNSUPPORTED',
+    'ATTACHMENT_CORRUPT',
+    'UPLOAD_QUOTA_EXCEEDED',
+    'ATTACHMENT_INVALID',
+    'TOO_MANY_ATTACHMENTS',
+    'ATTACHMENT_NOT_FOUND',
+    'ATTACHMENT_IN_USE',
+    'FILE_LINK_INVALID',
+    'FILE_LINK_EXPIRED',
+    'STORAGE_UNAVAILABLE',
+    'ABORTED',
+  ])('%s', (code) => {
+    expect(Object.keys(en.errors)).toContain(code)
+    expect(Object.keys(zh.errors)).toContain(code)
+  })
+})
+
 /** Every error code the server can put in `{"error":{"code":...}}`, read from its source. */
 function serverErrorCodes(): string[] {
   const root = join(import.meta.dirname, '..', '..', 'server', 'src')
