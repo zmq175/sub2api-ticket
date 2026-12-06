@@ -1,0 +1,25 @@
+{
+  "name": "@sub2api-ticket/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@sub2api-ticket/shared": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "kysely": "^0.29.9",
+    "kysely-d1": "^0.4.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.5",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}
