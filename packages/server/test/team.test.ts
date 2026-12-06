@@ -111,6 +111,47 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
     ).toBe(404)
   })
 
+  test('pending row naming another sub2api id is not bound by email alone', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    await req(admin.session, 'POST', '/api/admin/team', {
+      email: 'agent@x.com',
+      sub2apiUserId: 99,
+      role: 'admin',
+    })
+    const agent = await login('agt') // id 2, email agent@x.com
+    expect(agent.body.user.role).toBe('user')
+    const [m] = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    expect(m).toMatchObject({ pending: true, userId: null })
+  })
+
+  test('adding email+id naming two different existing users → 422', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    await login('agt')
+    await login('usr')
+    const r = await req(admin.session, 'POST', '/api/admin/team', {
+      email: 'agent@x.com',
+      sub2apiUserId: 3,
+      role: 'agent',
+    })
+    expect(r.status).toBe(422)
+    expect((await j(r)).error.code).toBe('MEMBER_IDENTITY_MISMATCH')
+    expect(await j(await req(admin.session, 'GET', '/api/admin/team'))).toHaveLength(0)
+  })
+
+  test('email+id row whose id matches an existing user binds that user', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    const agent = await login('agt')
+    await req(admin.session, 'POST', '/api/admin/team', {
+      email: 'other@x.com',
+      sub2apiUserId: 2,
+      role: 'agent',
+    })
+    expect((await j(await req(agent.session, 'GET', '/api/me'))).user.role).toBe('agent')
+  })
+
   test('bootstrap admin email', async () => {
     const { login } = await ctx('User@X.com'.toLowerCase())
     expect((await login('usr')).body.user.role).toBe('admin')

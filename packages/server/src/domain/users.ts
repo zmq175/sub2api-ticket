@@ -74,7 +74,11 @@ export async function bindPendingMember(db: Db, user: UserRow): Promise<void> {
     .select('id')
     .where('userId', 'is', null)
     .where((eb) =>
-      eb.or([eb('sub2apiUserId', '=', user.sub2apiUserId), eb('emailLower', '=', emailLower)]),
+      eb.or([
+        eb('sub2apiUserId', '=', user.sub2apiUserId),
+        // Email only identifies rows that do not name a sub2api id (the id is authoritative).
+        eb.and([eb('sub2apiUserId', 'is', null), eb('emailLower', '=', emailLower)]),
+      ]),
     )
     .orderBy('createdAt')
     .orderBy('id')

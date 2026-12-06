@@ -101,16 +101,30 @@ export async function addMember(
   if (dupe) throw exists()
 
   // If the person has already logged in, bind right away so the role applies immediately.
-  const known = await db
-    .selectFrom('users')
-    .select(['id', 'email', 'sub2apiUserId'])
-    .where((eb) =>
-      eb.or([
-        ...(sub2apiUserId !== null ? [eb('sub2apiUserId', '=', sub2apiUserId)] : []),
-        ...(emailLower ? [eb(eb.fn('lower', ['email']), '=', emailLower)] : []),
-      ]),
+  const byId =
+    sub2apiUserId === null
+      ? undefined
+      : await db
+          .selectFrom('users')
+          .select(['id'])
+          .where('sub2apiUserId', '=', sub2apiUserId)
+          .executeTakeFirst()
+  const byEmail = emailLower
+    ? await db
+        .selectFrom('users')
+        .select(['id'])
+        .where((eb) => eb(eb.fn('lower', ['email']), '=', emailLower))
+        .executeTakeFirst()
+    : undefined
+  if (byId && byEmail && byId.id !== byEmail.id) {
+    throw new AppError(
+      422,
+      'MEMBER_IDENTITY_MISMATCH',
+      'email and sub2apiUserId belong to different users',
     )
-    .executeTakeFirst()
+  }
+  // The sub2api id is authoritative; email only identifies a row that names no id.
+  const known = byId ?? (sub2apiUserId === null ? byEmail : undefined)
   if (known) {
     const bound = await db
       .selectFrom('teamMembers')
