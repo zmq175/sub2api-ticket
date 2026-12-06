@@ -10,6 +10,11 @@ export class MailError extends Error {
   }
 }
 
+/** Message of the transient error thrown when a send's overall deadline fires. */
+export function deadlineText(ms: number): string {
+  return `timed out after ${ms / 1000}s`
+}
+
 export interface MailMessage {
   from: { name: string; address: string }
   to: string

@@ -1,7 +1,7 @@
 // Minimal SMTP submission client (RFC 5321 + STARTTLS + AUTH PLAIN/LOGIN) over an abstract socket.
 // Workers-safe: no node:* imports, no Buffer. The socket comes from socket-node.ts (Node) or
 // socket-worker.ts (Workers).
-import { base64, isSafeAddress, MailError, toCrlf, utf8 } from './message'
+import { base64, deadlineText, isSafeAddress, MailError, toCrlf, utf8 } from './message'
 
 export type SmtpSecure = 'tls' | 'starttls' | 'none'
 
@@ -66,15 +66,16 @@ function timeoutError(what: string): SmtpError {
   return new SmtpError(`timed out waiting for ${what}`, null, false)
 }
 
-/** Races `p` against a timer; a late settlement of `p` is swallowed. */
-async function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+/** Races `p` against a timer; a late settlement of `p` is swallowed. `what` names the step
+ *  for the default timeout error, or builds the error itself. */
+async function withTimeout<T>(p: Promise<T>, ms: number, what: string | (() => Error)): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   p.catch(() => {})
   try {
     return await Promise.race([
       p,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(timeoutError(what)), ms)
+        timer = setTimeout(() => reject(typeof what === 'string' ? timeoutError(what) : what()), ms)
       }),
     ])
   } finally {
@@ -84,12 +85,15 @@ async function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<
 
 const decoder = new TextDecoder()
 
+/** Applies the per-step timeout (capped by the overall deadline) to one socket operation. */
+type Step = <T>(p: Promise<T>, what: string) => Promise<T>
+
 /** Buffers socket bytes and parses (multi-line) replies split on CRLF. */
 class ReplyReader {
   private buf = new Uint8Array(0)
   constructor(
     private sock: SmtpSocket,
-    private readonly timeoutMs: number,
+    private readonly step: Step,
   ) {}
 
   /** Switches to the upgraded socket. Bytes received before the upgrade are dropped on purpose:
@@ -110,7 +114,7 @@ class ReplyReader {
         }
       }
       if (this.buf.length > MAX_LINE) throw new SmtpError('reply line too long', null, false)
-      const chunk = await withTimeout(this.sock.read(), this.timeoutMs, 'the server reply')
+      const chunk = await this.step(this.sock.read(), 'the server reply')
       if (chunk === null) throw new SmtpError('connection closed by the server', null, false)
       const next = new Uint8Array(this.buf.length + chunk.length)
       next.set(this.buf)
@@ -169,9 +173,25 @@ export async function smtpSend(
   cfg: SmtpSendConfig,
   envelope: { from: string; to: string },
   raw: string,
-  opts: { timeoutMs?: number } = {},
+  opts: {
+    /** Per step (connect, each reply, each write, TLS handshake). Default 30 s. */
+    timeoutMs?: number
+    /** Overall budget for the whole conversation. When it fires the pending step is abandoned,
+     *  the socket is closed and a transient `timed out after Ns` SmtpError is thrown. */
+    deadlineMs?: number
+  } = {},
 ): Promise<{ response: string }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const deadlineMs = opts.deadlineMs
+  const deadlineAt = deadlineMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + deadlineMs
+  const deadlineError = () => new SmtpError(deadlineText(deadlineMs ?? 0), null, false)
+  /** Per-step timeout, capped by the time left before the overall deadline. */
+  const step: Step = (p, what) => {
+    const left = deadlineAt - Date.now()
+    return left < timeoutMs
+      ? withTimeout(p, Math.max(0, left), deadlineError)
+      : withTimeout(p, timeoutMs, what)
+  }
 
   // Everything that can be rejected locally is rejected before any network I/O.
   if (!isSafeAddress(envelope.from)) throw new SmtpError('invalid sender address', null, true)
@@ -196,7 +216,7 @@ export async function smtpSend(
   const pending = connect({ host: cfg.host, port: cfg.port, secure: cfg.secure })
   let sock: SmtpSocket
   try {
-    sock = await withTimeout(pending, timeoutMs, 'the connection')
+    sock = await step(pending, 'the connection')
   } catch (e) {
     // A connection that completes after the timeout is closed rather than leaked.
     pending.then((s) => s.close()).catch(() => {})
@@ -204,11 +224,11 @@ export async function smtpSend(
     throw new SmtpError(`connection failed: ${(e as Error)?.message ?? String(e)}`, null, false)
   }
 
-  const reader = new ReplyReader(sock, timeoutMs)
+  const reader = new ReplyReader(sock, step)
   const write = async (line: string | Uint8Array) => {
     const bytes = typeof line === 'string' ? utf8(`${line}\r\n`) : line
     try {
-      await withTimeout(sock.write(bytes), timeoutMs, 'the write to complete')
+      await step(sock.write(bytes), 'the write to complete')
     } catch (e) {
       if (e instanceof SmtpError) throw e
       throw new SmtpError(`connection lost: ${(e as Error)?.message ?? String(e)}`, null, false)
@@ -253,7 +273,7 @@ export async function smtpSend(
       const plain = sock
       const upgrading = (async () => plain.startTls())()
       try {
-        sock = await withTimeout(upgrading, timeoutMs, 'the TLS handshake')
+        sock = await step(upgrading, 'the TLS handshake')
       } catch (e) {
         // An upgrade that completes after the timeout is closed rather than leaked (the
         // plaintext socket is closed in `finally`).

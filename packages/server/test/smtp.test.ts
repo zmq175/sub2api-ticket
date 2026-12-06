@@ -245,6 +245,49 @@ describe('smtpSend against smtp-server', { timeout: 15_000 }, () => {
     await new Promise<void>((r) => silent.close(() => r()))
   })
 
+  test('overall deadline closes the socket of a tarpitting server', async () => {
+    // Every reply arrives just under the 200 ms per-step timeout; the 500 ms deadline must win.
+    let serverClosed = false
+    let closedAt = 0
+    const tarpit = createServer((s) => {
+      const later = (line: string) => setTimeout(() => s.writable && s.write(line), 150)
+      later('220 slow ESMTP\r\n')
+      let buf = ''
+      s.on('data', (c) => {
+        buf += c.toString('utf8')
+        for (let nl = buf.indexOf('\r\n'); nl >= 0; nl = buf.indexOf('\r\n')) {
+          const cmd = buf.slice(0, nl)
+          buf = buf.slice(nl + 2)
+          later(cmd === 'DATA' ? '354 go\r\n' : '250 ok\r\n')
+        }
+      })
+      s.on('error', () => {})
+      s.on('close', () => {
+        serverClosed = true
+        closedAt = Date.now()
+      })
+    })
+    await new Promise<void>((r) => tarpit.listen(0, '127.0.0.1', r))
+    const port = (tarpit.address() as AddressInfo).port
+    const started = Date.now()
+    const e = await failure(
+      smtpSend(testConnect(), cfg(port, 'none', { username: '' }), ENV, RAW, {
+        timeoutMs: 200,
+        deadlineMs: 500,
+      }),
+    )
+    const elapsed = Date.now() - started
+    expect(e.permanent).toBe(false)
+    expect(e.code).toBeNull()
+    expect(e.message).toBe('timed out after 0.5s')
+    expect(elapsed).toBeGreaterThanOrEqual(450)
+    expect(elapsed).toBeLessThan(1500)
+    // The client closed the connection: no work continues after the deadline.
+    await vi.waitFor(() => expect(serverClosed).toBe(true), { timeout: 2000 })
+    expect(closedAt - started).toBeLessThan(2000)
+    await new Promise<void>((r) => tarpit.close(() => r()))
+  })
+
   test('AUTH LOGIN fallback', async () => {
     const { port, rec } = await startServer({
       allowInsecureAuth: true,

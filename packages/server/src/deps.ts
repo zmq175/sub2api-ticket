@@ -34,6 +34,8 @@ export interface MailDeps {
   connect?: SmtpConnect
   /** Workers with a `send_email` binding named EMAIL. */
   cloudflareSend?: (msg: CloudflareEmailMessage) => Promise<{ messageId: string }>
+  /** Overall deadline for one send (ms). Defaults to DEFAULT_SEND_DEADLINE_MS; tests shorten it. */
+  deadlineMs?: number
 }
 
 export interface AppDeps {

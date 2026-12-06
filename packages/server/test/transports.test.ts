@@ -291,6 +291,39 @@ describe.each(dialectsUnderTest())('transports (%s)', (d) => {
     expect(connect).toHaveBeenCalledWith({ host: 'smtp.x.com', port: 587, secure: 'starttls' })
   })
 
+  test('resend: a fetch that never resolves is aborted at the deadline', async () => {
+    let seen: AbortSignal | undefined
+    const hang = ((_i: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_res, rej) => {
+        seen = init?.signal ?? undefined
+        seen?.addEventListener('abort', () => rej(seen?.reason))
+      })) as typeof fetch
+    const { deps } = await ctxWith(undefined, hang)
+    const started = Date.now()
+    const e = await mailFailure(createTransport(deps, resendCfg, { deadlineMs: 150 }).send(MSG))
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(seen?.aborted).toBe(true)
+    expect(e.permanent).toBe(false)
+    expect(e.message).toBe('timed out after 0.15s')
+  })
+
+  test('cloudflare: a send that never resolves times out', async () => {
+    const cloudflareSend = vi.fn(() => new Promise<{ messageId: string }>(() => {}))
+    const { deps } = await ctxWith({ cloudflareSend })
+    const started = Date.now()
+    const e = await mailFailure(createTransport(deps, cloudflareCfg, { deadlineMs: 100 }).send(MSG))
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(e.permanent).toBe(false)
+    expect(e.message).toBe('timed out after 0.1s')
+  })
+
+  test('the default deadline comes from deps.mail.deadlineMs, else 45 s', async () => {
+    const cloudflareSend = vi.fn(() => new Promise<{ messageId: string }>(() => {}))
+    const { deps } = await ctxWith({ cloudflareSend, deadlineMs: 80 })
+    const e = await mailFailure(createTransport(deps, cloudflareCfg).send(MSG))
+    expect(e.message).toBe('timed out after 0.08s')
+  })
+
   test('a provider this runtime lacks is a permanent "unavailable" error', async () => {
     const { deps } = await ctxWith()
     // cloudflare read on Node (no binding)
@@ -371,6 +404,43 @@ describe.each(dialectsUnderTest())('POST /api/admin/email/test (%s)', (d) => {
     await db.updateTable('users').set({ locale: 'en' }).where('id', '=', admin.userId).execute()
     expect((await call('test', admin, 'POST', { to: 'dest@y.com' })).status).toBe(200)
     expect(subjectOf(mails[1]?.body ?? '')).toContain('Test email')
+  })
+
+  test('a hung SMTP server returns 502 within the deadline', async () => {
+    const { createServer } = await import('node:net')
+    const held: import('node:net').Socket[] = []
+    const silent = createServer((s) => {
+      held.push(s)
+      s.on('error', () => {})
+    })
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r))
+    const port = (silent.address() as AddressInfo).port
+    const c = await createTestContext({ dialect: d, mail: { deadlineMs: 300 } })
+    const admin = await loginAs(c, { id: 1, email: 'admin@x.com', role: 'admin' })
+    const call = (path: string, method: string, body?: unknown) =>
+      c.app.request(`/api/admin/email/${path}`, {
+        method,
+        headers: { authorization: `Bearer ${admin.session}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    const put = await call('settings', 'PUT', {
+      enabled: true,
+      provider: 'smtp',
+      fromName: 'Support',
+      fromAddress: 'noreply@x.com',
+      replyTo: '',
+      smtp: { host: '127.0.0.1', port, secure: 'none', username: '' },
+    })
+    expect(put.status).toBe(200)
+    const started = Date.now()
+    const r = await call('test', 'POST', { to: 'dest@y.com' })
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(r.status).toBe(502)
+    const b = await j(r)
+    expect(b.error.code).toBe('EMAIL_SEND_FAILED')
+    expect(b.error.message).toBe('timed out after 0.3s')
+    for (const s of held) s.destroy()
+    await new Promise<void>((res) => silent.close(() => res()))
   })
 
   test('409 when email is not configured', async () => {
