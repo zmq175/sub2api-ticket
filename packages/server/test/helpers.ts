@@ -7,6 +7,7 @@ import { migrateNode } from '../src/db/migrate'
 import type { Db, Dialect } from '../src/db/schema'
 import type { AppDeps } from '../src/deps'
 import { parseEnv } from '../src/env'
+import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
 import { createFakeSub2api } from './fake-sub2api'
 
@@ -92,4 +93,62 @@ export async function createTestContext({ dialect }: { dialect: Dialect }) {
       t += ms
     },
   }
+}
+
+export type TestContext = Awaited<ReturnType<typeof createTestContext>>
+
+/** Registers a fake sub2api user, exchanges its token for a session, and grants the staff role if asked. */
+export async function loginAs(
+  ctx: TestContext,
+  u: { id: number; email: string; role?: 'user' | 'agent' | 'admin' },
+): Promise<{ session: string; userId: string }> {
+  const role = u.role ?? 'user'
+  const token = `tok-${u.id}`
+  ctx.sub2api.addUser({
+    token,
+    id: u.id,
+    email: u.email,
+    role: role === 'admin' ? 'admin' : 'user',
+  })
+  const r = await ctx.app.request('/api/auth/exchange', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token }),
+  })
+  if (r.status !== 200) throw new Error(`exchange failed: ${r.status}`)
+  const b = (await r.json()) as { session: string; user: { id: string } }
+  if (role === 'agent') {
+    await ctx.db
+      .insertInto('teamMembers')
+      .values({
+        id: uuidv7(),
+        userId: b.user.id,
+        sub2apiUserId: u.id,
+        emailLower: u.email.toLowerCase(),
+        role: 'agent',
+        createdBy: null,
+        createdAt: ctx.deps.now(),
+      })
+      .execute()
+  }
+  return { session: b.session, userId: b.user.id }
+}
+
+export async function seedCategory(ctx: TestContext, active = true): Promise<string> {
+  const id = uuidv7()
+  const now = ctx.deps.now()
+  await ctx.db
+    .insertInto('categories')
+    .values({
+      id,
+      nameZh: '计费',
+      nameEn: 'Billing',
+      descriptionZh: null,
+      descriptionEn: null,
+      active: active ? 1 : 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .execute()
+  return id
 }

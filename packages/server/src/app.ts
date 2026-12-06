@@ -6,6 +6,7 @@ import { registerAuthRoutes } from './auth/routes'
 import type { AppDeps } from './deps'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
+import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
 /** Optional `mount` receives the `/api` sub-router; feature tasks register routes there. */
@@ -26,6 +27,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   const api = new Hono()
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
+  registerTicketRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
