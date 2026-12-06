@@ -1,0 +1,62 @@
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { auth } from '../src/auth'
+import { categories, loadCategories } from '../src/categories'
+import { i18n } from '../src/i18n'
+import NewTicket from '../src/pages/NewTicket.vue'
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
+function stubCategories(list: unknown[]) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify(list), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    ),
+  )
+}
+
+async function render() {
+  const w = mount(NewTicket, { global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } } })
+  await flushPromises()
+  return w
+}
+
+beforeEach(async () => {
+  i18n.global.locale.value = 'zh-CN'
+  auth.role = 'user'
+  categories.value = []
+})
+afterEach(() => vi.unstubAllGlobals())
+
+describe('NewTicket', () => {
+  it('shows an empty state instead of the form when there are no categories', async () => {
+    stubCategories([])
+    await loadCategories(true)
+    const w = await render()
+    expect(w.find('[data-test="no-categories"]').text()).toContain('暂无可选分类，请联系管理员')
+    expect(w.find('form').exists()).toBe(false)
+    expect(w.findComponent(RouterLinkStub).exists()).toBe(false)
+  })
+
+  it('links admins to category management from the empty state', async () => {
+    auth.role = 'admin'
+    stubCategories([])
+    await loadCategories(true)
+    const w = await render()
+    const links = w.findAllComponents(RouterLinkStub).map((l) => l.props('to'))
+    expect(links).toContain('/admin/categories')
+  })
+
+  it('shows the form when categories exist', async () => {
+    stubCategories([{ id: 'c1', nameZh: '一般问题', nameEn: 'General', sort: 0, active: true }])
+    await loadCategories(true)
+    const w = await render()
+    expect(w.find('[data-test="no-categories"]').exists()).toBe(false)
+    expect(w.find('form').exists()).toBe(true)
+  })
+})

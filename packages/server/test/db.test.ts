@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { sql } from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { atomic } from '../src/db/atomic'
 import { migrateNode } from '../src/db/migrate'
@@ -16,6 +19,22 @@ describe.each(dialectsUnderTest())('db (%s)', (d) => {
     const db = await freshDb(d)
     const r = await db.selectFrom('counters').selectAll().execute()
     expect(r).toEqual([{ name: 'ticket_number', value: 0 }])
+  })
+
+  test('default category migration seeds once and only into an empty table', async () => {
+    const db = await freshDb(d)
+    const rows = await db.selectFrom('categories').selectAll().execute()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id: '00000000-0000-7000-8000-000000000001', active: 1 })
+    expect(Number(rows[0]?.createdAt)).toBeGreaterThan(1_600_000_000_000)
+    const text = readFileSync(join(migrationsDir(d), '0002_default_category.sql'), 'utf8')
+    const stmt = text
+      .split('\n')
+      .filter((l) => !l.startsWith('--'))
+      .join('\n')
+      .replace(/;\s*$/, '')
+    await sql.raw(stmt).execute(db)
+    expect(await db.selectFrom('categories').selectAll().execute()).toHaveLength(1)
   })
 
   test('atomic commits all queries', async () => {

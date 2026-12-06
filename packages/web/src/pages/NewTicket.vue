@@ -3,6 +3,7 @@ import { PRIORITIES } from '@sub2api-ticket/shared'
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
+import { auth } from '../auth'
 import { categories, loadCategories } from '../categories'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { useErrorText } from '../format'
@@ -26,11 +27,14 @@ const form = reactive({
 const showRelated = ref(false)
 const busy = ref(false)
 const error = ref('')
+/** True once the category list has loaded and is empty: nothing can be filed yet. */
+const noCategories = ref(false)
 
 onMounted(async () => {
   try {
     await loadCategories()
     form.categoryId ||= categories.value[0]?.id ?? ''
+    noCategories.value = categories.value.length === 0
   } catch (e) {
     error.value = errorText(e)
   }
@@ -73,7 +77,13 @@ async function submit() {
 <template>
   <section class="mx-auto max-w-3xl">
     <h1 class="mb-4 text-xl font-semibold">{{ $t('newTicket.title') }}</h1>
-    <form class="card space-y-4 p-5" @submit.prevent="submit">
+    <div v-if="noCategories" class="card space-y-3 p-5 text-center" data-test="no-categories">
+      <p>{{ $t('newTicket.noCategories') }}</p>
+      <RouterLink v-if="auth.role === 'admin'" to="/admin/categories" class="btn-primary">
+        {{ $t('newTicket.manageCategories') }}
+      </RouterLink>
+    </div>
+    <form v-else class="card space-y-4 p-5" @submit.prevent="submit">
       <p v-if="error" class="error-text">{{ error }}</p>
       <div class="grid gap-4 sm:grid-cols-2">
         <label class="block">

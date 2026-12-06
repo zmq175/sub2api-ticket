@@ -74,6 +74,8 @@ export default {
     model: 'Model',
     requestId: 'Request ID',
     occurredAt: 'Occurred at',
+    noCategories: 'No categories are available yet. Please contact an administrator',
+    manageCategories: 'Manage categories',
     submit: 'Submit ticket',
     submitting: 'Submitting…',
   },

@@ -164,6 +164,17 @@ describe('workers runtime (D1)', () => {
     expect(dtos.every((t) => t.requester.email !== '' && t.assignee !== null)).toBe(true)
   })
 
+  test('D1 migrations seed the default category', async () => {
+    const db = createD1Db(env.DB)
+    const row = await db
+      .selectFrom('categories')
+      .selectAll()
+      .where('id', '=', '00000000-0000-7000-8000-000000000001')
+      .executeTakeFirst()
+    expect(row).toMatchObject({ nameZh: '一般问题', nameEn: 'General', sort: 0, active: 1 })
+    expect(row?.createdAt).toBeGreaterThan(1_600_000_000_000)
+  })
+
   test('atomic on d1 is all-or-nothing', async () => {
     const db = createD1Db(env.DB)
     const ok = db.insertInto('counters').values({ name: 'x', value: 1 }).compile()

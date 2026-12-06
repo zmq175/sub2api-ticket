@@ -73,6 +73,8 @@ export default {
     model: '模型',
     requestId: '请求 ID',
     occurredAt: '发生时间',
+    noCategories: '暂无可选分类，请联系管理员',
+    manageCategories: '管理分类',
     submit: '提交工单',
     submitting: '提交中…',
   },
