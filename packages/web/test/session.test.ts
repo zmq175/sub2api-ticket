@@ -1,0 +1,65 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { bootstrapSession, SESSION_KEY } from '../src/session'
+
+const user = { id: 'u1', email: 'a@b.c', username: 'alice', role: 'user' }
+const exchangeResult = { session: 'sess', expiresAt: Date.now() + 3600_000, user }
+
+function setUrl(path: string) {
+  window.happyDOM.setURL(`http://localhost${path}`)
+}
+
+beforeEach(() => {
+  sessionStorage.clear()
+  document.documentElement.classList.remove('dark')
+})
+
+describe('bootstrapSession', () => {
+  it('exchanges token and scrubs URL', async () => {
+    setUrl('/?user_id=1&token=abc&theme=dark&lang=zh&ui_mode=embedded&src_host=x')
+    const api = vi.fn().mockResolvedValue(exchangeResult)
+    const res = await bootstrapSession(window.location, sessionStorage, api)
+    expect(res).toEqual({ user, role: 'user' })
+    expect(api).toHaveBeenCalledWith('/api/auth/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ token: 'abc' }),
+    })
+    expect(window.location.pathname + window.location.search).toBe(
+      '/?theme=dark&lang=zh&ui_mode=embedded',
+    )
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null')).toEqual(exchangeResult)
+  })
+
+  it('scrubs token even when exchange fails', async () => {
+    setUrl('/?token=bad&src_url=http%3A%2F%2Fx&user_id=2&lang=en')
+    const api = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('x'), { code: 'SUB2API_TOKEN_INVALID' }))
+    const res = await bootstrapSession(window.location, sessionStorage, api)
+    expect(res).toEqual({ error: 'EXCHANGE_FAILED', code: 'SUB2API_TOKEN_INVALID' })
+    expect(window.location.search).toBe('?lang=en')
+    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull()
+  })
+
+  it('reuses unexpired session without token', async () => {
+    setUrl('/?theme=light')
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(exchangeResult))
+    const api = vi.fn()
+    const res = await bootstrapSession(window.location, sessionStorage, api)
+    expect(res).toEqual({ user, role: 'user' })
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('ignores expired session', async () => {
+    setUrl('/')
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ ...exchangeResult, expiresAt: 1 }))
+    const res = await bootstrapSession(window.location, sessionStorage, vi.fn())
+    expect(res).toEqual({ error: 'NO_TOKEN' })
+  })
+
+  it('NO_TOKEN when nothing available', async () => {
+    setUrl('/')
+    const res = await bootstrapSession(window.location, sessionStorage, vi.fn())
+    expect(res).toEqual({ error: 'NO_TOKEN' })
+  })
+})
