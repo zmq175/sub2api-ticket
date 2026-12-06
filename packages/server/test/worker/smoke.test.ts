@@ -205,14 +205,17 @@ describe('workers runtime (D1)', () => {
     expect(r2.status).toBe(404)
   })
 
-  test.each(['/', '/agent/t/1'])('SPA html at %s carries security headers', async (p) => {
-    const r = await worker.fetch(new Request(`https://tickets.test${p}`), workerEnv, ctx)
-    expect(r.status).toBe(200)
-    expect(await r.text()).toContain('<title>spa</title>')
-    expect(r.headers.get('content-security-policy')).toContain(
-      'frame-ancestors https://sub2api.test',
-    )
-    expect(r.headers.get('referrer-policy')).toBe('no-referrer')
-    expect(r.headers.get('x-content-type-options')).toBe('nosniff')
-  })
+  test.each(['/', '/agent/t/1', '/assets/missing.png'])(
+    'SPA html at %s carries security headers',
+    async (p) => {
+      const r = await worker.fetch(new Request(`https://tickets.test${p}`), workerEnv, ctx)
+      expect(r.status).toBe(200)
+      expect(await r.text()).toContain('<title>spa</title>')
+      expect(r.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://sub2api.test',
+      )
+      expect(r.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(r.headers.get('x-content-type-options')).toBe('nosniff')
+    },
+  )
 })

@@ -15,9 +15,19 @@
   "assets": {
     "directory": "../web/dist",
     "not_found_handling": "single-page-application",
-    // Everything except hashed build output goes through the Worker so HTML gets security headers.
+    // Everything except hashed JS/CSS build output goes through the Worker so HTML gets security
+    // headers -- including the SPA fallback served for a missing /assets/* file.
     "binding": "ASSETS",
-    "run_worker_first": ["/*", "!/assets/*"]
+    "run_worker_first": ["/*", "!/assets/*.js", "!/assets/*.css"]
+  },
+  // Every page load arrives as `/?user_id=..&token=<sub2api token>` and now invokes the Worker.
+  // The sub2api token must never be logged: invocation logs (which record the request URL) are off
+  // and query strings are redacted from any remaining logs and traces. Application logs written by
+  // the app's own logger are redacted in code.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "invocation_logs": false }
   },
   "d1_databases": [
     {
