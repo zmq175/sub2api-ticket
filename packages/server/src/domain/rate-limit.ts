@@ -80,3 +80,41 @@ export async function refundQuota(
     .where('windowStart', '=', windowStart)
     .execute()
 }
+
+/**
+ * Longest window any limiter uses (daily upload quotas). A row whose window started at least
+ * this long ago has ended for every limiter. Raise it if a longer window is ever added.
+ */
+export const RATE_LIMIT_MAX_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Deletes rate-limit rows whose window has ended (`window_start <= now - max window`, the same
+ * expiry test the limiters use), at most `batchSize * maxBatches` per run. Keys include
+ * client-chosen values (per-IP limits), so without this the table would only grow.
+ * Batched by key subquery: no DELETE ... LIMIT, so it runs on SQLite, PostgreSQL and D1.
+ */
+export async function sweepRateLimits(
+  db: Db,
+  now: number,
+  batchSize = 1000,
+  maxBatches = 10,
+): Promise<{ deleted: number }> {
+  const cutoff = now - RATE_LIMIT_MAX_WINDOW_MS
+  let deleted = 0
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await db
+      .deleteFrom('rateLimits')
+      .where('key', 'in', (qb) =>
+        qb
+          .selectFrom('rateLimits')
+          .select('key')
+          .where('windowStart', '<=', cutoff)
+          .limit(batchSize),
+      )
+      .executeTakeFirst()
+    const n = Number(res.numDeletedRows)
+    deleted += n
+    if (n < batchSize) break
+  }
+  return { deleted }
+}

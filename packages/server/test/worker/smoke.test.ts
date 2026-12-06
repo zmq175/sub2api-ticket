@@ -38,6 +38,7 @@ describe('workers runtime (D1)', () => {
       storage: createMemoryStore(),
       mailCapabilities: NODE_MAIL_CAPABILITIES,
       mail: {},
+      clientIpSource: 'cf-connecting-ip',
     })
     const login = async (id: number, email: string, role = 'user') => {
       sub2api.addUser({ token: `tok-${id}`, id, email, role })
@@ -102,6 +103,7 @@ describe('workers runtime (D1)', () => {
       storage: createMemoryStore(),
       mailCapabilities: NODE_MAIL_CAPABILITIES,
       mail: {},
+      clientIpSource: 'cf-connecting-ip',
     })
     const login = async (id: number, email: string, role = 'user') => {
       sub2api.addUser({ token: `tok-${id}`, id, email, role })
@@ -184,6 +186,7 @@ describe('workers runtime (D1)', () => {
       storage: createMemoryStore(),
       mailCapabilities: NODE_MAIL_CAPABILITIES,
       mail: {},
+      clientIpSource: 'cf-connecting-ip',
     })
     sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
     const ex = await app.request('/api/auth/exchange', {
@@ -397,6 +400,21 @@ describe('workers runtime (D1)', () => {
       ctx,
     )
     expect(bad.status).toBe(403)
+  })
+
+  test('Workers key the unsubscribe rate limit on cf-connecting-ip', async () => {
+    const send = (cf: string, xff: string) =>
+      worker.fetch(
+        new Request('https://tickets.test/unsubscribe?t=bad', {
+          method: 'POST',
+          headers: { 'cf-connecting-ip': cf, 'x-forwarded-for': xff },
+        }),
+        workerEnv,
+        ctx,
+      )
+    for (let i = 0; i < 30; i++) expect((await send('192.0.2.77', `3.0.0.${i}`)).status).toBe(403)
+    expect((await send('192.0.2.77', '3.0.0.99')).status).toBe(429)
+    expect((await send('192.0.2.78', '3.0.0.99')).status).toBe(403)
   })
 
   test.each(['/', '/agent/t/1', '/assets/missing.png'])(

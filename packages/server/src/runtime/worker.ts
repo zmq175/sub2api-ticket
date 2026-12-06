@@ -76,6 +76,7 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
       resend: true,
     },
     mail: createWorkerMail(env),
+    clientIpSource: 'cf-connecting-ip',
   }
   cached = { env, app: createApp(deps), deps }
   return cached

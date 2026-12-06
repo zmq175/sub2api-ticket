@@ -117,6 +117,7 @@ export async function startNodeServer(
       storage,
       mailCapabilities: NODE_MAIL_CAPABILITIES,
       mail: { connect: connectNode },
+      clientIpSource: env.TRUST_PROXY ? 'x-forwarded-for' : 'socket',
     }
     const api = createApp(deps)
 

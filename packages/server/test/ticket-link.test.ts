@@ -188,6 +188,15 @@ describe('unsubscribe tokens', () => {
   })
 })
 
+describe('strict decoding', () => {
+  test('a BOM-prefixed token is not the canonical token', async () => {
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: NOW + LINK_TTL_MS })
+    const t = await signUnsubscribe(SECRET, U_1, 'replies')
+    expect(await verifyTicketLink(SECRET, enc(`\uFEFF${dec(k)}`), NOW)).toBeNull()
+    expect(await verifyUnsubscribe(SECRET, enc(`\uFEFF${dec(t)}`))).toBeNull()
+  })
+})
+
 describe('key separation', () => {
   test('a link code is not an unsubscribe token, and the reverse', async () => {
     const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: NOW + LINK_TTL_MS })

@@ -171,23 +171,60 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
     expect(await j(await prefsOf(c, c.user))).toEqual({ replies: true })
   })
 
-  test('both endpoints are rate limited per client IP', async () => {
+  test('both endpoints are rate limited per client IP (Node: socket address)', async () => {
     const c = await setup()
     const t = await signUnsubscribe(secret(c), c.user.userId, 'replies')
-    for (let i = 0; i < 15; i++) expect((await apiUnsub(c, t, '198.51.100.7')).status).toBe(200)
-    for (let i = 0; i < 15; i++) expect((await oneClick(c, t, '198.51.100.7')).status).toBe(200)
-    const limited = await apiUnsub(c, t, '198.51.100.7')
+    // Rotating every client-controlled header must not open a new bucket.
+    const spoof = (i: number) => ({
+      'cf-connecting-ip': `1.0.0.${i}`,
+      'x-real-ip': `2.0.0.${i}`,
+      'x-forwarded-for': `3.0.0.${i}`,
+    })
+    const from = (socket: string) => ({ incoming: { socket: { remoteAddress: socket } } })
+    const api = (socket: string, i: number, token = t) =>
+      c.app.request(
+        '/api/unsubscribe',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...spoof(i) },
+          body: JSON.stringify({ t: token }),
+        },
+        from(socket),
+      )
+    const form = (socket: string, i: number) =>
+      c.app.request(`/unsubscribe?t=${t}`, { method: 'POST', headers: spoof(i) }, from(socket))
+
+    for (let i = 0; i < 15; i++) expect((await api('198.51.100.7', i)).status).toBe(200)
+    for (let i = 15; i < 30; i++) expect((await form('198.51.100.7', i)).status).toBe(200)
+    const limited = await api('198.51.100.7', 31)
     expect(limited.status).toBe(429)
     expect((await j(limited)).error.code).toBe('RATE_LIMITED')
-    const limitedForm = await oneClick(c, t, '198.51.100.7')
+    const limitedForm = await form('198.51.100.7', 32)
     expect(limitedForm.status).toBe(429)
     expect(limitedForm.headers.get('content-type')).toContain('text/plain')
     // invalid tokens count too (no free guessing)
-    expect((await apiUnsub(c, 'garbage', '198.51.100.7')).status).toBe(429)
+    expect((await api('198.51.100.7', 33, 'garbage')).status).toBe(429)
     // another client is unaffected
-    expect((await apiUnsub(c, t, '198.51.100.8')).status).toBe(200)
+    expect((await api('198.51.100.8', 0)).status).toBe(200)
     // the window resets
     c.advance(60_000)
-    expect((await apiUnsub(c, t, '198.51.100.7')).status).toBe(200)
+    expect((await api('198.51.100.7', 0)).status).toBe(200)
+  })
+
+  test('TRUST_PROXY: keyed by the rightmost X-Forwarded-For hop', async () => {
+    const c = await createTestContext({ dialect: d, clientIpSource: 'x-forwarded-for' })
+    const user = await loginAs(c, { id: 10, email: 'u@x.com' })
+    const t = await signUnsubscribe(secret(c), user.userId, 'replies')
+    const send = (xff: string, cf = '9.9.9.9') =>
+      c.app.request(
+        `/unsubscribe?t=${t}`,
+        { method: 'POST', headers: { 'x-forwarded-for': xff, 'cf-connecting-ip': cf } },
+        { incoming: { socket: { remoteAddress: '127.0.0.1' } } },
+      )
+    // client-chosen left hops and cf-connecting-ip vary; the proxy-appended hop is the key
+    for (let i = 0; i < 30; i++)
+      expect((await send(`6.6.6.${i}, 203.0.113.5`, `8.8.8.${i}`)).status).toBe(200)
+    expect((await send('7.7.7.7, 203.0.113.5')).status).toBe(429)
+    expect((await send('7.7.7.7, 203.0.113.6')).status).toBe(200)
   })
 })

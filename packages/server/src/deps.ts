@@ -2,6 +2,7 @@ import type { Db, Dialect } from './db/schema'
 import type { Env } from './env'
 import type { Logger } from './logging/logger'
 import type { SmtpConnect } from './mail/smtp'
+import type { ClientIpSource } from './security/client-ip'
 import type { BlobStore } from './storage/types'
 
 export interface MailCapabilities {
@@ -48,4 +49,6 @@ export interface AppDeps {
   storage: BlobStore
   mailCapabilities: MailCapabilities
   mail: MailDeps
+  /** Fixed per runtime: Workers `cf-connecting-ip`; Node `socket`, or `x-forwarded-for` with TRUST_PROXY. */
+  clientIpSource: ClientIpSource
 }

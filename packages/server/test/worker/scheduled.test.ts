@@ -30,6 +30,11 @@ describe('worker scheduled()', () => {
     )
       .bind(id, 'u1', key, 'image/png', 3, now - 49 * 3600 * 1000)
       .run()
+    await env.DB.prepare(
+      'INSERT INTO rate_limits (key, window_start, count) VALUES (?,?,?), (?,?,?)',
+    )
+      .bind('stale', now - 25 * 3600 * 1000, 1, 'live', now - 1000, 1)
+      .run()
 
     const ctx = createExecutionContext()
     await worker.scheduled(
@@ -43,5 +48,11 @@ describe('worker scheduled()', () => {
     expect(
       await env.DB.prepare('SELECT id FROM attachments WHERE id = ?').bind(id).first(),
     ).toBeNull()
+    // rate_limits sweep on D1: ended windows go, live ones stay
+    const keys = await env.DB.prepare('SELECT key FROM rate_limits ORDER BY key').all<{
+      key: string
+    }>()
+    expect(keys.results.map((r) => r.key)).toContain('live')
+    expect(keys.results.map((r) => r.key)).not.toContain('stale')
   })
 })

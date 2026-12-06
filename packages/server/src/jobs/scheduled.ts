@@ -2,6 +2,7 @@
 
 import type { AppDeps } from '../deps'
 import { purgeOrphanAttachments } from '../domain/attachments'
+import { sweepRateLimits } from '../domain/rate-limit'
 
 export interface Job {
   name: string
@@ -12,6 +13,7 @@ export interface Job {
 /** Append new periodic jobs here. */
 export const jobs: Job[] = [
   { name: 'purgeOrphanAttachments', run: (d) => purgeOrphanAttachments(d) },
+  { name: 'sweepRateLimits', run: (d) => sweepRateLimits(d.db, d.now()) },
 ]
 
 /** Runs every job in turn; a failing job is logged and never stops the others. */

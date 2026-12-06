@@ -37,6 +37,7 @@ import {
   validateTemplate,
 } from '../mail/templates'
 import { createTransport, TransportUnavailableError } from '../mail/transports'
+import { clientIp } from '../security/client-ip'
 import { type UnsubscribePref, verifyUnsubscribe } from '../security/ticket-link'
 
 const TEST_SENDS_PER_MINUTE = 5
@@ -47,23 +48,6 @@ const MINUTE = 60_000
 const UnsubscribeBody = z.object({ t: z.string() })
 
 /**
- * Best-effort client address for rate-limit keys. On Workers `cf-connecting-ip` is set by
- * Cloudflare; on Node behind a proxy `x-real-ip` / the last `x-forwarded-for` hop is what the
- * proxy appended; otherwise the socket address. Not an authentication signal.
- */
-function clientIp(c: Context): string {
-  const h = (name: string) => c.req.header(name)?.trim()
-  const xff = h('x-forwarded-for')
-    ?.split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
-    ?.incoming?.socket?.remoteAddress
-  const ip = h('cf-connecting-ip') || h('x-real-ip') || xff?.at(-1) || socket || 'unknown'
-  return ip.slice(0, 64)
-}
-
-/**
  * Verifies a signed unsubscribe token and turns its pref off (idempotent). Any of the four prefs
  * is accepted for any user (see setPref); a valid token for a user that no longer exists is
  * accepted without writing. Throws 429 RATE_LIMITED or 403 LINK_INVALID.
@@ -72,7 +56,7 @@ async function unsubscribe(deps: AppDeps, c: Context, t: string): Promise<Unsubs
   await checkRateLimit(
     deps.db,
     deps.dialect,
-    `unsubscribe:${clientIp(c)}`,
+    `unsubscribe:${clientIp(c, deps.clientIpSource)}`,
     UNSUBSCRIBES_PER_MINUTE,
     MINUTE,
     deps.now(),

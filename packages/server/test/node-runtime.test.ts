@@ -87,6 +87,26 @@ describe('node runtime', () => {
     }
   })
 
+  test('unsubscribe rate limit keys on the socket: spoofed IP headers do not reset it', async () => {
+    // own database: other tests here also POST from 127.0.0.1 within the same minute
+    const s = await startNodeServer(env(join(dir, 'ratelimit.db')), { webDist })
+    try {
+      const send = (i: number) =>
+        fetch(`${s.url}/unsubscribe?t=bad`, {
+          method: 'POST',
+          headers: {
+            'cf-connecting-ip': `1.0.0.${i}`,
+            'x-real-ip': `2.0.0.${i}`,
+            'x-forwarded-for': `3.0.0.${i}`,
+          },
+        })
+      for (let i = 0; i < 30; i++) expect((await send(i)).status).toBe(403)
+      expect((await send(99)).status).toBe(429)
+    } finally {
+      await s.close()
+    }
+  })
+
   test('unknown /api path stays JSON 404, never the SPA shell', async () => {
     const s = await startNodeServer(env(dbPath), { webDist })
     try {

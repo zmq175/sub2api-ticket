@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
 import { purgeOrphanAttachments } from '../src/domain/attachments'
+import { sweepRateLimits } from '../src/domain/rate-limit'
 import { uuidv7 } from '../src/ids'
 import { runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
 import { createMemoryStore } from '../src/storage/memory'
@@ -149,6 +150,41 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     })
     expect(await rowExists(c, a.id)).toBe(false)
     expect(await rowExists(c, b.id)).toBe(true)
+  })
+
+  test('sweepRateLimits removes ended windows, keeps live ones, in bounded batches', async () => {
+    const c = await createTestContext({ dialect: d })
+    const now = c.deps.now()
+    const DAY = 24 * HOUR
+    const rows = [
+      { key: 'old-1', windowStart: now - DAY - 1, count: 3 },
+      { key: 'old-2', windowStart: now - 3 * DAY, count: 1 },
+      { key: 'edge', windowStart: now - DAY, count: 1 }, // ended exactly now
+      { key: 'live-day', windowStart: now - DAY + 1, count: 1 }, // a daily quota still running
+      { key: 'live-min', windowStart: now - 1000, count: 30 },
+    ]
+    await c.db.insertInto('rateLimits').values(rows).execute()
+    expect(await sweepRateLimits(c.db, now, 2)).toEqual({ deleted: 3 })
+    const left = await c.db.selectFrom('rateLimits').select('key').orderBy('key').execute()
+    expect(left.map((r) => r.key)).toEqual(['live-day', 'live-min'])
+
+    // never more than batchSize * maxBatches per run
+    await c.db
+      .insertInto('rateLimits')
+      .values(Array.from({ length: 7 }, (_, i) => ({ key: `x${i}`, windowStart: 0, count: 1 })))
+      .execute()
+    expect(await sweepRateLimits(c.db, now, 2, 3)).toEqual({ deleted: 6 })
+    expect(await sweepRateLimits(c.db, now, 2, 3)).toEqual({ deleted: 1 })
+  })
+
+  test('the default job list sweeps rate_limits', async () => {
+    const c = await createTestContext({ dialect: d })
+    await c.db.insertInto('rateLimits').values({ key: 'k', windowStart: 0, count: 1 }).execute()
+    await runScheduledJobs(c.deps)
+    expect(await c.db.selectFrom('rateLimits').selectAll().execute()).toEqual([])
+    expect(c.logs.some((l) => l.includes('sweepRateLimits') && l.includes('"deleted":1'))).toBe(
+      true,
+    )
   })
 
   test('runScheduledJobs purges and logs the job', async () => {

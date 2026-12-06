@@ -11,6 +11,7 @@ import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
 import { connectNode } from '../src/mail/socket-node'
+import type { ClientIpSource } from '../src/security/client-ip'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import { createFakeSub2api } from './fake-sub2api'
@@ -73,12 +74,15 @@ export async function createTestContext({
   storage,
   mailCapabilities,
   mail,
+  clientIpSource = 'socket',
 }: {
   dialect: Dialect
   storage?: BlobStore
   mailCapabilities?: MailCapabilities
   /** Defaults to the Node SMTP socket; pass `cloudflareSend` to fake the Cloudflare binding. */
   mail?: Partial<MailDeps>
+  /** Defaults to the Node default (`socket`). */
+  clientIpSource?: ClientIpSource
 }) {
   const db = await freshDb(dialect)
   const logs: string[] = []
@@ -100,6 +104,7 @@ export async function createTestContext({
     storage: storage ?? createMemoryStore(),
     mailCapabilities: mailCapabilities ?? NODE_MAIL_CAPABILITIES,
     mail: { connect: connectNode, ...mail },
+    clientIpSource,
   }
   return {
     app: createApp(deps),

@@ -74,7 +74,8 @@ function decodeSegments(token: unknown, n: number): string[] | null {
   if (!bytes) return null
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+    // ignoreBOM: keep a leading U+FEFF so it fails the segment checks (no malleable variants).
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     return null
   }

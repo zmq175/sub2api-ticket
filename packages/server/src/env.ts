@@ -2,13 +2,14 @@ import { z } from 'zod'
 
 const httpUrl = z.url({ protocol: /^https?$/ })
 
-const boolFlag = z.preprocess(
-  (v) => (v === '' ? undefined : v),
-  z
-    .enum(['true', 'false', '1', '0'])
-    .default('true')
-    .transform((v) => v === 'true' || v === '1'),
-)
+const boolFlag = (dflt: 'true' | 'false') =>
+  z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .enum(['true', 'false', '1', '0'])
+      .default(dflt)
+      .transform((v) => v === 'true' || v === '1'),
+  )
 
 const emptyToUndef = (v: unknown) => (v === '' ? undefined : v)
 
@@ -26,7 +27,7 @@ const schema = z.object({
   S3_ACCESS_KEY_ID: z.preprocess(emptyToUndef, z.string().optional()),
   S3_SECRET_ACCESS_KEY: z.preprocess(emptyToUndef, z.string().optional()),
   S3_REGION: z.preprocess(emptyToUndef, z.string().default('auto')),
-  S3_FORCE_PATH_STYLE: boolFlag,
+  S3_FORCE_PATH_STYLE: boolFlag('true'),
   PORT: z.preprocess(emptyToUndef, z.coerce.number().int().min(1).max(65535).default(8080)),
   BOOTSTRAP_ADMIN_EMAILS: z
     .string()
@@ -37,6 +38,8 @@ const schema = z.object({
         .map((e) => e.trim().toLowerCase())
         .filter(Boolean),
     ),
+  /** Node only: behind a reverse proxy, key per-IP limits on the rightmost X-Forwarded-For hop. */
+  TRUST_PROXY: boolFlag('false'),
   LOG_LEVEL: z.preprocess(emptyToUndef, z.enum(['debug', 'info', 'warn', 'error']).default('info')),
 })
 
