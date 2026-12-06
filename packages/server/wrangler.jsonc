@@ -1,0 +1,32 @@
+// Cloudflare Workers deployment template.
+//
+// Before deploying:
+//   1. `wrangler d1 create sub2api-ticket` and paste the returned id into `database_id`
+//      (REPLACE_WITH_YOUR_D1_DATABASE_ID is a placeholder, not a valid id).
+//   2. Set `vars.SUB2API_BASE_URL` (your sub2api instance) and `vars.PUBLIC_URL` (this app's public URL).
+//   3. `wrangler secret put APP_SECRET` (at least 32 random characters). Never put it in this file.
+//   4. `pnpm --filter @sub2api-ticket/server deploy:cf` (builds web, applies D1 migrations, deploys).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sub2api-ticket",
+  "main": "src/runtime/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/healthz"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sub2api-ticket",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations/sqlite"
+    }
+  ],
+  "vars": {
+    "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
+    "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com"
+  }
+}
