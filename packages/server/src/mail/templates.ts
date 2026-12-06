@@ -6,7 +6,7 @@ import {
   type TemplateKind,
   type TemplatePut,
 } from '@sub2api-ticket/shared'
-import { Marked } from 'marked'
+import { Marked, type Token, type Tokens } from 'marked'
 import { atomic } from '../db/atomic'
 import type { Db } from '../db/schema'
 import type { AppDeps } from '../deps'
@@ -171,6 +171,122 @@ const md = new Marked({
   },
 })
 
+// ---------------------------------------------------------------- text/plain
+
+/** `label: url`, or the bare url when the label is the url (or empty); non-http links keep only
+ *  their label, as in the HTML part. */
+function linkText(label: string, href: string): string {
+  if (!isHttp(href)) return label
+  const l = label.trim()
+  return !l || l === href.trim() ? href : `${l}: ${href}`
+}
+
+function inlineText(tokens: Token[] | undefined): string {
+  let out = ''
+  for (const t of tokens ?? []) {
+    switch (t.type) {
+      case 'br':
+        out += '\n'
+        break
+      case 'link':
+        out += linkText(inlineText((t as Tokens.Link).tokens), (t as Tokens.Link).href)
+        break
+      case 'image':
+        out += linkText((t as Tokens.Image).text, (t as Tokens.Image).href)
+        break
+      default: {
+        // strong, em, del, text with children: just their text; escape, codespan, html, text:
+        // their literal text (values were Markdown-escaped, so this gives them back verbatim).
+        const children = (t as { tokens?: Token[] }).tokens
+        out += children ? inlineText(children) : 'text' in t ? String(t.text) : t.raw
+      }
+    }
+  }
+  return out
+}
+
+const prefixLines = (s: string, first: string, rest: string) =>
+  s
+    .split('\n')
+    .map((l, i) => (i === 0 ? first : rest) + l)
+    .join('\n')
+
+function blockTexts(tokens: Token[]): string[] {
+  const blocks: string[] = []
+  for (const t of tokens) {
+    switch (t.type) {
+      case 'space':
+      case 'def':
+        break
+      case 'paragraph':
+      case 'heading':
+        blocks.push(inlineText((t as Tokens.Paragraph).tokens))
+        break
+      case 'text':
+        blocks.push((t as Tokens.Text).tokens ? inlineText((t as Tokens.Text).tokens) : t.text)
+        break
+      case 'blockquote': {
+        const inner = blockTexts((t as Tokens.Blockquote).tokens).join('\n\n')
+        blocks.push(
+          inner
+            .split('\n')
+            .map((l) => (l ? `> ${l}` : '>'))
+            .join('\n'),
+        )
+        break
+      }
+      case 'list': {
+        const list = t as Tokens.List
+        const start = typeof list.start === 'number' ? list.start : 1
+        blocks.push(
+          list.items
+            .map((item, i) => {
+              const marker = list.ordered ? `${start + i}. ` : '- '
+              const body = blockTexts(item.tokens).join('\n')
+              return prefixLines(body, marker, ' '.repeat(marker.length))
+            })
+            .join('\n'),
+        )
+        break
+      }
+      case 'code':
+        blocks.push((t as Tokens.Code).text)
+        break
+      case 'hr':
+        blocks.push('---')
+        break
+      case 'table': {
+        const tb = t as Tokens.Table
+        blocks.push(
+          [tb.header, ...tb.rows]
+            .map((row) => row.map((cell) => inlineText(cell.tokens)).join(' | '))
+            .join('\n'),
+        )
+        break
+      }
+      default: {
+        const children = (t as { tokens?: Token[] }).tokens
+        blocks.push(children ? inlineText(children) : 'text' in t ? String(t.text) : t.raw)
+      }
+    }
+  }
+  return blocks
+}
+
+/**
+ * text/plain from the same (escaped) Markdown the HTML part is rendered from: template markup is
+ * dropped (`**`, `_`, `#`, `[text](url)` → `text: url`), lists keep `- ` / `1. `, quotes keep `> `,
+ * and values come back exactly as given (their Markdown escapes resolve to the literal characters,
+ * nothing is HTML-escaped).
+ */
+export function markdownToText(markdown: string): string {
+  return blockTexts(md.lexer(markdown))
+    .join('\n\n')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 /** A server-built absolute URL, substituted as-is (checked by renderTemplate). */
 const RAW_VARS = new Set(['link'])
 
@@ -221,6 +337,7 @@ export function renderTemplate(
     )
   }
   const items = opts.updateItems ?? []
+  // Digest lines in the subject (never used by the defaults) stay literal text.
   const updatesText = items.map(textListItem).join('\n')
   const subject = substitute(subjectTpl, vars, (n, v) =>
     flattenValue(n === 'updates' ? updatesText : v),
@@ -228,16 +345,13 @@ export function renderTemplate(
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .trim()
   const updatesMd = items.map(markdownListItem).join('\n')
-  const text = substitute(bodyTpl, vars, (n, v) =>
-    n === 'updates' ? updatesText : RAW_VARS.has(n) ? v : flattenValue(v),
-  )
   const markdown = substitute(bodyTpl, vars, (n, v) =>
     n === 'updates' ? updatesMd : RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
   )
   const bodyHtml = md.parse(markdown, { async: false })
   return {
     subject,
-    text,
+    text: markdownToText(markdown),
     html: layout(vars['site.name'] ?? '', bodyHtml, opts.locale ?? 'zh'),
   }
 }

@@ -400,6 +400,8 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     const mail = must((await c.mailsTo(c.user.userId))[0])
     expect(mail.kind).toBe('digest')
     expect(mail.textBody).toContain('- agent · replied: with words')
+    expect(mail.textBody).not.toMatch(/\*\*|\]\(/)
+    expect(mail.textBody).toMatch(/: https:\/\/tickets\.test\/t\/\d+\?k=/)
     expect(mail.textBody).toContain('- agent · replied: (attachments only)')
   })
 
@@ -607,6 +609,8 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(quoted.htmlBody).toContain('<blockquote>')
     expect(quoted.htmlBody).toContain('Fixed it: cleared the cache')
     expect(quoted.textBody).not.toContain('(attachments only)')
+    expect(quoted.textBody).not.toMatch(/\*\*|\]\(/)
+    expect(quoted.textBody).toMatch(/: https:\/\/tickets\.test\/t\/\d+\?k=/)
 
     const b = await c.create('Patch resolve')
     await coalesceNotifications(c.deps)

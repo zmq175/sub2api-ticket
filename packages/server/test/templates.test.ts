@@ -280,6 +280,68 @@ describe('renderTemplate', () => {
     }
   })
 
+  test('text/plain is the rendered Markdown as plain text, without template markup', () => {
+    const out = renderTemplate(
+      {
+        subject: 's',
+        body: [
+          '# Heading {{ticket.no}}',
+          '',
+          'Hi **{{recipient.name}}**, _see_ `code`',
+          'second line',
+          '',
+          '> {{reply.excerpt}}',
+          '',
+          '- one **b**',
+          '- two',
+          '',
+          '1. first',
+          '',
+          '[View ticket]({{link}}) · [{{link}}]({{link}}) · [ftp](ftp://x.y) · ![logo](https://x.com/l.png)',
+        ].join('\n'),
+      },
+      { ...baseVars, 'recipient.name': 'A*n_n', 'reply.excerpt': 'a [b](c) **d** <i>' },
+      { kind: 'agent_replied' },
+    )
+    expect(out.text).toBe(
+      [
+        'Heading #000123',
+        '',
+        'Hi A*n_n, see code',
+        'second line',
+        '',
+        '> a [b](c) **d** <i>',
+        '',
+        '- one b',
+        '- two',
+        '',
+        '1. first',
+        '',
+        'View ticket: https://x.com/t/123 · https://x.com/t/123 · ftp · logo: https://x.com/l.png',
+      ].join('\n'),
+    )
+    // HTML escaping is unchanged
+    expect(out.html).toContain('a [b](c) **d** &lt;i&gt;')
+  })
+
+  test('default templates: no ** or ]( in text/plain, the link stays a plain URL', () => {
+    for (const kind of TEMPLATE_KINDS) {
+      for (const locale of LOCALES) {
+        const vars = sampleVars(kind, locale)
+        const out = renderTemplate(DEFAULT_TEMPLATES[kind][locale], vars, {
+          kind,
+          locale,
+          updateItems: sampleUpdates(locale),
+        })
+        expect(out.text, `${kind}/${locale}`).not.toContain('**')
+        expect(out.text, `${kind}/${locale}`).not.toContain('](')
+        expect(out.text, `${kind}/${locale}`).not.toMatch(/^#/m)
+        if (kind !== 'test') expect(out.text).toContain(`: ${vars.link}`)
+        if (kind === 'digest') expect(out.text).toMatch(/^- /m)
+      }
+    }
+  })
+
   test('every default template renders with sample vars in both locales', () => {
     for (const kind of TEMPLATE_KINDS) {
       for (const locale of LOCALES) {
