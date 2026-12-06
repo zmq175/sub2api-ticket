@@ -1,5 +1,5 @@
 // No Node-only imports: this file is also used by the Cloudflare Workers tests.
-export type FakeMode = 'ok' | 'timeout' | 'html' | '500'
+export type FakeMode = 'ok' | 'timeout' | 'html' | '500' | 'redirect'
 
 interface FakeUser {
   id: number
@@ -35,6 +35,10 @@ export function createFakeSub2api() {
         status: 200,
         headers: { 'content-type': 'text/html' },
       })
+    }
+    if (current === 'redirect') {
+      // Like a real server: answers 302; a follow-capable client would then call the other origin.
+      return new Response(null, { status: 302, headers: { location: 'https://evil.test/profile' } })
     }
     if (current === '500') return json(500, { code: 500, message: 'boom' })
     const url = new URL(req.url)

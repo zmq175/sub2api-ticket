@@ -36,12 +36,14 @@ export async function fetchProfile(
         res = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/v1/user/profile`, {
           method: 'GET',
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          redirect: 'manual', // never follow: identity must come only from SUB2API_BASE_URL
           signal: ctrl.signal,
         })
       } catch {
         throw unavailable()
       }
       if (res.status === 401 || res.status === 403) throw invalid()
+      // 3xx, opaqueredirect (status 0, ok=false) and 5xx all land here.
       if (res.status >= 500 || !res.ok) throw unavailable()
       let body: unknown
       try {

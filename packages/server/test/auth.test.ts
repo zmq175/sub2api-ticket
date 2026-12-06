@@ -67,6 +67,16 @@ describe.each(dialectsUnderTest())('auth (%s)', (d) => {
     expect((await j(res)).error.code).toBe('SUB2API_UNAVAILABLE')
   })
 
+  test('sub2api redirect is not followed → 502, token not forwarded', async () => {
+    const { app, sub2api } = await ctx()
+    sub2api.mode('redirect')
+    const res = await post(app, 'tok1')
+    expect(res.status).toBe(502)
+    expect((await j(res)).error.code).toBe('SUB2API_UNAVAILABLE')
+    expect(sub2api.calls).toHaveLength(1)
+    expect((sub2api.calls[0] as Request).redirect).toBe('manual')
+  })
+
   test('sub2api timeout → 502 within 6s', async () => {
     vi.useFakeTimers()
     const { app, sub2api } = await ctx()
