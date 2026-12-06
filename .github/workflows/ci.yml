@@ -133,12 +133,14 @@ jobs:
         run: |
           docker compose up -d --no-build
           for i in $(seq 1 30); do
-            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            body=$(curl -fsS http://localhost:8080/healthz) && ok=1 && break
             sleep 2
           done
           docker compose ps
           docker compose logs app
           test "${ok:-0}" = 1
+          echo "$body"
+          echo "$body" | grep '"storage":true'
           # SPA deep link carries the framing policy
           curl -fsSI http://localhost:8080/agent/t/1 | grep -i "frame-ancestors https://sub2api.example.com"
       - name: SQLite compose teardown
@@ -148,11 +150,13 @@ jobs:
         run: |
           docker compose -f docker-compose.postgres.yml up -d --no-build
           for i in $(seq 1 30); do
-            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            body=$(curl -fsS http://localhost:8080/healthz) && ok=1 && break
             sleep 2
           done
           docker compose -f docker-compose.postgres.yml logs app
           test "${ok:-0}" = 1
+          echo "$body"
+          echo "$body" | grep '"storage":true'
       - name: PostgreSQL compose teardown
         if: always()
         run: docker compose -f docker-compose.postgres.yml down -v

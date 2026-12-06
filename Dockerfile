@@ -32,6 +32,7 @@ FROM node:24-slim AS runtime
 ENV NODE_ENV=production \
     DB_DRIVER=sqlite \
     SQLITE_PATH=/data/tickets.db \
+    STORAGE_DRIVER=local \
     STORAGE_DIR=/data/attachments \
     PORT=8080 \
     WEB_DIST=/app/web
@@ -40,6 +41,7 @@ COPY --from=build /prod/node_modules ./node_modules
 COPY --from=build /app/packages/server/dist ./dist
 COPY --from=build /app/packages/server/migrations ./migrations
 COPY --from=build /app/packages/web/dist ./web
+# Attachments live under /data next to the database, so one volume (and its backup) covers both.
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 USER node
