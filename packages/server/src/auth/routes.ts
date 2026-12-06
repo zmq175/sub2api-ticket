@@ -1,7 +1,7 @@
 import { ExchangeBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import type { AppDeps } from '../deps'
-import { resolveRole, upsertUserFromProfile } from '../domain/users'
+import { bindPendingMember, resolveRole, upsertUserFromProfile } from '../domain/users'
 import { AppError } from '../errors'
 import { fetchProfile, Sub2apiUnavailableError } from '../integrations/sub2api'
 import { requireAuth } from './middleware'
@@ -27,6 +27,7 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     }
     const user = await upsertUserFromProfile(deps.db, profile, deps.now())
     if (user.status !== 'active') throw new AppError(403, 'USER_DISABLED', 'Account is disabled')
+    await bindPendingMember(deps.db, user)
     const role = await resolveRole(deps.db, user, deps.env.BOOTSTRAP_ADMIN_EMAILS)
     const { token: session, expiresAt } = await signSession(
       deps.env.APP_SECRET,

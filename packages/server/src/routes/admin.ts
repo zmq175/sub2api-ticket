@@ -1,0 +1,57 @@
+import { CategoryBody, TeamMemberBody } from '@sub2api-ticket/shared'
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { requireAuth, requireRole } from '../auth/middleware'
+import type { AppDeps } from '../deps'
+import { createCategory, listCategories, updateCategory } from '../domain/categories'
+import { addMember, listTeam, removeMember, updateMember } from '../domain/team'
+
+const TeamPatchBody = z.object({
+  role: z.enum(['agent', 'admin']).optional(),
+  active: z.boolean().optional(),
+})
+
+// Built from explicit fields: `.partial()` on CategoryBody would re-apply its defaults.
+const CategoryPatchBody = z.object({
+  nameZh: CategoryBody.shape.nameZh.optional(),
+  nameEn: CategoryBody.shape.nameEn.optional(),
+  descriptionZh: z.string().optional(),
+  descriptionEn: z.string().optional(),
+  sort: z.number().int().optional(),
+  active: z.boolean().optional(),
+})
+
+export function registerAdminRoutes(api: Hono, deps: AppDeps): void {
+  const auth = requireAuth(deps)
+  const admin = requireRole('admin')
+
+  api.get('/admin/team', auth, admin, async (c) => c.json(await listTeam(deps.db)))
+  api.post('/admin/team', auth, admin, async (c) => {
+    const body = TeamMemberBody.parse(await c.req.json())
+    return c.json(await addMember(deps, c.get('user').id, body), 201)
+  })
+  api.patch('/admin/team/:id', auth, admin, async (c) => {
+    const body = TeamPatchBody.parse(await c.req.json())
+    return c.json(await updateMember(deps, c.get('user').id, c.req.param('id'), body))
+  })
+  api.delete('/admin/team/:id', auth, admin, async (c) => {
+    await removeMember(deps, c.get('user').id, c.req.param('id'))
+    return c.json({ ok: true })
+  })
+
+  api.get('/admin/categories', auth, admin, async (c) =>
+    c.json(await listCategories(deps.db, { activeOnly: false })),
+  )
+  api.post('/admin/categories', auth, admin, async (c) => {
+    const body = CategoryBody.parse(await c.req.json())
+    return c.json(await createCategory(deps, c.get('user').id, body), 201)
+  })
+  api.patch('/admin/categories/:id', auth, admin, async (c) => {
+    const body = CategoryPatchBody.parse(await c.req.json())
+    return c.json(await updateCategory(deps, c.get('user').id, c.req.param('id'), body))
+  })
+
+  api.get('/categories', auth, async (c) =>
+    c.json(await listCategories(deps.db, { activeOnly: true })),
+  )
+}

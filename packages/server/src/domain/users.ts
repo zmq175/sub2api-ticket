@@ -40,11 +40,51 @@ export async function getUserById(db: Db, id: string): Promise<UserRow | undefin
   return await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirst()
 }
 
-/** Temporary (Task 4): Task 5 replaces the body with team-member resolution; keep the signature. */
+/**
+ * Priority: sub2api admin / bootstrap email -> admin; active team member -> its role; else user.
+ * `bootstrapAdminEmails` must already be lowercase (parseEnv normalizes it).
+ */
 export async function resolveRole(
-  _db: Db,
+  db: Db,
   user: UserRow,
-  _bootstrapAdminEmails: string[],
+  bootstrapAdminEmails: string[],
 ): Promise<Role> {
-  return user.sub2apiRole === 'admin' ? 'admin' : 'user'
+  if (user.sub2apiRole === 'admin') return 'admin'
+  if (bootstrapAdminEmails.includes(user.email.trim().toLowerCase())) return 'admin'
+  const m = await db
+    .selectFrom('teamMembers')
+    .select('role')
+    .where('userId', '=', user.id)
+    .where('active', '=', 1)
+    .executeTakeFirst()
+  return m?.role === 'agent' || m?.role === 'admin' ? m.role : 'user'
+}
+
+/** Binds a pre-added (user_id IS NULL) team member to this user by sub2api id or case-insensitive email. */
+export async function bindPendingMember(db: Db, user: UserRow): Promise<void> {
+  const already = await db
+    .selectFrom('teamMembers')
+    .select('id')
+    .where('userId', '=', user.id)
+    .executeTakeFirst()
+  if (already) return
+  const emailLower = user.email.trim().toLowerCase()
+  const pending = await db
+    .selectFrom('teamMembers')
+    .select('id')
+    .where('userId', 'is', null)
+    .where((eb) =>
+      eb.or([eb('sub2apiUserId', '=', user.sub2apiUserId), eb('emailLower', '=', emailLower)]),
+    )
+    .orderBy('createdAt')
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst()
+  if (!pending) return
+  await db
+    .updateTable('teamMembers')
+    .set({ userId: user.id })
+    .where('id', '=', pending.id)
+    .where('userId', 'is', null)
+    .execute()
 }
