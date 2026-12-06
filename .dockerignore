@@ -1,0 +1,17 @@
+**/node_modules
+**/dist
+**/.wrangler
+.git
+.github
+.superpowers
+.claude
+docs
+data
+e2e/*
+!e2e/package.json
+playwright-report
+test-results
+*.log
+.env
+.env.*
+!.env.example

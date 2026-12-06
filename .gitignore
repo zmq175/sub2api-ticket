@@ -1,0 +1,15 @@
+.superpowers/
+node_modules/
+dist/
+data/
+coverage/
+.wrangler/
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tsbuildinfo
+.claude/

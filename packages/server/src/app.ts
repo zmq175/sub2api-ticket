@@ -1,0 +1,77 @@
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { HTTPException } from 'hono/http-exception'
+import { sql } from 'kysely'
+import { ZodError } from 'zod'
+import { registerAuthRoutes } from './auth/routes'
+import type { AppDeps } from './deps'
+import { AppError } from './errors'
+import { registerAdminRoutes } from './routes/admin'
+import { registerAgentRoutes } from './routes/agent'
+import { registerTicketRoutes } from './routes/tickets'
+import { securityHeaders } from './security/headers'
+
+/** Largest accepted API request body. Generous for a 20 000-character ticket body in UTF-8. */
+export const MAX_BODY_BYTES = 128 * 1024
+
+/** Optional `mount` receives the `/api` sub-router; feature tasks register routes there. */
+export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => void): Hono {
+  const app = new Hono()
+  app.use('*', securityHeaders(new URL(deps.env.SUB2API_BASE_URL).origin))
+
+  app.get('/healthz', async (c) => {
+    try {
+      await sql`select 1`.execute(deps.db)
+      return c.json({ ok: true, db: true })
+    } catch (err) {
+      deps.logger.error('healthz db check failed', { err })
+      return c.json({ ok: false, db: false }, 503)
+    }
+  })
+
+  const api = new Hono()
+  // Before any route reads the body (including unauthenticated /auth/exchange): reject oversized
+  // requests by Content-Length, or abort streaming once the limit is crossed.
+  api.use(
+    '*',
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
+    }),
+  )
+  registerAuthRoutes(api, deps)
+  registerAdminRoutes(api, deps)
+  registerTicketRoutes(api, deps)
+  registerAgentRoutes(api, deps)
+  mount?.(api, deps)
+  api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
+  app.route('/api', api)
+
+  app.onError((err, c) => {
+    if (err instanceof AppError) {
+      const error: Record<string, unknown> = { code: err.code, message: err.message }
+      if (err.details !== undefined) error.details = err.details
+      return c.json({ error }, err.status as 400)
+    }
+    if (err instanceof ZodError) {
+      return c.json(
+        { error: { code: 'VALIDATION_FAILED', message: 'Invalid request', details: err.issues } },
+        400,
+      )
+    }
+    if (err instanceof SyntaxError) {
+      return c.json({ error: { code: 'VALIDATION_FAILED', message: 'Malformed JSON' } }, 400)
+    }
+    if (err instanceof HTTPException) {
+      if (err.status === 400) {
+        return c.json({ error: { code: 'VALIDATION_FAILED', message: err.message } }, 400)
+      }
+      return c.json({ error: { code: 'HTTP_ERROR', message: err.message } }, err.status)
+    }
+    deps.logger.error('unhandled error', { err })
+    return c.json({ error: { code: 'INTERNAL', message: 'Internal server error' } }, 500)
+  })
+  app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
+  return app
+}

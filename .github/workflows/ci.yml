@@ -1,0 +1,123 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+# Read-only token: CI never needs to write to the repository.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # pnpm must exist before setup-node so `cache: pnpm` can locate the store.
+      # The version comes from package.json `packageManager`.
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: t
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:t@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sub2api-ticket/server test
+  workers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sub2api-ticket/web build
+      - run: pnpm --filter @sub2api-ticket/server test:workers
+      - run: pnpm --filter @sub2api-ticket/server exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/wbuild"
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sub2api-ticket/web build
+      - run: pnpm --filter @sub2api-ticket/server build
+      - run: pnpm --filter @sub2api-ticket/e2e exec playwright install --with-deps chromium
+      - run: pnpm --filter @sub2api-ticket/e2e e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      SUB2API_BASE_URL: https://sub2api.example.com
+      PUBLIC_URL: http://localhost:8080
+      APP_SECRET: ci-secret-ci-secret-ci-secret-ci-secret
+      POSTGRES_PASSWORD: ci-postgres
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t sub2api-ticket:latest .
+      # Exactly the README quickstart path: no host directory preparation (named volume).
+      - name: SQLite compose starts and answers /healthz
+        run: |
+          docker compose up -d --no-build
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs app
+          test "${ok:-0}" = 1
+          # SPA deep link carries the framing policy
+          curl -fsSI http://localhost:8080/agent/t/1 | grep -i "frame-ancestors https://sub2api.example.com"
+      - name: SQLite compose teardown
+        if: always()
+        run: docker compose down -v
+      - name: PostgreSQL compose starts and answers /healthz
+        run: |
+          docker compose -f docker-compose.postgres.yml up -d --no-build
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8080/healthz && ok=1 && break
+            sleep 2
+          done
+          docker compose -f docker-compose.postgres.yml logs app
+          test "${ok:-0}" = 1
+      - name: PostgreSQL compose teardown
+        if: always()
+        run: docker compose -f docker-compose.postgres.yml down -v

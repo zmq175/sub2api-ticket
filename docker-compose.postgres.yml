@@ -1,0 +1,40 @@
+# App + its own PostgreSQL 17. Same .env variables as docker-compose.yml, plus POSTGRES_PASSWORD.
+#
+# To reuse sub2api's existing PostgreSQL instead: delete the `db` service and `depends_on`, and set
+#   DATABASE_URL=postgres://user:pass@<sub2api-postgres-host>:5432/sub2api_ticket
+# Create that database separately (`CREATE DATABASE sub2api_ticket;`) so our tables never mix with
+# sub2api's schema and our migrations never touch sub2api's data.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: tickets
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tickets -d tickets"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  app:
+    build: .
+    image: sub2api-ticket:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      DB_DRIVER: postgres
+      DATABASE_URL: postgres://tickets:${POSTGRES_PASSWORD}@db:5432/tickets
+      SUB2API_BASE_URL: ${SUB2API_BASE_URL:?set SUB2API_BASE_URL}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL}
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET (>= 32 chars)}
+      BOOTSTRAP_ADMIN_EMAILS: ${BOOTSTRAP_ADMIN_EMAILS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+volumes:
+  pgdata:

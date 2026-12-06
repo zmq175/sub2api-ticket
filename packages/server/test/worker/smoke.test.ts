@@ -1,0 +1,221 @@
+import { env } from 'cloudflare:workers'
+import { describe, expect, test } from 'vitest'
+import { createApp } from '../../src/app'
+import { atomic } from '../../src/db/atomic'
+import { createD1Db } from '../../src/db/d1'
+import { toTicketDtos } from '../../src/domain/tickets'
+import { parseEnv } from '../../src/env'
+import { createLogger } from '../../src/logging/logger'
+import worker from '../../src/runtime/worker'
+import { createFakeSub2api } from '../fake-sub2api'
+
+const rawEnv = {
+  SUB2API_BASE_URL: 'https://sub2api.test',
+  PUBLIC_URL: 'https://tickets.test',
+  APP_SECRET: 'x'.repeat(40),
+  DB_DRIVER: 'd1',
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: loosely-typed JSON
+const j = async (r: Response): Promise<any> => r.json()
+
+describe('workers runtime (D1)', () => {
+  test('ticket flow on D1', async () => {
+    const sub2api = createFakeSub2api()
+    const db = createD1Db(env.DB)
+    let t = 1_800_000_000_000
+    const app = createApp({
+      db,
+      dialect: 'd1',
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => t++,
+      logger: createLogger('error'),
+    })
+    const login = async (id: number, email: string, role = 'user') => {
+      sub2api.addUser({ token: `tok-${id}`, id, email, role })
+      const r = await app.request('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: `tok-${id}` }),
+      })
+      expect(r.status).toBe(200)
+      return (await j(r)).session as string
+    }
+    const call = (session: string, method: string, path: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+
+    const admin = await login(1, 'admin@x.com', 'admin')
+    const user = await login(2, 'user@x.com')
+
+    const cat = await call(admin, 'POST', '/api/admin/categories', {
+      nameZh: '问题',
+      nameEn: 'Issue',
+    })
+    expect(cat.status).toBe(201)
+    const categoryId = (await j(cat)).id
+
+    const created = await call(user, 'POST', '/api/tickets', {
+      subject: 'Help',
+      categoryId,
+      body: 'first',
+    })
+    expect(created.status).toBe(201)
+    const ticket = await j(created)
+    expect(ticket.number).toBe(1)
+
+    const reply = await call(admin, 'POST', `/api/tickets/${ticket.number}/messages`, {
+      body: 'on it',
+      setStatus: 'in_progress',
+    })
+    expect(reply.status).toBe(201)
+
+    const detail = await j(await call(user, 'GET', `/api/tickets/${ticket.number}`))
+    expect(detail.ticket.status).toBe('in_progress')
+    expect(detail.messages).toHaveLength(3)
+    expect(detail.messages[0].body).toBe('first')
+    expect(detail.messages[1].body).toBe('on it')
+  })
+
+  test('a full queue page with 110 distinct users stays under the D1 parameter limit', async () => {
+    const sub2api = createFakeSub2api()
+    const db = createD1Db(env.DB)
+    const now = 1_800_000_000_000
+    const app = createApp({
+      db,
+      dialect: 'd1',
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => now,
+      logger: createLogger('error'),
+    })
+    sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
+    const ex = await app.request('/api/auth/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'tok-adm' }),
+    })
+    const session = (await j(ex)).session as string
+    const catId = 'cat-d1-params'
+    await db
+      .insertInto('categories')
+      .values({ id: catId, nameZh: '甲', nameEn: 'A', active: 1, createdAt: now, updatedAt: now })
+      .execute()
+    const user = (i: number) => ({
+      id: `u-${i}`,
+      sub2apiUserId: 10_000 + i,
+      email: `u${i}@x.com`,
+      username: `u${i}`,
+      sub2apiRole: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+    for (let i = 0; i < 110; i += 10) {
+      await db
+        .insertInto('users')
+        .values(Array.from({ length: 10 }, (_, k) => user(i + k)))
+        .execute()
+    }
+    for (let i = 0; i < 55; i++) {
+      await db
+        .insertInto('tickets')
+        .values({
+          id: `t-${i}`,
+          number: 5000 + i,
+          requesterId: `u-${i}`,
+          assigneeId: `u-${55 + i}`,
+          subject: 's',
+          categoryId: catId,
+          priority: 'normal',
+          status: 'in_progress',
+          contextJson: null,
+          createdAt: now,
+          updatedAt: now,
+          lastActivityAt: now,
+        })
+        .execute()
+    }
+    const r = await app.request(
+      '/api/agent/tickets?view=all&pageSize=50&categoryId=cat-d1-params',
+      {
+        headers: { authorization: `Bearer ${session}` },
+      },
+    )
+    expect(r.status).toBe(200)
+    const body = await j(r)
+    expect(body.items).toHaveLength(50)
+    expect(new Set(body.items.map((t: { assignee: { id: string } }) => t.assignee.id)).size).toBe(
+      50,
+    )
+    expect(body.items.every((t: { requester: { email: string } }) => t.requester.email)).toBe(true)
+    // DTO building itself chunks its user lookup (55 tickets -> 110 distinct users).
+    const rows = await db
+      .selectFrom('tickets')
+      .selectAll()
+      .where('categoryId', '=', catId)
+      .execute()
+    const dtos = await toTicketDtos(db, rows)
+    expect(dtos).toHaveLength(55)
+    expect(dtos.every((t) => t.requester.email !== '' && t.assignee !== null)).toBe(true)
+  })
+
+  test('D1 migrations seed the default category', async () => {
+    const db = createD1Db(env.DB)
+    const row = await db
+      .selectFrom('categories')
+      .selectAll()
+      .where('id', '=', '00000000-0000-7000-8000-000000000001')
+      .executeTakeFirst()
+    expect(row).toMatchObject({ nameZh: '一般问题', nameEn: 'General', sort: 0, active: 1 })
+    expect(row?.createdAt).toBeGreaterThan(1_600_000_000_000)
+  })
+
+  test('atomic on d1 is all-or-nothing', async () => {
+    const db = createD1Db(env.DB)
+    const ok = db.insertInto('counters').values({ name: 'x', value: 1 }).compile()
+    const dup = db.insertInto('counters').values({ name: 'x', value: 2 }).compile()
+    await expect(atomic(db, 'd1', [ok, dup])).rejects.toThrow()
+    expect(await db.selectFrom('counters').where('name', '=', 'x').selectAll().execute()).toEqual(
+      [],
+    )
+
+    const a = db.insertInto('counters').values({ name: 'a', value: 1 }).compile()
+    const b = db.insertInto('counters').values({ name: 'b', value: 2 }).compile()
+    await atomic(db, 'd1', [a, b])
+    expect(
+      await db.selectFrom('counters').where('name', 'in', ['a', 'b']).selectAll().execute(),
+    ).toHaveLength(2)
+  })
+
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  const workerEnv = { ...rawEnv, DB: env.DB, ASSETS: env.ASSETS } as unknown as Parameters<
+    typeof worker.fetch
+  >[1]
+
+  test('worker entry serves healthz and api 404 through the app', async () => {
+    const r = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({ ok: true, db: true })
+    const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
+    expect(r2.status).toBe(404)
+  })
+
+  test.each(['/', '/agent/t/1', '/assets/missing.png'])(
+    'SPA html at %s carries security headers',
+    async (p) => {
+      const r = await worker.fetch(new Request(`https://tickets.test${p}`), workerEnv, ctx)
+      expect(r.status).toBe(200)
+      expect(await r.text()).toContain('<title>spa</title>')
+      expect(r.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://sub2api.test',
+      )
+      expect(r.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(r.headers.get('x-content-type-options')).toBe('nosniff')
+    },
+  )
+})

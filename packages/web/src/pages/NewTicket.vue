@@ -1,0 +1,171 @@
+<script setup lang="ts">
+import { PRIORITIES } from '@sub2api-ticket/shared'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '../api'
+import { auth } from '../auth'
+import { categories, loadCategories } from '../categories'
+import MarkdownEditor from '../components/MarkdownEditor.vue'
+import { useErrorText } from '../format'
+import type { TicketDto } from '../types'
+import { ui } from '../ui'
+
+const router = useRouter()
+const errorText = useErrorText()
+
+const form = reactive({
+  categoryId: '',
+  priority: 'normal',
+  subject: '',
+  body: '',
+  apiKeyName: '',
+  group: '',
+  model: '',
+  requestId: '',
+  occurredAt: '',
+})
+// The server counts code points (an emoji is 1), unlike the input's UTF-16 `maxlength`.
+const SUBJECT_MAX = 200
+const subjectLength = computed(() => [...form.subject.trim()].length)
+const subjectTooLong = computed(() => subjectLength.value > SUBJECT_MAX)
+const showRelated = ref(false)
+const busy = ref(false)
+const error = ref('')
+/** True once the category list has loaded and is empty: nothing can be filed yet. */
+const noCategories = ref(false)
+
+onMounted(async () => {
+  try {
+    await loadCategories()
+    form.categoryId ||= categories.value[0]?.id ?? ''
+    noCategories.value = categories.value.length === 0
+  } catch (e) {
+    error.value = errorText(e)
+  }
+})
+
+function buildContext() {
+  const ctx: Record<string, string | number> = {}
+  for (const k of ['apiKeyName', 'group', 'model', 'requestId'] as const) {
+    const v = form[k].trim()
+    if (v) ctx[k] = v
+  }
+  const at = form.occurredAt ? new Date(form.occurredAt).getTime() : Number.NaN
+  if (!Number.isNaN(at)) ctx.occurredAt = at
+  return Object.keys(ctx).length ? ctx : undefined
+}
+
+async function submit() {
+  if (subjectTooLong.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const t = await api<TicketDto>('/api/tickets', {
+      method: 'POST',
+      body: JSON.stringify({
+        subject: form.subject.trim(),
+        categoryId: form.categoryId,
+        priority: form.priority,
+        body: form.body,
+        context: buildContext(),
+      }),
+    })
+    router.push(`/t/${t.number}`)
+  } catch (e) {
+    error.value = errorText(e)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="mx-auto max-w-3xl">
+    <h1 class="mb-4 text-xl font-semibold">{{ $t('newTicket.title') }}</h1>
+    <div v-if="noCategories" class="card space-y-3 p-5 text-center" data-test="no-categories">
+      <p>{{ $t('newTicket.noCategories') }}</p>
+      <RouterLink v-if="auth.role === 'admin'" to="/admin/categories" class="btn-primary">
+        {{ $t('newTicket.manageCategories') }}
+      </RouterLink>
+    </div>
+    <form v-else class="card space-y-4 p-5" @submit.prevent="submit">
+      <p v-if="error" class="error-text">{{ error }}</p>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <label class="block">
+          <span class="label">{{ $t('newTicket.category') }}</span>
+          <select v-model="form.categoryId" class="input" required>
+            <option value="" disabled>{{ $t('newTicket.categoryPlaceholder') }}</option>
+            <option v-for="c in categories" :key="c.id" :value="c.id">
+              {{ ui.locale === 'zh-CN' ? c.nameZh : c.nameEn }}
+            </option>
+          </select>
+        </label>
+        <label class="block">
+          <span class="label">{{ $t('newTicket.priority') }}</span>
+          <select v-model="form.priority" class="input">
+            <option v-for="p in PRIORITIES" :key="p" :value="p">{{ $t(`priority.${p}`) }}</option>
+          </select>
+        </label>
+      </div>
+      <label class="block">
+        <span class="label">{{ $t('newTicket.subject') }}</span>
+        <input v-model="form.subject" class="input" required data-test="subject" />
+        <span
+          class="mt-1 block text-right text-xs"
+          :class="subjectTooLong ? 'text-red-600' : 'text-gray-500'"
+          data-test="subject-count"
+          >{{ subjectLength }}/{{ SUBJECT_MAX }}</span
+        >
+      </label>
+      <div>
+        <span class="label">{{ $t('newTicket.body') }}</span>
+        <MarkdownEditor v-model="form.body" required :maxlength="20000" :rows="10" />
+      </div>
+      <div>
+        <button
+          type="button"
+          class="text-sm font-medium text-primary"
+          :aria-expanded="showRelated"
+          @click="showRelated = !showRelated"
+        >
+          {{ showRelated ? '▾' : '▸' }} {{ $t('newTicket.related') }}
+          <span class="font-normal text-gray-500">{{ $t('common.optional') }}</span>
+        </button>
+        <div v-if="showRelated" class="mt-3 space-y-3">
+          <p class="text-xs text-gray-500">{{ $t('newTicket.relatedHint') }}</p>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="block">
+              <span class="label">{{ $t('newTicket.apiKeyName') }}</span>
+              <input v-model="form.apiKeyName" class="input" maxlength="200" />
+            </label>
+            <label class="block">
+              <span class="label">{{ $t('newTicket.group') }}</span>
+              <input v-model="form.group" class="input" maxlength="200" />
+            </label>
+            <label class="block">
+              <span class="label">{{ $t('newTicket.model') }}</span>
+              <input v-model="form.model" class="input" maxlength="200" />
+            </label>
+            <label class="block">
+              <span class="label">{{ $t('newTicket.requestId') }}</span>
+              <input v-model="form.requestId" class="input" maxlength="200" />
+            </label>
+            <label class="block">
+              <span class="label">{{ $t('newTicket.occurredAt') }}</span>
+              <input v-model="form.occurredAt" type="datetime-local" class="input" />
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2">
+        <RouterLink to="/" class="btn-ghost">{{ $t('common.cancel') }}</RouterLink>
+        <button
+          class="btn-primary"
+          :disabled="busy || !form.body.trim() || !form.subject.trim() || subjectTooLong"
+        >
+          {{ busy ? $t('newTicket.submitting') : $t('newTicket.submit') }}
+        </button>
+      </div>
+    </form>
+  </section>
+</template>

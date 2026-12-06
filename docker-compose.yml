@@ -1,0 +1,34 @@
+# Single container, SQLite stored in the named volume `tickets-data`. Create a .env next to this file (see README) with:
+#   SUB2API_BASE_URL=https://your-sub2api.example.com
+#   PUBLIC_URL=https://tickets.example.com
+#   APP_SECRET=<at least 32 random characters>
+#   BOOTSTRAP_ADMIN_EMAILS=you@example.com
+services:
+  app:
+    build: .
+    image: sub2api-ticket:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DB_DRIVER: sqlite
+      SQLITE_PATH: /data/tickets.db
+      SUB2API_BASE_URL: ${SUB2API_BASE_URL:?set SUB2API_BASE_URL}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL}
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET (>= 32 chars)}
+      BOOTSTRAP_ADMIN_EMAILS: ${BOOTSTRAP_ADMIN_EMAILS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      # A named volume (not a ./data bind mount): Docker seeds it from the image's /data, which is
+      # owned by the non-root `node` user, so a fresh host needs no mkdir/chown.
+      - tickets-data:/data
+
+# Backup (the volume is named <project>_tickets-data, e.g. sub2api-ticket_tickets-data; see
+# `docker volume ls`). Stop the app first, or use `sqlite3 .backup`, for a consistent copy:
+#   docker compose stop app
+#   docker run --rm -v sub2api-ticket_tickets-data:/data -v "$PWD":/backup busybox \
+#     tar czf /backup/tickets-data-$(date +%F).tgz -C /data .
+#   docker compose start app
+# Restore: the same command with `tar xzf /backup/<file>.tgz -C /data` into an empty volume.
+volumes:
+  tickets-data:

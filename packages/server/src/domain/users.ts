@@ -1,0 +1,94 @@
+import type { Role } from '@sub2api-ticket/shared'
+import type { Selectable } from 'kysely'
+import type { Db, UsersTable } from '../db/schema'
+import { uuidv7 } from '../ids'
+import type { Sub2apiProfile } from '../integrations/sub2api'
+
+export type UserRow = Selectable<UsersTable>
+
+export async function upsertUserFromProfile(
+  db: Db,
+  p: Sub2apiProfile,
+  now: number,
+): Promise<UserRow> {
+  return await db
+    .insertInto('users')
+    .values({
+      id: uuidv7(),
+      sub2apiUserId: p.id,
+      email: p.email,
+      username: p.username,
+      sub2apiRole: p.role,
+      status: p.status,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflict((oc) =>
+      oc.column('sub2apiUserId').doUpdateSet({
+        email: p.email,
+        username: p.username,
+        sub2apiRole: p.role,
+        status: p.status,
+        updatedAt: now,
+      }),
+    )
+    .returningAll()
+    .executeTakeFirstOrThrow()
+}
+
+export async function getUserById(db: Db, id: string): Promise<UserRow | undefined> {
+  return await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirst()
+}
+
+/**
+ * Priority: sub2api admin / bootstrap email -> admin; active team member -> its role; else user.
+ * `bootstrapAdminEmails` must already be lowercase (parseEnv normalizes it).
+ */
+export async function resolveRole(
+  db: Db,
+  user: UserRow,
+  bootstrapAdminEmails: string[],
+): Promise<Role> {
+  if (user.sub2apiRole === 'admin') return 'admin'
+  if (bootstrapAdminEmails.includes(user.email.trim().toLowerCase())) return 'admin'
+  const m = await db
+    .selectFrom('teamMembers')
+    .select('role')
+    .where('userId', '=', user.id)
+    .where('active', '=', 1)
+    .executeTakeFirst()
+  return m?.role === 'agent' || m?.role === 'admin' ? m.role : 'user'
+}
+
+/** Binds a pre-added (user_id IS NULL) team member to this user by sub2api id or case-insensitive email. */
+export async function bindPendingMember(db: Db, user: UserRow): Promise<void> {
+  const already = await db
+    .selectFrom('teamMembers')
+    .select('id')
+    .where('userId', '=', user.id)
+    .executeTakeFirst()
+  if (already) return
+  const emailLower = user.email.trim().toLowerCase()
+  const pending = await db
+    .selectFrom('teamMembers')
+    .select('id')
+    .where('userId', 'is', null)
+    .where((eb) =>
+      eb.or([
+        eb('sub2apiUserId', '=', user.sub2apiUserId),
+        // Email only identifies rows that do not name a sub2api id (the id is authoritative).
+        eb.and([eb('sub2apiUserId', 'is', null), eb('emailLower', '=', emailLower)]),
+      ]),
+    )
+    .orderBy('createdAt')
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst()
+  if (!pending) return
+  await db
+    .updateTable('teamMembers')
+    .set({ userId: user.id })
+    .where('id', '=', pending.id)
+    .where('userId', 'is', null)
+    .execute()
+}
