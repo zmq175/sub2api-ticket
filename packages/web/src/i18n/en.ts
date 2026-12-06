@@ -155,6 +155,7 @@ export default {
     original: 'Send originals (no compression)',
     max: 'Up to {n} images',
     remove: 'Remove',
+    queued: 'Waiting…',
     processing: 'Processing…',
     imageN: 'Image {n}',
     lightbox: 'Image viewer',
@@ -166,7 +167,8 @@ export default {
   attachmentSettings: {
     title: 'Attachment settings',
     maxMb: 'Max size per image (MB)',
-    maxHint: 'Decimals allowed. 0.1 to 25 MB.',
+    maxHint:
+      'Decimals allowed. 0.1 to 25 MB. On Cloudflare Workers keep this at 10 MB or less (Workers have 128 MB of memory).',
     perMessage: 'Images per message',
     perMessageHint: '1 to 20.',
     dailyMb: 'Daily upload quota per user (MB)',

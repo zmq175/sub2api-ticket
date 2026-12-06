@@ -214,6 +214,46 @@ describe('AttachmentComposer', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('uploads at most two files at a time and shows the rest as queued', async () => {
+    w = mountComposer({ maxPerMessage: 6 })
+    await paste(
+      w,
+      ['1', '2', '3', '4', '5'].map((n) => png(`${n}.png`)),
+    )
+    await flushPromises()
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(2)
+    expect(w.findAll('[data-test="att-queued"]')).toHaveLength(3)
+    expect(w.emitted('busy')?.at(-1)).toEqual([true])
+    pending[0]?.resolve(dto('a1'))
+    await flushPromises()
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(3)
+    expect(w.findAll('[data-test="att-queued"]')).toHaveLength(2)
+    pending[1]?.reject(new ApiError(500, 'X', 'x'))
+    pending[2]?.resolve(dto('a3'))
+    await flushPromises()
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(5)
+    expect(w.findAll('[data-test="att-queued"]')).toHaveLength(0)
+    pending[3]?.resolve(dto('a4'))
+    pending[4]?.resolve(dto('a5'))
+    await flushPromises()
+    expect(w.emitted('update:modelValue')?.at(-1)).toEqual([['a1', 'a3', 'a4', 'a5']])
+    expect(w.emitted('busy')?.at(-1)).toEqual([false])
+  })
+
+  it('removing a queued item never uploads it', async () => {
+    w = mountComposer({ maxPerMessage: 6 })
+    await paste(
+      w,
+      ['1', '2', '3'].map((n) => png(`${n}.png`)),
+    )
+    await flushPromises()
+    await w.findAll('[data-test="att-remove"]')[2]?.trigger('click')
+    pending[0]?.resolve(dto('a1'))
+    await flushPromises()
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(2)
+    expect(att.compressImage).toHaveBeenCalledTimes(2)
+  })
+
   it('revokes blob urls on unmount', async () => {
     w = mountComposer()
     await paste(w, [png()])

@@ -10,7 +10,7 @@ type Item = {
   name: string
   previewUrl: string
   progress: number
-  status: 'processing' | 'uploading' | 'done' | 'error'
+  status: 'queued' | 'processing' | 'uploading' | 'done' | 'error'
   dto?: AttachmentDto
   error?: unknown
   ctrl: AbortController
@@ -30,8 +30,28 @@ let seq = 0
 const usedSlots = computed(() => items.value.filter((i) => i.status !== 'error').length)
 const atMax = computed(() => usedSlots.value >= props.config.maxPerMessage)
 const busy = computed(() =>
-  items.value.some((i) => i.status === 'processing' || i.status === 'uploading'),
+  items.value.some(
+    (i) => i.status === 'queued' || i.status === 'processing' || i.status === 'uploading',
+  ),
 )
+
+// At most two files are decoded/uploaded at once: bounds browser memory and, on Workers,
+// the number of whole images the server holds in memory for one user.
+const MAX_PARALLEL = 2
+let active = 0
+const waiting: (() => void)[] = []
+function acquire(): Promise<void> {
+  if (active < MAX_PARALLEL) {
+    active++
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => waiting.push(resolve))
+}
+function release() {
+  const next = waiting.shift()
+  if (next) next()
+  else active--
+}
 watch(busy, (b) => emit('busy', b))
 
 function syncIds() {
@@ -54,7 +74,10 @@ function fail(item: Item, e: unknown) {
 }
 
 async function process(item: Item, file: File, skipCompression: boolean) {
+  await acquire()
   try {
+    if (item.ctrl.signal.aborted) return
+    item.status = 'processing'
     const blob = skipCompression ? file : await compressImage(file)
     if (item.ctrl.signal.aborted) return
     if (blob.size > props.config.maxBytes) {
@@ -76,6 +99,8 @@ async function process(item: Item, file: File, skipCompression: boolean) {
     syncIds()
   } catch (e) {
     if (!item.ctrl.signal.aborted) fail(item, e)
+  } finally {
+    release()
   }
 }
 
@@ -100,7 +125,7 @@ function newItem(file: File): Item {
     name: file.name,
     previewUrl: URL.createObjectURL(file),
     progress: 0,
-    status: 'processing',
+    status: 'queued',
     ctrl: new AbortController(),
   }
 }
@@ -210,6 +235,13 @@ defineExpose({ onPaste })
           <p class="truncate text-xs text-gray-500">{{ item.name }}</p>
           <p v-if="item.status === 'error'" class="text-xs text-red-600" role="alert">
             {{ errorText(item.error) }}
+          </p>
+          <p
+            v-else-if="item.status === 'queued'"
+            class="text-xs text-gray-500"
+            data-test="att-queued"
+          >
+            {{ $t('attachments.queued') }}
           </p>
           <p v-else-if="item.status === 'processing'" class="text-xs text-gray-500">
             {{ $t('attachments.processing') }}

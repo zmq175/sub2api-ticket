@@ -41,6 +41,8 @@
   // Attachments are stored in this R2 bucket (binding name ATTACHMENTS is required by the code).
   // Keep the bucket private; files are only served through signed /api/files URLs. The S3_* and
   // STORAGE_* variables are for the Node runtime only and are ignored here.
+  // Memory: each upload is held in memory (plus one stripped copy) and Workers have 128 MB, so on
+  // Workers keep the admin setting "max size per image" (maxBytes) at 10 MB or less.
   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
   // Orphan attachment cleanup and future periodic jobs (src/jobs/scheduled.ts).
   "triggers": { "crons": ["*/15 * * * *"] },

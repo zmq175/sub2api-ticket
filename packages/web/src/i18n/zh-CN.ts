@@ -154,6 +154,7 @@ export default {
     original: '发送原图（不压缩）',
     max: '最多 {n} 张',
     remove: '移除',
+    queued: '排队中…',
     processing: '处理中…',
     imageN: '图片 {n}',
     lightbox: '图片查看器',
@@ -165,7 +166,8 @@ export default {
   attachmentSettings: {
     title: '附件设置',
     maxMb: '单张图片上限（MB）',
-    maxHint: '可填小数，范围 0.1 到 25 MB。',
+    maxHint:
+      '可填小数，范围 0.1 到 25 MB。部署在 Cloudflare Workers 上时请不超过 10 MB（Workers 内存只有 128 MB）。',
     perMessage: '每条消息张数',
     perMessageHint: '1 到 20。',
     dailyMb: '每用户每日上传配额（MB）',
