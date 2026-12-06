@@ -19,13 +19,34 @@ export function createSqliteDb(path: string): Db {
   })
 }
 
-export function createPostgresDb(url: string, opts: { searchPath?: string } = {}): Db {
+export interface PostgresOptions {
+  searchPath?: string
+  /**
+   * Called when an idle pooled client errors (e.g. the server closed the connection). Without a
+   * listener, pg.Pool re-emits it as an unhandled 'error' event and the Node process exits.
+   */
+  onError?: (err: Error) => void
+}
+
+export function createPgPool(url: string, opts: PostgresOptions = {}): pg.Pool {
   const pool = new pg.Pool({
     connectionString: url,
     ...(opts.searchPath ? { options: `-c search_path=${opts.searchPath}` } : {}),
   })
+  // The broken client is already removed from the pool; the next query opens a fresh one.
+  const onError =
+    opts.onError ??
+    ((err: Error) =>
+      console.error(
+        JSON.stringify({ level: 'error', msg: 'pg pool error', data: { message: err.message } }),
+      ))
+  pool.on('error', (err) => onError(err))
+  return pool
+}
+
+export function createPostgresDb(url: string, opts: PostgresOptions = {}): Db {
   return new Kysely<Database>({
-    dialect: new PostgresDialect({ pool }),
+    dialect: new PostgresDialect({ pool: createPgPool(url, opts) }),
     plugins: [new CamelCasePlugin()],
   })
 }

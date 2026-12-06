@@ -13,7 +13,7 @@ import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
 import { type Env, parseEnv } from '../env'
-import { createLogger } from '../logging/logger'
+import { createLogger, type Logger } from '../logging/logger'
 
 export interface NodeServer {
   url: string
@@ -29,13 +29,16 @@ function migrationsDir(dialect: 'sqlite' | 'postgres'): string {
   throw new Error(`migrations directory not found for ${dialect}`)
 }
 
-function openDb(env: Env): { db: Db; dialect: 'sqlite' | 'postgres' } {
+function openDb(env: Env, logger: Logger): { db: Db; dialect: 'sqlite' | 'postgres' } {
   if (env.DB_DRIVER === 'sqlite') {
     return { db: createSqliteDb(env.SQLITE_PATH), dialect: 'sqlite' }
   }
   if (env.DB_DRIVER === 'postgres') {
-    // parseEnv guarantees DATABASE_URL for postgres.
-    return { db: createPostgresDb(env.DATABASE_URL as string), dialect: 'postgres' }
+    // parseEnv guarantees DATABASE_URL for postgres. A dropped idle connection is logged, not fatal.
+    const db = createPostgresDb(env.DATABASE_URL as string, {
+      onError: (err) => logger.error('postgres pool error', { err }),
+    })
+    return { db, dialect: 'postgres' }
   }
   throw new Error('DB_DRIVER=d1 is only valid on Cloudflare Workers')
 }
@@ -45,7 +48,7 @@ export async function startNodeServer(
   opts: { webDist?: string } = {},
 ): Promise<NodeServer> {
   const logger = createLogger(env.LOG_LEVEL)
-  const { db, dialect } = openDb(env)
+  const { db, dialect } = openDb(env, logger)
   let server: ReturnType<typeof serve>
   try {
     const applied = await migrateNode(db, dialect, migrationsDir(dialect))
