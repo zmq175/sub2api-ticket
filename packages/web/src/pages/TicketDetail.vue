@@ -133,6 +133,8 @@ watch(number, () => {
 })
 
 const isClosed = computed(() => ticket.value?.status === 'closed')
+// Closing is not on the link-session whitelist (it would answer 403 SCOPE_RESTRICTED).
+const canClose = computed(() => !agentMode.value && !scoped.value && !isClosed.value)
 const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
 const contextEntries = computed(() =>
   Object.entries(ticket.value?.context ?? {}).map(([k, v]) => [
@@ -160,7 +162,7 @@ const contextEntries = computed(() =>
               <span class="text-gray-400">{{ ticket.numberLabel }}</span> {{ ticket.subject }}
             </h1>
             <button
-              v-if="!agentMode && !isClosed"
+              v-if="canClose"
               class="btn-danger ml-auto"
               :disabled="busy"
               @click="closeTicket"
