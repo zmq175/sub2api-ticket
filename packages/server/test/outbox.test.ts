@@ -439,6 +439,37 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     })
   })
 
+  test('a group whose batch fails is logged and skipped; the other groups are still mailed', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'hello') // user group (agent_replied); agent group (ticket_created)
+    const seen: string[] = []
+    const res = await coalesceNotifications(
+      c.deps,
+      {},
+      {
+        afterRead: async (g) => {
+          seen.push(g.recipientId)
+          // the first group's insert hits an existing primary key: its whole batch throws
+          if (seen.length === 1) await pendingRow(c, { id: g.outboxId })
+        },
+      },
+    )
+    expect(seen).toHaveLength(2)
+    expect(res.created).toBe(1)
+    const failedRecipient = must(seen[0])
+    const okRecipient = must(seen[1])
+    expect((await c.mailsTo(okRecipient)).map((m) => m.status)).toEqual(['pending'])
+    // the failed group's events were rolled back and wait for the next run
+    const left = await c.db
+      .selectFrom('notificationEvents')
+      .select('outboxId')
+      .where('recipientId', '=', failedRecipient)
+      .execute()
+    expect(left.map((e) => e.outboxId)).toEqual([null])
+    expect(c.logs.some((l) => l.includes('notification group could not be stored'))).toBe(true)
+  })
+
   test('a stored template that no longer renders falls back to the built-in one', async () => {
     const c = await setup({ coalesceSeconds: 0 })
     const t = await c.create()

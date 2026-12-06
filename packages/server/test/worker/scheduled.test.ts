@@ -4,7 +4,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import worker, { type WorkerEnv } from '../../src/runtime/worker'
 
 const workerEnv = {
@@ -107,6 +107,21 @@ describe('worker scheduled()', () => {
     }>()
     expect(keys.results.map((r) => r.key)).toContain('live')
     expect(keys.results.map((r) => r.key)).not.toContain('stale')
+  })
+
+  test('an unknown cron is logged with its expression and falls back to minute scheduling', async () => {
+    const lines: string[] = []
+    const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+      lines.push(String(l))
+    })
+    try {
+      await runCron('*/5 * * * *', 0, workerEnv)
+    } finally {
+      spy.mockRestore()
+    }
+    const warn = lines.map((l) => JSON.parse(l)).find((r) => r.level === 'warn')
+    expect(warn).toMatchObject({ data: { cron: '*/5 * * * *' } })
+    expect(warn.msg).toMatch(/unknown cron/i)
   })
 
   test('minute cron coalesces events and delivers them via the EMAIL binding within the D1 budget', async () => {

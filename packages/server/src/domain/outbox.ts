@@ -137,6 +137,8 @@ export interface CoalesceHooks {
     recipientId: string
     ticketId: string
     eventIds: string[]
+    /** The id the group's outbox row will get. */
+    outboxId: string
   }) => Promise<void>
 }
 
@@ -473,19 +475,36 @@ export async function coalesceNotifications(
       continue
     }
     const outboxId = uuidv7()
-    await hooks.afterRead?.({ recipientId: g.recipientId, ticketId: g.ticketId, eventIds: ids })
-    await atomic(
-      db,
-      deps.dialect,
-      createOutboxBatch(db, ids, {
-        id: outboxId,
-        ticketId: ticket.id,
+    await hooks.afterRead?.({
+      recipientId: g.recipientId,
+      ticketId: g.ticketId,
+      eventIds: ids,
+      outboxId,
+    })
+    try {
+      await atomic(
+        db,
+        deps.dialect,
+        createOutboxBatch(db, ids, {
+          id: outboxId,
+          ticketId: ticket.id,
+          recipientId: recipient.id,
+          toEmail: recipient.email,
+          mail,
+          now,
+        }),
+      )
+    } catch (err) {
+      // One group must not stop the run: its batch rolled back, so its events stay unclaimed and
+      // are tried again next run.
+      deps.logger.error('notification group could not be stored; retried next run', {
         recipientId: recipient.id,
-        toEmail: recipient.email,
-        mail,
-        now,
-      }),
-    )
+        ticketId: ticket.id,
+        err,
+      })
+      skipped++
+      continue
+    }
     createdIds.push(outboxId)
   }
   if (skipIds.length > 0) {

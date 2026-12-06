@@ -128,6 +128,11 @@ export default {
     // inside D1's per-invocation query budget. An unknown cron falls back to minute scheduling.
     // Wall time: ≤ 15 min per cron invocation; one run delivers at most 10 mails × 45 s.
     const list = jobsForCron(controller.cron)
+    if (!list) {
+      deps.logger.warn('unknown cron trigger; running the jobs due by the minute instead', {
+        cron: controller.cron,
+      })
+    }
     ctx.waitUntil(list ? runJobs(deps, list) : runScheduledJobs(deps, controller.scheduledTime))
   },
 }
