@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { createApp } from '../../src/app'
 import { atomic } from '../../src/db/atomic'
 import { createD1Db } from '../../src/db/d1'
+import { toTicketDtos } from '../../src/domain/tickets'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
 import worker from '../../src/runtime/worker'
@@ -78,6 +79,89 @@ describe('workers runtime (D1)', () => {
     expect(detail.messages).toHaveLength(3)
     expect(detail.messages[0].body).toBe('first')
     expect(detail.messages[1].body).toBe('on it')
+  })
+
+  test('a full queue page with 110 distinct users stays under the D1 parameter limit', async () => {
+    const sub2api = createFakeSub2api()
+    const db = createD1Db(env.DB)
+    const now = 1_800_000_000_000
+    const app = createApp({
+      db,
+      dialect: 'd1',
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => now,
+      logger: createLogger('error'),
+    })
+    sub2api.addUser({ token: 'tok-adm', id: 900, email: 'adm@x.com', role: 'admin' })
+    const ex = await app.request('/api/auth/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'tok-adm' }),
+    })
+    const session = (await j(ex)).session as string
+    const catId = 'cat-d1-params'
+    await db
+      .insertInto('categories')
+      .values({ id: catId, nameZh: '甲', nameEn: 'A', active: 1, createdAt: now, updatedAt: now })
+      .execute()
+    const user = (i: number) => ({
+      id: `u-${i}`,
+      sub2apiUserId: 10_000 + i,
+      email: `u${i}@x.com`,
+      username: `u${i}`,
+      sub2apiRole: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+    for (let i = 0; i < 110; i += 10) {
+      await db
+        .insertInto('users')
+        .values(Array.from({ length: 10 }, (_, k) => user(i + k)))
+        .execute()
+    }
+    for (let i = 0; i < 55; i++) {
+      await db
+        .insertInto('tickets')
+        .values({
+          id: `t-${i}`,
+          number: 5000 + i,
+          requesterId: `u-${i}`,
+          assigneeId: `u-${55 + i}`,
+          subject: 's',
+          categoryId: catId,
+          priority: 'normal',
+          status: 'in_progress',
+          contextJson: null,
+          createdAt: now,
+          updatedAt: now,
+          lastActivityAt: now,
+        })
+        .execute()
+    }
+    const r = await app.request(
+      '/api/agent/tickets?view=all&pageSize=50&categoryId=cat-d1-params',
+      {
+        headers: { authorization: `Bearer ${session}` },
+      },
+    )
+    expect(r.status).toBe(200)
+    const body = await j(r)
+    expect(body.items).toHaveLength(50)
+    expect(new Set(body.items.map((t: { assignee: { id: string } }) => t.assignee.id)).size).toBe(
+      50,
+    )
+    expect(body.items.every((t: { requester: { email: string } }) => t.requester.email)).toBe(true)
+    // DTO building itself chunks its user lookup (55 tickets -> 110 distinct users).
+    const rows = await db
+      .selectFrom('tickets')
+      .selectAll()
+      .where('categoryId', '=', catId)
+      .execute()
+    const dtos = await toTicketDtos(db, rows)
+    expect(dtos).toHaveLength(55)
+    expect(dtos.every((t) => t.requester.email !== '' && t.assignee !== null)).toBe(true)
   })
 
   test('atomic on d1 is all-or-nothing', async () => {

@@ -2,13 +2,13 @@ import { AgentPatchBody, QueueQuery } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { type AuthEnv, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
-import { getTicketFor, listAssignees, listQueue, patchTicket } from '../domain/tickets'
-import { AppError } from '../errors'
-
-function parseNumber(raw: string): number {
-  if (!/^\d{1,15}$/.test(raw)) throw new AppError(404, 'TICKET_NOT_FOUND', 'Ticket not found')
-  return Number(raw)
-}
+import {
+  getTicketFor,
+  listAssignees,
+  listQueue,
+  parseTicketNumber as parseNumber,
+  patchTicket,
+} from '../domain/tickets'
 
 export function registerAgentRoutes(api: Hono, deps: AppDeps): void {
   const a = api as unknown as Hono<AuthEnv>

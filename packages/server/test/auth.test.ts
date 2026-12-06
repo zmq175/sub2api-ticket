@@ -180,4 +180,15 @@ describe.each(dialectsUnderTest())('auth (%s)', (d) => {
     expect(logs.length).toBeGreaterThan(0)
     for (const l of logs) expect(l).not.toContain('tok1')
   })
+
+  test('oversized exchange body → 413 PAYLOAD_TOO_LARGE', async () => {
+    const { app } = await ctx()
+    const res = await app.request('/api/auth/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'x'.repeat(200 * 1024) }),
+    })
+    expect(res.status).toBe(413)
+    expect((await res.json()) as unknown).toMatchObject({ error: { code: 'PAYLOAD_TOO_LARGE' } })
+  })
 })

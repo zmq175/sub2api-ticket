@@ -343,4 +343,21 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
     expect((await c.req(c.admin, 'DELETE', `/api/admin/team/${mem.id}`)).status).toBe(200)
     expect((await c.req(c.agent, 'GET', '/api/agent/tickets')).status).toBe(403)
   })
+
+  test('numbers beyond int4: detail/patch 404, search matches nothing', async () => {
+    const c = await setup()
+    await c.create()
+    for (const n of ['2147483648', '9999999999']) {
+      expect((await c.req(c.agent, 'GET', `/api/agent/tickets/${n}`)).status).toBe(404)
+      const p = await c.req(c.agent, 'PATCH', `/api/agent/tickets/${n}`, { priority: 'low' })
+      expect(p.status).toBe(404)
+      expect((await j(p)).error.code).toBe('TICKET_NOT_FOUND')
+    }
+    for (const q of ['12345678901', '#2147483648', '9999999999999999999']) {
+      const r = await c.req(c.agent, 'GET', `/api/agent/tickets?q=${encodeURIComponent(q)}`)
+      expect(r.status).toBe(200)
+      expect(await j(r)).toMatchObject({ total: 0, items: [] })
+    }
+    expect((await c.req(c.agent, 'GET', '/api/agent/tickets?pageSize=51')).status).toBe(400)
+  })
 })

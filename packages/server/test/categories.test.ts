@@ -126,4 +126,20 @@ describe.each(dialectsUnderTest())('categories (%s)', (d) => {
       expect(r).toMatchObject({ actorId: admin.userId, targetType: 'category', targetId: c.id })
     }
   })
+
+  test('out-of-range sort and oversized description → 400', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    const base = { nameZh: '甲', nameEn: 'A' }
+    for (const extra of [{ sort: 2147483648 }, { descriptionZh: 'x'.repeat(501) }]) {
+      expect(
+        (await req(admin.session, 'POST', '/api/admin/categories', { ...base, ...extra })).status,
+      ).toBe(400)
+    }
+    const created = await j(await req(admin.session, 'POST', '/api/admin/categories', base))
+    for (const extra of [{ sort: -2147483649 }, { descriptionEn: 'x'.repeat(501) }]) {
+      const r = await req(admin.session, 'PATCH', `/api/admin/categories/${created.id}`, extra)
+      expect(r.status).toBe(400)
+    }
+  })
 })

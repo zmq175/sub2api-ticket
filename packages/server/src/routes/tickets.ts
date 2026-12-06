@@ -1,4 +1,4 @@
-import { CreateTicketBody, ReplyBody, TICKET_STATUSES } from '@sub2api-ticket/shared'
+import { CreateTicketBody, MAX_PAGE_SIZE, ReplyBody, TICKET_STATUSES } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { type AuthEnv, requireAuth } from '../auth/middleware'
@@ -8,20 +8,15 @@ import {
   createTicket,
   getTicketFor,
   listTicketsFor,
+  parseTicketNumber as parseNumber,
   replyToTicket,
 } from '../domain/tickets'
-import { AppError } from '../errors'
 
 const ListQuery = z.object({
   status: z.enum(TICKET_STATUSES).optional(),
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(20),
 })
-
-function parseNumber(raw: string): number {
-  if (!/^\d{1,15}$/.test(raw)) throw new AppError(404, 'TICKET_NOT_FOUND', 'Ticket not found')
-  return Number(raw)
-}
 
 export function registerTicketRoutes(api: Hono, deps: AppDeps): void {
   const auth = requireAuth(deps)

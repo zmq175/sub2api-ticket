@@ -255,4 +255,16 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
     }
     expect(JSON.parse(rows[0]?.dataJson ?? '{}')).toMatchObject({ role: 'agent' })
   })
+
+  test('out-of-range sub2apiUserId → 400', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    for (const sub2apiUserId of [0, 2147483648, 99999999999]) {
+      const r = await req(admin.session, 'POST', '/api/admin/team', {
+        sub2apiUserId,
+        role: 'agent',
+      })
+      expect(r.status).toBe(400)
+    }
+  })
 })

@@ -9,6 +9,7 @@ import type {
   TicketEventPayload,
   TicketStatus,
 } from '@sub2api-ticket/shared'
+import { INT4_MAX } from '@sub2api-ticket/shared'
 import { type CompiledQuery, type Selectable, sql } from 'kysely'
 import type { z } from 'zod'
 import { atomic } from '../db/atomic'
@@ -78,17 +79,32 @@ function parseJson<T>(s: string | null): T | null {
   }
 }
 
-/** Builds DTOs for a batch of rows with two user lookups total. */
+/** D1 rejects statements with more than 100 bound parameters; `IN (...)` lists stay well below. */
+const IN_CHUNK = 50
+
+function chunks<T>(xs: T[], size = IN_CHUNK): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size))
+  return out
+}
+
+/** Loads users by id in D1-safe chunks (ids are de-duplicated). */
+async function usersByIds(db: Db, ids: string[]) {
+  const unique = [...new Set(ids)]
+  const parts = await Promise.all(
+    chunks(unique).map((part) =>
+      db.selectFrom('users').selectAll().where('id', 'in', part).execute(),
+    ),
+  )
+  return parts.flat()
+}
+
+/** Builds DTOs for a batch of rows with one (chunked) user lookup. */
 export async function toTicketDtos(db: Db, rows: TicketRow[]): Promise<TicketDto[]> {
-  const ids = [...new Set(rows.flatMap((r) => [r.requesterId, r.assigneeId ?? r.requesterId]))]
-  const users =
-    ids.length === 0
-      ? []
-      : await db
-          .selectFrom('users')
-          .select(['id', 'email', 'username'])
-          .where('id', 'in', ids)
-          .execute()
+  const users = await usersByIds(
+    db,
+    rows.flatMap((r) => (r.assigneeId ? [r.requesterId, r.assigneeId] : [r.requesterId])),
+  )
   const byId = new Map(users.map((u) => [u.id, u]))
   return rows.map((r) => {
     const req = byId.get(r.requesterId)
@@ -119,11 +135,10 @@ export async function toTicketDtos(db: Db, rows: TicketRow[]): Promise<TicketDto
 }
 
 async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<MessageDto[]> {
-  const authorIds = [...new Set(rows.flatMap((r) => (r.authorId ? [r.authorId] : [])))]
-  const authors =
-    authorIds.length === 0
-      ? []
-      : await deps.db.selectFrom('users').selectAll().where('id', 'in', authorIds).execute()
+  const authors = await usersByIds(
+    deps.db,
+    rows.flatMap((r) => (r.authorId ? [r.authorId] : [])),
+  )
   const staff = new Map<string, boolean>()
   for (const a of authors) {
     staff.set(a.id, (await resolveRole(deps.db, a, deps.env.BOOTSTRAP_ADMIN_EMAILS)) !== 'user')
@@ -144,9 +159,20 @@ async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<Message
 
 const notFound = () => new AppError(404, 'TICKET_NOT_FOUND', 'Ticket not found')
 
+/** Ticket numbers live in an int4 column on PostgreSQL; anything larger cannot exist. */
+const isTicketNumber = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <= INT4_MAX
+
+/** Parses a `:number` path segment; anything that cannot be a stored ticket number is a 404. */
+export function parseTicketNumber(raw: string): number {
+  if (!/^\d{1,15}$/.test(raw)) throw notFound()
+  const n = Number(raw)
+  if (!isTicketNumber(n)) throw notFound()
+  return n
+}
+
 /** Loads a ticket by its integer number; non-staff viewers only see their own (else 404, never 403). */
 async function findVisible(db: Db, viewer: Viewer, number: number): Promise<TicketRow> {
-  if (!Number.isSafeInteger(number) || number < 1) throw notFound()
+  if (!isTicketNumber(number)) throw notFound()
   const row = await db
     .selectFrom('tickets')
     .selectAll()
@@ -576,8 +602,10 @@ export async function listQueue(
   if (term) {
     const m = /^#?(\d+)$/.exec(term)
     if (m) {
-      const n = (m[1] as string).length > 15 ? -1 : Number(m[1])
-      base = base.where('number', '=', n)
+      const digits = m[1] as string
+      // Out-of-range numbers match nothing (and must not reach an int4 comparison on PostgreSQL).
+      const n = digits.length > 15 ? -1 : Number(digits)
+      base = base.where('number', '=', isTicketNumber(n) ? n : -1)
     } else {
       const pat = `%${escapeLike(term)}%`
       base = base.where(

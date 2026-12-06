@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { sql } from 'kysely'
 import { ZodError } from 'zod'
@@ -9,6 +10,9 @@ import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
+
+/** Largest accepted API request body. Generous for a 20 000-character ticket body in UTF-8. */
+export const MAX_BODY_BYTES = 128 * 1024
 
 /** Optional `mount` receives the `/api` sub-router; feature tasks register routes there. */
 export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => void): Hono {
@@ -26,6 +30,16 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   })
 
   const api = new Hono()
+  // Before any route reads the body (including unauthenticated /auth/exchange): reject oversized
+  // requests by Content-Length, or abort streaming once the limit is crossed.
+  api.use(
+    '*',
+    bodyLimit({
+      maxSize: MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
+    }),
+  )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
   registerTicketRoutes(api, deps)

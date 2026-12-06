@@ -311,4 +311,35 @@ describe.each(dialectsUnderTest())('tickets (%s)', (d) => {
     const list = await j(await req(user, 'GET', '/api/tickets'))
     expect(list.items[0].lastActivityAt).toBe(t.lastActivityAt)
   })
+
+  test('oversized context field → 400', async () => {
+    const c = await setup()
+    const r = await c.req(c.user, 'POST', '/api/tickets', {
+      subject: 's',
+      categoryId: c.categoryId,
+      body: 'b',
+      context: { requestId: 'x'.repeat(201) },
+    })
+    expect(r.status).toBe(400)
+    expect((await j(r)).error.code).toBe('VALIDATION_FAILED')
+  })
+
+  test('ticket numbers beyond int4 are 404, never 500', async () => {
+    const c = await setup()
+    await c.create()
+    for (const n of ['2147483648', '9999999999', '999999999999999']) {
+      const r = await c.req(c.user, 'GET', `/api/tickets/${n}`)
+      expect(r.status).toBe(404)
+      expect((await j(r)).error.code).toBe('TICKET_NOT_FOUND')
+      const m = await c.req(c.user, 'POST', `/api/tickets/${n}/messages`, { body: 'x' })
+      expect(m.status).toBe(404)
+      expect((await c.req(c.user, 'POST', `/api/tickets/${n}/close`)).status).toBe(404)
+    }
+  })
+
+  test('list pageSize is capped at 50', async () => {
+    const c = await setup()
+    expect((await c.req(c.user, 'GET', '/api/tickets?pageSize=50')).status).toBe(200)
+    expect((await c.req(c.user, 'GET', '/api/tickets?pageSize=51')).status).toBe(400)
+  })
 })

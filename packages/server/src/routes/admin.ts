@@ -1,4 +1,4 @@
-import { CategoryBody, TeamMemberBody } from '@sub2api-ticket/shared'
+import { CategoryBody, INT4_MAX, TeamMemberBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth, requireRole } from '../auth/middleware'
@@ -15,9 +15,14 @@ const TeamPatchBody = z.object({
 const CategoryPatchBody = z.object({
   nameZh: CategoryBody.shape.nameZh.optional(),
   nameEn: CategoryBody.shape.nameEn.optional(),
-  descriptionZh: z.string().optional(),
-  descriptionEn: z.string().optional(),
-  sort: z.number().int().optional(),
+  descriptionZh: CategoryBody.shape.descriptionZh,
+  descriptionEn: CategoryBody.shape.descriptionEn,
+  sort: z
+    .number()
+    .int()
+    .min(-INT4_MAX - 1)
+    .max(INT4_MAX)
+    .optional(),
   active: z.boolean().optional(),
 })
 

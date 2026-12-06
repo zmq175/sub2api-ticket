@@ -16,6 +16,10 @@ export const bodySchema = z.string().min(1).max(20000)
 const prioritySchema = z.enum(PRIORITIES)
 const statusSchema = z.enum(TICKET_STATUSES)
 
+/** Largest value of a PostgreSQL `integer` column; bigger numbers would make PG error out (500). */
+export const INT4_MAX = 2147483647
+const contextString = z.string().max(200).optional()
+
 export const ExchangeBody = z.object({ token: z.string().min(1).max(4096) })
 
 export const CreateTicketBody = z.object({
@@ -25,10 +29,10 @@ export const CreateTicketBody = z.object({
   body: bodySchema,
   context: z
     .object({
-      apiKeyName: z.string().optional(),
-      group: z.string().optional(),
-      model: z.string().optional(),
-      requestId: z.string().optional(),
+      apiKeyName: contextString,
+      group: contextString,
+      model: contextString,
+      requestId: contextString,
       occurredAt: z.number().optional(),
     })
     .optional(),
@@ -54,7 +58,7 @@ export const AgentPatchBody = z
 export const TeamMemberBody = z
   .object({
     email: z.string().optional(),
-    sub2apiUserId: z.number().int().optional(),
+    sub2apiUserId: z.number().int().min(1).max(INT4_MAX).optional(),
     role: z.enum(['agent', 'admin']),
   })
   .refine((v) => v.email !== undefined || v.sub2apiUserId !== undefined, {
@@ -64,11 +68,18 @@ export const TeamMemberBody = z
 export const CategoryBody = z.object({
   nameZh: z.string().min(1).max(50),
   nameEn: z.string().min(1).max(50),
-  descriptionZh: z.string().optional(),
-  descriptionEn: z.string().optional(),
-  sort: z.number().int().default(0),
+  descriptionZh: z.string().max(500).optional(),
+  descriptionEn: z.string().max(500).optional(),
+  sort: z
+    .number()
+    .int()
+    .min(-INT4_MAX - 1)
+    .max(INT4_MAX)
+    .default(0),
   active: z.boolean().default(true),
 })
+
+export const MAX_PAGE_SIZE = 50
 
 export const QueueQuery = z.object({
   view: z.enum(['unassigned', 'mine', 'waiting', 'all']).default('all'),
@@ -78,5 +89,6 @@ export const QueueQuery = z.object({
   assigneeId: z.string().optional(),
   q: z.string().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  // D1 allows at most 100 bound parameters per statement; keep pages small enough for batch lookups.
+  pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(20),
 })

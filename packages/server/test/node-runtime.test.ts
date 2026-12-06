@@ -72,6 +72,21 @@ describe('node runtime', () => {
     }
   })
 
+  test('oversized unauthenticated body → 413 before buffering it all', async () => {
+    const s = await startNodeServer(env(dbPath), { webDist })
+    try {
+      const r = await fetch(`${s.url}/api/auth/exchange`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'x'.repeat(1024 * 1024) }),
+      })
+      expect(r.status).toBe(413)
+      expect(((await r.json()) as { error: { code: string } }).error.code).toBe('PAYLOAD_TOO_LARGE')
+    } finally {
+      await s.close()
+    }
+  })
+
   test('second start does not re-run migrations', async () => {
     const count = () => {
       const raw = new BetterSqlite3(dbPath, { readonly: true })
