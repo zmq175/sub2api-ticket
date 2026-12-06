@@ -110,7 +110,7 @@ describe('s3 store (fake fetch)', () => {
 })
 
 const e = process.env
-describe.skipIf(!e.TEST_S3_ENDPOINT)('s3 store (real S3 / MinIO)', () => {
+describe.skipIf(!e.TEST_S3_ENDPOINT)('s3 store (real S3 / SeaweedFS)', () => {
   const opts = {
     endpoint: e.TEST_S3_ENDPOINT ?? '',
     bucket: e.TEST_S3_BUCKET ?? 'test',
@@ -121,7 +121,7 @@ describe.skipIf(!e.TEST_S3_ENDPOINT)('s3 store (real S3 / MinIO)', () => {
   }
   const store = async () => {
     const s = createS3Store(opts)
-    // Create the bucket on first use (PUT is idempotent for the owner on MinIO).
+    // Create the bucket on first use (409 means it already exists).
     await s.check().catch(async () => {
       const { AwsClient } = await import('aws4fetch')
       const c = new AwsClient({ ...opts, service: 's3' })
