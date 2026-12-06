@@ -97,13 +97,27 @@ describe('workers runtime (D1)', () => {
     ).toHaveLength(2)
   })
 
-  test('worker entry serves healthz and caches the app per env', async () => {
-    const workerEnv = { ...rawEnv, DB: env.DB } as unknown as Parameters<typeof worker.fetch>[1]
-    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  const workerEnv = { ...rawEnv, DB: env.DB, ASSETS: env.ASSETS } as unknown as Parameters<
+    typeof worker.fetch
+  >[1]
+
+  test('worker entry serves healthz and api 404 through the app', async () => {
     const r = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
     expect(r.status).toBe(200)
     expect(await j(r)).toEqual({ ok: true, db: true })
     const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
     expect(r2.status).toBe(404)
+  })
+
+  test.each(['/', '/agent/t/1'])('SPA html at %s carries security headers', async (p) => {
+    const r = await worker.fetch(new Request(`https://tickets.test${p}`), workerEnv, ctx)
+    expect(r.status).toBe(200)
+    expect(await r.text()).toContain('<title>spa</title>')
+    expect(r.headers.get('content-security-policy')).toContain(
+      'frame-ancestors https://sub2api.test',
+    )
+    expect(r.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff')
   })
 })

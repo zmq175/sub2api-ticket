@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-pool-workers'
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin'
 import { defineConfig } from 'vitest/config'
 
 // Runs tests inside workerd with a real (miniflare) D1 binding named DB.
@@ -10,10 +10,14 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         miniflare: {
-          // Newest date the bundled workerd supports (wrangler.jsonc pins the production date).
-          compatibilityDate: '2026-08-01',
+          compatibilityDate: '2026-12-01',
           compatibilityFlags: ['nodejs_compat'],
           d1Databases: ['DB'],
+          assets: {
+            directory: path.join(import.meta.dirname, 'test/worker/fixtures/assets'),
+            binding: 'ASSETS',
+            assetConfig: { not_found_handling: 'single-page-application' },
+          },
           bindings: { TEST_MIGRATIONS: migrations },
         },
       }),

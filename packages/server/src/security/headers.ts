@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono'
 
-export function securityHeaders(sub2apiOrigin: string): MiddlewareHandler {
+export function securityHeaderValues(sub2apiOrigin: string): Record<string, string> {
   const csp = [
     "default-src 'self'",
     "img-src 'self' data: blob:",
@@ -11,10 +11,17 @@ export function securityHeaders(sub2apiOrigin: string): MiddlewareHandler {
     "base-uri 'none'",
     "object-src 'none'",
   ].join('; ')
+  return {
+    'Content-Security-Policy': csp,
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+  }
+}
+
+export function securityHeaders(sub2apiOrigin: string): MiddlewareHandler {
+  const values = securityHeaderValues(sub2apiOrigin)
   return async (c, next) => {
     await next()
-    c.res.headers.set('Content-Security-Policy', csp)
-    c.res.headers.set('Referrer-Policy', 'no-referrer')
-    c.res.headers.set('X-Content-Type-Options', 'nosniff')
+    for (const [k, v] of Object.entries(values)) c.res.headers.set(k, v)
   }
 }

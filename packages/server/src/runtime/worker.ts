@@ -4,9 +4,12 @@ import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
 import { parseEnv } from '../env'
 import { createLogger } from '../logging/logger'
+import { securityHeaderValues } from '../security/headers'
 
 export interface WorkerEnv {
   DB: D1Database
+  /** Static SPA assets (wrangler `assets.binding`). */
+  ASSETS: Fetcher
   SUB2API_BASE_URL: string
   PUBLIC_URL: string
   /** Worker secret: `wrangler secret put APP_SECRET`. */
@@ -40,8 +43,20 @@ function getApp(env: WorkerEnv): Hono {
   return app
 }
 
+function isApiPath(pathname: string): boolean {
+  return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')
+}
+
 export default {
-  fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
-    return getApp(env).fetch(req, env, ctx)
+  async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    const app = getApp(env)
+    if (isApiPath(new URL(req.url).pathname)) return app.fetch(req, env, ctx)
+    // SPA HTML is served by the assets layer, which bypasses Hono; add the same headers here
+    // (CSP frame-ancestors is derived from SUB2API_BASE_URL, the single source of truth).
+    const res = await env.ASSETS.fetch(req)
+    const out = new Response(res.body, res)
+    const origin = new URL(env.SUB2API_BASE_URL).origin
+    for (const [k, v] of Object.entries(securityHeaderValues(origin))) out.headers.set(k, v)
+    return out
   },
 }
