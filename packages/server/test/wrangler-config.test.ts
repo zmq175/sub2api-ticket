@@ -42,4 +42,9 @@ describe('wrangler.jsonc', () => {
       { binding: 'ATTACHMENTS', bucket_name: 'sub2api-ticket-attachments' },
     ])
   })
+
+  test('declares cron trigger and R2 binding', () => {
+    expect(config.triggers).toEqual({ crons: ['*/15 * * * *'] })
+    expect(config.r2_buckets.map((b: { binding: string }) => b.binding)).toContain('ATTACHMENTS')
+  })
 })

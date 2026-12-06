@@ -285,3 +285,40 @@ export async function attachmentsByMessage(
   }
   return out
 }
+
+const ORPHAN_TTL_MS = 48 * 3600 * 1000
+const PURGE_BATCH = 200
+
+/** Deletes uploads never linked to a message after the TTL: object first, then the row. */
+export async function purgeOrphanAttachments(
+  deps: AppDeps,
+  opts: { olderThanMs?: number; batch?: number } = {},
+): Promise<{ deleted: number; failed: number }> {
+  const cutoff = deps.now() - (opts.olderThanMs ?? ORPHAN_TTL_MS)
+  const rows = await deps.db
+    .selectFrom('attachments')
+    .select(['id', 'storageKey'])
+    .where('messageId', 'is', null)
+    .where('createdAt', '<', cutoff)
+    .orderBy('createdAt', 'asc')
+    .limit(opts.batch ?? PURGE_BATCH)
+    .execute()
+  let deleted = 0
+  let failed = 0
+  for (const r of rows) {
+    try {
+      await deps.storage.delete(r.storageKey)
+      // Guarded: an attachment linked since the SELECT keeps its row.
+      await deps.db
+        .deleteFrom('attachments')
+        .where('id', '=', r.id)
+        .where('messageId', 'is', null)
+        .execute()
+      deleted++
+    } catch (err) {
+      failed++
+      deps.logger.warn('orphan attachment purge failed', { err, attachmentId: r.id })
+    }
+  }
+  return { deleted, failed }
+}

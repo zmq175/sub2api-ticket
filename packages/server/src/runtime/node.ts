@@ -12,7 +12,9 @@ import { createApp } from '../app'
 import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
+import type { AppDeps } from '../deps'
 import { type Env, parseEnv } from '../env'
+import { startNodeScheduler } from '../jobs/scheduled'
 import { createLogger, type Logger } from '../logging/logger'
 import { createLocalStore } from '../storage/local'
 import { createS3Store } from '../storage/s3'
@@ -99,11 +101,12 @@ export async function startNodeServer(
   const storage = openStorage(env)
   const { db, dialect } = openDb(env, logger)
   let server: ReturnType<typeof serve>
+  let scheduler: { stop(): void }
   try {
     const applied = await migrateNode(db, dialect, migrationsDir(dialect))
     if (applied.length > 0) logger.info('migrations applied', { applied })
 
-    const api = createApp({
+    const deps: AppDeps = {
       env,
       db,
       dialect,
@@ -111,7 +114,8 @@ export async function startNodeServer(
       now: () => Date.now(),
       logger,
       storage,
-    })
+    }
+    const api = createApp(deps)
 
     const root = relative(process.cwd(), webDist) || '.'
 
@@ -133,6 +137,7 @@ export async function startNodeServer(
       const s = serve({ fetch: app.fetch, port: env.PORT }, () => res(s))
       s.once('error', rej)
     })
+    scheduler = startNodeScheduler(deps)
   } catch (err) {
     await db.destroy()
     throw err
@@ -146,6 +151,7 @@ export async function startNodeServer(
     close() {
       // Stop accepting new requests first, then release the database.
       closing ??= (async () => {
+        scheduler.stop()
         await new Promise<void>((res) => {
           server.close(() => res())
           ;(server as Server).closeIdleConnections()

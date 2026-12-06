@@ -39,6 +39,8 @@
     }
   ],
   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
+  // Orphan attachment cleanup and future periodic jobs (src/jobs/scheduled.ts).
+  "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
     "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
     "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com"

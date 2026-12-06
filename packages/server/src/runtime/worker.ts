@@ -2,7 +2,9 @@
 import type { Hono } from 'hono'
 import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
+import type { AppDeps } from '../deps'
 import { parseEnv } from '../env'
+import { runScheduledJobs } from '../jobs/scheduled'
 import { createLogger } from '../logging/logger'
 import { securityHeaderValues } from '../security/headers'
 import { createR2Store } from '../storage/r2'
@@ -22,10 +24,10 @@ export interface WorkerEnv {
 }
 
 // One app per isolate; rebuilt only if the env object identity changes.
-let cached: { env: WorkerEnv; app: Hono } | undefined
+let cached: { env: WorkerEnv; app: Hono; deps: AppDeps } | undefined
 
-function getApp(env: WorkerEnv): Hono {
-  if (cached?.env === env) return cached.app
+function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
+  if (cached?.env === env) return cached
   const parsed = parseEnv({
     SUB2API_BASE_URL: env.SUB2API_BASE_URL,
     PUBLIC_URL: env.PUBLIC_URL,
@@ -35,7 +37,7 @@ function getApp(env: WorkerEnv): Hono {
     DB_DRIVER: 'd1',
     STORAGE_DRIVER: 'r2',
   })
-  const app = createApp({
+  const deps: AppDeps = {
     env: parsed,
     db: createD1Db(env.DB),
     dialect: 'd1',
@@ -43,9 +45,9 @@ function getApp(env: WorkerEnv): Hono {
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
     storage: createR2Store(env.ATTACHMENTS),
-  })
-  cached = { env, app }
-  return app
+  }
+  cached = { env, app: createApp(deps), deps }
+  return cached
 }
 
 function isApiPath(pathname: string): boolean {
@@ -54,7 +56,7 @@ function isApiPath(pathname: string): boolean {
 
 export default {
   async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    const app = getApp(env)
+    const { app } = getApp(env)
     if (isApiPath(new URL(req.url).pathname)) return app.fetch(req, env, ctx)
     // SPA HTML is served by the assets layer, which bypasses Hono; add the same headers here
     // (CSP frame-ancestors is derived from SUB2API_BASE_URL, the single source of truth).
@@ -63,5 +65,8 @@ export default {
     const origin = new URL(env.SUB2API_BASE_URL).origin
     for (const [k, v] of Object.entries(securityHeaderValues(origin))) out.headers.set(k, v)
     return out
+  },
+  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduledJobs(getApp(env).deps))
   },
 }
