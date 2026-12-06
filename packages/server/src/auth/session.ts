@@ -1,31 +1,9 @@
 import { jwtVerify, SignJWT } from 'jose'
+import { deriveKey } from '../security/derive-key'
 
 export const SESSION_TTL_MS = 12 * 3600 * 1000
 
-const keyCache = new Map<string, Promise<Uint8Array>>()
-
-/** HKDF-SHA256(APP_SECRET, info='session') -> 32-byte HS256 key. WebCrypto only. */
-function sessionKey(secret: string): Promise<Uint8Array> {
-  let k = keyCache.get(secret)
-  if (!k) {
-    k = (async () => {
-      const enc = new TextEncoder()
-      const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, [
-        'deriveBits',
-      ])
-      const bits = await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode('session') },
-        base,
-        256,
-      )
-      return new Uint8Array(bits)
-    })()
-    keyCache.set(secret, k)
-    // Do not cache a rejection: later requests must retry derivation.
-    k.catch(() => keyCache.delete(secret))
-  }
-  return k
-}
+const sessionKey = (secret: string) => deriveKey(secret, 'session')
 
 export async function signSession(
   secret: string,

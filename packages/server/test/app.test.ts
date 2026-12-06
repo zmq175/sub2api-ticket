@@ -49,6 +49,21 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     expect(logs.join('\n')).toContain('healthz storage check failed')
   })
 
+  test('route-set csp is not overwritten', async () => {
+    const { deps } = await createTestContext({ dialect: d })
+    const app = createApp(deps, (api: Hono) => {
+      api.get('/own-csp', (c) =>
+        c.body('x', 200, { 'Content-Security-Policy': "default-src 'none'" }),
+      )
+    })
+    const own = await app.request('/api/own-csp')
+    expect(own.headers.get('content-security-policy')).toBe("default-src 'none'")
+    expect(own.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(own.headers.get('referrer-policy')).toBe('no-referrer')
+    const other = await app.request('/healthz')
+    expect(other.headers.get('content-security-policy')).toContain('frame-ancestors')
+  })
+
   test('unknown api route is 404 NOT_FOUND', async () => {
     const { app } = await createTestContext({ dialect: d })
     const res = await app.request('/api/nope')

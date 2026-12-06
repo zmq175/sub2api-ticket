@@ -50,3 +50,17 @@ describe.each(dialectsUnderTest())('rate limits (%s)', (d) => {
     expect(((await r.json()) as { error: { code: string } }).error.code).toBe('TOO_MANY_OPEN')
   })
 })
+
+describe.each(dialectsUnderTest())('rate limit amount (%s)', (d) => {
+  test('amount accumulates within window', async () => {
+    const { db, deps } = await createTestContext({ dialect: d })
+    const hit = (amount: number, now = deps.now()) =>
+      checkRateLimit(db, deps.dialect, 'bytes', 10_000_000_000, 1000, now, amount)
+    await hit(6_000_000_000)
+    await hit(4_000_000_000)
+    await expect(hit(1)).rejects.toMatchObject({ status: 429 })
+    // a new window restarts from `amount`
+    await hit(10_000_000_000, deps.now() + 1000)
+    await expect(hit(1, deps.now() + 1000)).rejects.toMatchObject({ status: 429 })
+  })
+})

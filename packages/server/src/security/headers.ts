@@ -22,6 +22,10 @@ export function securityHeaders(sub2apiOrigin: string): MiddlewareHandler {
   const values = securityHeaderValues(sub2apiOrigin)
   return async (c, next) => {
     await next()
-    for (const [k, v] of Object.entries(values)) c.res.headers.set(k, v)
+    for (const [k, v] of Object.entries(values)) {
+      // A route that set its own CSP (e.g. the file endpoint) keeps it.
+      if (k === 'Content-Security-Policy' && c.res.headers.has(k)) continue
+      c.res.headers.set(k, v)
+    }
   }
 }

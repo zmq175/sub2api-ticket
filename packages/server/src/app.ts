@@ -8,6 +8,7 @@ import type { AppDeps } from './deps'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
+import { registerAttachmentRoutes } from './routes/attachments'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
@@ -44,18 +45,20 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   const api = new Hono()
   // Before any route reads the body (including unauthenticated /auth/exchange): reject oversized
   // requests by Content-Length, or abort streaming once the limit is crossed.
-  api.use(
-    '*',
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) =>
-        c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
-    }),
+  const jsonLimit = bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: (c) =>
+      c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
+  })
+  // Uploads carry raw image bytes and have their own (larger) limit in the route.
+  api.use('*', (c, next) =>
+    c.req.method === 'POST' && c.req.path === '/api/attachments' ? next() : jsonLimit(c, next),
   )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
+  registerAttachmentRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
