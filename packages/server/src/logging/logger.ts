@@ -8,17 +8,26 @@ export interface Logger {
 }
 
 const REDACTED = '[REDACTED]'
-const SENSITIVE_KEY = /token|authorization|password|passwd|secret|api[-_]?key|cookie|credential/i
+const SENSITIVE_KEY =
+  /token|authorization|password|passwd|secret|api[-_]?key|cookie|credential|jwt|session/i
 const URL_PARAM =
-  /([?&](?:[\w.-]*(?:token|secret|password|api[-_]?key|key|code|sig|signature)[\w.-]*)=)[^&#\s"']*/gi
-const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]+/gi
+  /([?&#](?:[\w.-]*(?:token|secret|password|api[-_]?key|key|code|sig|signature)[\w.-]*)=)[^&#\s"']*/gi
+const BEARER = /\b(Bearer)\s+[A-Za-z0-9\-._~+/=]+/gi
+// Basic credentials are base64: at least 8 chars with a digit, capital, '+', '/' or '=' (so "Basic setup" survives).
+const BASIC = /\b(Basic)\s+(?=[A-Za-z0-9+/]*[0-9A-Z+/=])[A-Za-z0-9+/]{8,}={0,2}/g
+const JWT = /eyJ[\w-]+\.[\w-]+\.[\w-]+/g
 
 function redactString(s: string): string {
-  return s.replace(BEARER, `$1 ${REDACTED}`).replace(URL_PARAM, `$1${REDACTED}`)
+  return s
+    .replace(BEARER, `$1 ${REDACTED}`)
+    .replace(BASIC, `$1 ${REDACTED}`)
+    .replace(URL_PARAM, `$1${REDACTED}`)
+    .replace(JWT, REDACTED)
 }
 
 export function redact(v: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof v === 'string') return redactString(v)
+  if (typeof v === 'bigint') return v.toString()
   if (v === null || typeof v !== 'object') return v
   if (seen.has(v)) return '[Circular]'
   seen.add(v)

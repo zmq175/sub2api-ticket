@@ -21,6 +21,36 @@ describe('redact', () => {
   })
 })
 
+describe('redact hardening', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+  test('redacts JWT-shaped strings in free text', () => {
+    const out = JSON.stringify(redact(`upstream said ${jwt} was bad`))
+    expect(out).not.toContain(jwt)
+    expect(out).toContain('upstream said')
+  })
+  test('redacts URL fragments', () => {
+    const a = JSON.stringify(redact('https://x.test/cb#access_token=abc123&state=1'))
+    expect(a).not.toContain('abc123')
+    const b = JSON.stringify(redact('https://x.test/#token=zzz999'))
+    expect(b).not.toContain('zzz999')
+  })
+  test('jwt and session keys are sensitive', () => {
+    const out = JSON.stringify(redact({ jwt: 'aaa', session: 'bbb', Session: 'ccc' }))
+    for (const s of ['aaa', 'bbb', 'ccc']) expect(out).not.toContain(s)
+  })
+  test('bigint does not throw', () => {
+    const lines: string[] = []
+    const log = createLogger('debug', (l) => lines.push(l))
+    expect(() => log.info('n', { id: 12345678901234567890n })).not.toThrow()
+    expect(lines[0]).toContain('12345678901234567890')
+  })
+  test('Basic is case-sensitive and needs a token-like value', () => {
+    expect(redact('Basic dXNlcjpwYXNz')).toBe('Basic [REDACTED]')
+    expect(redact('basic setup is done')).toBe('basic setup is done')
+    expect(redact('Basic setup is done')).toBe('Basic setup is done')
+  })
+})
+
 describe('createLogger', () => {
   test('writes one redacted JSON line per call and honors level', () => {
     const lines: string[] = []
