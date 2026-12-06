@@ -211,6 +211,7 @@ async function renderMail(
   const host = new URL(deps.env.PUBLIC_URL).hostname
   const secret = deps.env.APP_SECRET
 
+  const staff = events.some((e) => STAFF_KINDS.has(e.kind))
   let link: string
   if (notif.linksEnabled) {
     const k = await signTicketLink(secret, {
@@ -218,7 +219,6 @@ async function renderMail(
       userId: recipient.id,
       exp: now + LINK_TTL_MS,
     })
-    const staff = events.some((e) => STAFF_KINDS.has(e.kind))
     link = `${publicUrl}${staff ? '/agent' : ''}/t/${ticket.number}?k=${k}`
   } else {
     link = safeLink(notif.openInSiteUrl, publicUrl)
@@ -262,7 +262,18 @@ async function renderMail(
   }
   // Only the names this kind's template may use (templates.ts allow-list).
   const vars = Object.fromEntries(templateVariables(kind).map((v) => [v, all[v] ?? '']))
-  const rendered = renderTemplate(templateFor(kind, locale), vars, { kind, locale, updateItems })
+  // Footer by audience: staff mail (agent link) vs the requester's; resolved-only is a status notice.
+  const footer = staff
+    ? 'staff'
+    : events.every((e) => e.kind === 'ticket_resolved')
+      ? 'status'
+      : 'requester'
+  const rendered = renderTemplate(templateFor(kind, locale), vars, {
+    kind,
+    locale,
+    updateItems,
+    footer,
+  })
 
   const thread = `<ticket-${ticket.id}@${host}>`
   const headers: Record<string, string> = { 'In-Reply-To': thread, References: thread }

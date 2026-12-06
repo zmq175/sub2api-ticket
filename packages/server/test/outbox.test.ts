@@ -9,6 +9,7 @@ import {
   SKIPPED_OUTBOX_ID,
 } from '../src/domain/outbox'
 import { uuidv7 } from '../src/ids'
+import { MAIL_FOOTERS } from '../src/mail/templates'
 import { sealSecret } from '../src/security/secret-box'
 import { LINK_TTL_MS, verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
@@ -577,6 +578,9 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     const resolved = must(
       (await c.mailsTo(c.user.userId)).find((m) => m.kind === 'ticket_resolved'),
     )
+    expect(resolved.htmlBody).toContain(MAIL_FOOTERS.status[resolved.locale as 'zh' | 'en'])
+    expect(toUser.htmlBody).toContain(MAIL_FOOTERS.requester[toUser.locale as 'zh' | 'en'])
+    expect(toAgent.htmlBody).toContain(MAIL_FOOTERS.staff[toAgent.locale as 'zh' | 'en'])
     expect(resolved.headers['List-Unsubscribe']).toBeUndefined()
     expect(resolved.headers['List-Unsubscribe-Post']).toBeUndefined()
     expect(resolved.headers.References).toBe(`<ticket-${t.id}@tickets.test>`)

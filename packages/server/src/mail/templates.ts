@@ -298,19 +298,46 @@ function substitute(
   return text.replace(VAR_RE, (_m, name: string) => mapValue(name, vars[name] ?? ''))
 }
 
-const FOOTER: Record<Locale, string> = {
-  zh: '如不想再收到此类邮件，可在工单页关闭。',
-  en: 'If you no longer want to receive these emails, you can turn them off on the ticket page.',
+/** Who a mail is for, which decides how it can be turned off. */
+export type MailFooter = 'staff' | 'requester' | 'status' | 'none'
+
+/** Footer copy per audience. Staff switch mail off on their notification preferences page;
+ *  requesters on the ticket page (or with the unsubscribe link); status notices always go out. */
+export const MAIL_FOOTERS: Record<Exclude<MailFooter, 'none'>, Record<Locale, string>> = {
+  staff: {
+    zh: '你可以在工单中心的“通知偏好”页面选择接收哪些邮件通知。',
+    en: 'You can choose which email notifications you get on the Notification preferences page of the ticket center.',
+  },
+  requester: {
+    zh: '不想再收到回复通知？可以在工单页取消勾选“有新回复时邮件通知我”，或使用邮件客户端的退订功能。',
+    en: 'To stop reply notifications, untick “Email me about new replies” on the ticket page, or use the unsubscribe option of your mail app.',
+  },
+  status: {
+    zh: '工单状态变化（例如已解决）的通知始终发送，不能退订。',
+    en: 'Notices about your ticket status, such as this one, are always sent.',
+  },
 }
 
-function layout(siteName: string, bodyHtml: string, locale: Locale): string {
+/** Default audience per kind (previews, test mail); notification mails pass it explicitly. */
+function footerFor(kind: TemplateKind): MailFooter {
+  if (kind === 'test') return 'none'
+  if (kind === 'ticket_resolved') return 'status'
+  if (kind === 'ticket_created' || kind === 'user_replied' || kind === 'ticket_assigned') {
+    return 'staff'
+  }
+  return 'requester'
+}
+
+function layout(siteName: string, bodyHtml: string, footer: string | null): string {
+  const foot = footer
+    ? `\n<div style="padding:16px 24px;font-size:12px;color:#6b7280;">${escapeHtml(footer)}</div>`
+    : ''
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f4f5f7;">
 <div style="max-width:600px;margin:0 auto;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#1f2937;">
 <div style="background:#111827;color:#ffffff;padding:16px 24px;border-radius:8px 8px 0 0;font-size:18px;font-weight:600;">${escapeHtml(siteName)}</div>
-<div style="background:#ffffff;padding:24px;font-size:15px;line-height:1.6;border:1px solid #e5e7eb;border-top:0;">${bodyHtml}</div>
-<div style="padding:16px 24px;font-size:12px;color:#6b7280;">${escapeHtml(FOOTER[locale])}</div>
+<div style="background:#ffffff;padding:24px;font-size:15px;line-height:1.6;border:1px solid #e5e7eb;border-top:0;">${bodyHtml}</div>${foot}
 </div>
 </body></html>`
 }
@@ -326,7 +353,7 @@ const SAFE_LINK = /^https?:\/\/[^\s()<>]+$/i
 export function renderTemplate(
   tpl: TemplateText,
   vars: Record<string, string>,
-  opts: { kind: TemplateKind; locale?: Locale; updateItems?: string[][] },
+  opts: { kind: TemplateKind; locale?: Locale; updateItems?: string[][]; footer?: MailFooter },
 ): { subject: string; text: string; html: string } {
   validateTemplate({ subject: tpl.subject.replace(/[\r\n]+/g, ' '), body: tpl.body }, opts.kind)
   const subjectTpl = applySections(tpl.subject, vars)
@@ -349,10 +376,15 @@ export function renderTemplate(
     n === 'updates' ? updatesMd : RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
   )
   const bodyHtml = md.parse(markdown, { async: false })
+  const footer = opts.footer ?? footerFor(opts.kind)
   return {
     subject,
     text: markdownToText(markdown),
-    html: layout(vars['site.name'] ?? '', bodyHtml, opts.locale ?? 'zh'),
+    html: layout(
+      vars['site.name'] ?? '',
+      bodyHtml,
+      footer === 'none' ? null : MAIL_FOOTERS[footer][opts.locale ?? 'zh'],
+    ),
   }
 }
 

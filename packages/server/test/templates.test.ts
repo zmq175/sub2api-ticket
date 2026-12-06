@@ -4,6 +4,7 @@ import { AppError } from '../src/errors'
 import {
   DEFAULT_TEMPLATES,
   escapeMarkdown,
+  MAIL_FOOTERS,
   markdownListItem,
   renderTemplate,
   sampleUpdates,
@@ -340,6 +341,31 @@ describe('renderTemplate', () => {
         if (kind === 'digest') expect(out.text).toMatch(/^- /m)
       }
     }
+  })
+
+  test('the footer matches the audience: staff, requester, status notice, none for tests', () => {
+    const footer = (kind: Parameters<typeof renderTemplate>[2]['kind'], locale: 'zh' | 'en') =>
+      renderTemplate({ subject: 's', body: 'b' }, sampleVars(kind, locale), { kind, locale }).html
+    for (const locale of LOCALES) {
+      expect(footer('ticket_created', locale)).toContain(MAIL_FOOTERS.staff[locale])
+      expect(footer('ticket_assigned', locale)).toContain(MAIL_FOOTERS.staff[locale])
+      expect(footer('agent_replied', locale)).toContain(MAIL_FOOTERS.requester[locale])
+      expect(footer('ticket_resolved', locale)).toContain(MAIL_FOOTERS.status[locale])
+      const test = footer('test', locale)
+      for (const f of Object.values(MAIL_FOOTERS)) expect(test).not.toContain(f[locale])
+      // explicit audience wins (a digest to staff)
+      expect(
+        renderTemplate({ subject: 's', body: 'b' }, sampleVars('digest', locale), {
+          kind: 'digest',
+          locale,
+          footer: 'staff',
+        }).html,
+      ).toContain(MAIL_FOOTERS.staff[locale])
+    }
+    // staff turn mail off on their notification preferences, not on the ticket page
+    expect(MAIL_FOOTERS.staff.en).not.toMatch(/ticket page/)
+    expect(MAIL_FOOTERS.staff.zh).toContain('通知偏好')
+    expect(MAIL_FOOTERS.status.en).toMatch(/always sent/)
   })
 
   test('every default template renders with sample vars in both locales', () => {
