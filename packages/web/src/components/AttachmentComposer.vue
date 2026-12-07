@@ -197,7 +197,7 @@ defineExpose({ onPaste })
     :class="
       dragging
         ? 'border-primary bg-primary/5'
-        : 'border-gray-300 dark:border-gray-600'
+        : 'border-gray-300 dark:border-dark-600'
     "
     data-test="att-zone"
     @dragenter.prevent="dragDepth++"
@@ -239,7 +239,7 @@ defineExpose({ onPaste })
       <li
         v-for="item in items"
         :key="item.key"
-        class="relative overflow-hidden rounded-md border border-gray-200 dark:border-gray-700"
+        class="relative overflow-hidden rounded-md border border-gray-200 dark:border-dark-700"
         data-test="att-item"
       >
         <img :src="item.previewUrl" :alt="item.name" class="h-24 w-full object-cover" />
@@ -269,7 +269,7 @@ defineExpose({ onPaste })
           </p>
           <div
             v-else-if="item.status === 'uploading'"
-            class="mt-1 h-1.5 overflow-hidden rounded bg-gray-200 dark:bg-gray-700"
+            class="mt-1 h-1.5 overflow-hidden rounded bg-gray-200 dark:bg-dark-700"
             role="progressbar"
             aria-valuemin="0"
             aria-valuemax="100"

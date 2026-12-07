@@ -72,13 +72,13 @@ function remove(name: string) {
       <li
         v-for="name in model"
         :key="name"
-        class="flex items-center gap-1 rounded-full bg-gray-100 py-0.5 pl-2 pr-1 text-xs dark:bg-gray-700"
+        class="flex items-center gap-1 rounded-full bg-gray-100 py-0.5 pl-2 pr-1 text-xs dark:bg-dark-700"
       >
         <span data-test="tag-chip">{{ name }}</span>
         <button
           v-if="!readonly"
           type="button"
-          class="rounded-full px-1 text-gray-500 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-600"
+          class="rounded-full px-1 text-gray-500 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-dark-600"
           :aria-label="$t('tags.remove', { name })"
           :disabled="busy"
           data-test="tag-remove"

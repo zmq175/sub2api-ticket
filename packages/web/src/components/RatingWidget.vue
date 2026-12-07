@@ -74,7 +74,7 @@ async function submit() {
           type="button"
           role="radio"
           class="text-2xl leading-none"
-          :class="n <= stars ? 'text-amber-500' : 'text-gray-300 dark:text-gray-600'"
+          :class="n <= stars ? 'text-amber-500' : 'text-gray-300 dark:text-dark-600'"
           :aria-checked="n === stars"
           :aria-label="$t('rating.star', { n })"
           :data-test="`star-${n}`"

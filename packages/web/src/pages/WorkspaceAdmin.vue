@@ -35,7 +35,7 @@ const { error, loadFailed, loaded, saved, busy, load, save, edited } = useSettin
 
 <template>
   <section class="max-w-2xl space-y-4">
-    <h1 class="text-xl font-semibold">{{ $t('visibility.title') }}</h1>
+    <h1 class="page-title">{{ $t('visibility.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
     <form
       id="workspace-form"

@@ -81,7 +81,7 @@ function choose(c: CannedReplyDto) {
         <li v-for="c in filtered" :key="c.id" role="option" aria-selected="false">
           <button
             type="button"
-            class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
+            class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-gray-100 dark:hover:bg-dark-700"
             data-test="canned-item"
             @click="choose(c)"
           >

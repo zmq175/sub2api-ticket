@@ -51,32 +51,39 @@ describe('app shell navigation', () => {
     w.unmount()
   })
 
-  it('gives admins one Admin entry and a grouped sidebar on admin pages', async () => {
+  it('gives staff one row of tabs and admins a grouped settings area', async () => {
     auth.user = { id: 'a', email: 'a@x.test', username: 'a', role: 'admin' }
     auth.role = 'admin'
     ui.embedded = true
     const { w, router } = await mountAt('/')
-    const top = () => w.get('[data-test="main-nav"]').findAll('a')
-    expect(top().map((a) => a.attributes('href'))).toEqual([
+    const tabs = () => w.get('[data-test="main-nav"]').findAll('a')
+    expect(tabs().map((a) => a.attributes('href'))).toEqual([
       '/',
       '/agent',
       '/agent/canned',
-      '/me/notifications',
       '/stats',
       '/admin/settings/general',
     ])
+    // Inside sub2api the tab row is the first row: it keeps clear of sub2api's floating button.
+    expect(w.get('[data-test="main-nav"]').classes()).toContain('fab-safe')
     expect(w.find('[data-test="admin-nav"]').exists()).toBe(false)
 
     await router.push('/admin/email/outbox')
     await flushPromises()
-    const admin = top().find((a) => a.text() === tt('nav.admin'))
-    expect(admin?.classes()).toContain('font-medium')
+    const settingsTab = tabs().find((a) => a.text() === tt('nav.groupSettings'))
+    expect(settingsTab?.attributes('aria-current')).toBe('page')
     const side = w.get('[data-test="admin-nav"]')
-    for (const g of ['nav.groupSettings', 'nav.email', 'nav.groupData', 'nav.groupReports']) {
+    for (const g of [
+      'nav.groupPersonal',
+      'nav.groupSettings',
+      'nav.email',
+      'nav.groupData',
+      'nav.groupReports',
+    ]) {
       expect(side.text()).toContain(tt(g))
     }
-    const active = side.findAll('a').filter((a) => a.classes().includes('font-medium'))
-    expect(active.map((a) => a.attributes('href'))).toEqual(['/admin/email/outbox'])
+    const current = side.findAll('a').filter((a) => a.attributes('aria-current') === 'page')
+    expect(current.map((a) => a.attributes('href'))).toEqual(['/admin/email/outbox'])
     w.unmount()
   })
 
@@ -90,6 +97,8 @@ describe('app shell navigation', () => {
       .findAll('a')
       .map((a) => a.attributes('href'))
     expect(hrefs).toContain('/agent')
+    // Their "Settings" tab is their notification preferences, without the admin sidebar.
+    expect(hrefs).toContain('/me/notifications')
     expect(hrefs).not.toContain('/admin/settings/general')
     w.unmount()
   })

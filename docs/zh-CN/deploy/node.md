@@ -126,7 +126,7 @@ server {
 
 ## 备份
 
-应用内备份（**数据 → 备份**）写到 `STORAGE_DIR/backups/` 或 S3 bucket 里，用命令行恢复：
+应用内备份（**设置 → 备份**）写到 `STORAGE_DIR/backups/` 或 S3 bucket 里，用命令行恢复：
 
 ```sh
 # 以服务用户、使用服务的环境运行命令行（环境变量文件只有 root 能读；/var/lib/sub2api-ticket 下的

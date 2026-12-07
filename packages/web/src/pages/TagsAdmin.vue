@@ -63,7 +63,7 @@ onMounted(load)
 
 <template>
   <section class="max-w-2xl">
-    <h1 class="mb-2 text-xl font-semibold">{{ $t('tagsAdmin.title') }}</h1>
+    <h1 class="page-title mb-2">{{ $t('tagsAdmin.title') }}</h1>
     <p class="mb-4 text-sm text-gray-500">{{ $t('tagsAdmin.hint') }}</p>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <div class="card overflow-x-auto">
@@ -73,7 +73,7 @@ onMounted(load)
             v-for="tag in tags"
             :key="tag.id"
             :data-test="`tag-${tag.id}`"
-            class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+            class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
           >
             <td class="px-4 py-2" :colspan="editing?.id === tag.id ? 2 : 1">
               <form

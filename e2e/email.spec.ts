@@ -82,8 +82,8 @@ test.beforeAll(async ({ request }) => {
 
 test('1. admin configures SMTP and sends a test mail', async ({ page, request }) => {
   const frame = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
   await frame.getByRole('link', { name: '设置', exact: true }).click()
+  await frame.getByRole('link', { name: '邮件设置', exact: true }).click()
   await expect(frame.getByRole('heading', { name: '邮件设置' })).toBeVisible()
 
   await frame.locator('#email-enabled').check()
@@ -289,7 +289,7 @@ test('6. the outbox lists every notification as sent', async ({ page, request })
     .toBe(true)
 
   const frame = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: '投递记录' }).click()
   await expect(frame.getByRole('heading', { name: '投递记录' })).toBeVisible()
   const rows = frame.locator('tbody tr', { hasText: SUBJECT })
@@ -312,8 +312,8 @@ test('7. with links disabled the old link shows the open-in-site page', async ({
   browser,
 }) => {
   const frame = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
   await frame.getByRole('link', { name: '设置', exact: true }).click()
+  await frame.getByRole('link', { name: '邮件设置', exact: true }).click()
   await expect(frame.locator('#links-enabled')).toBeChecked()
   await frame.locator('#links-enabled').uncheck()
   await frame.locator('[data-test="save-notif"]').click()

@@ -67,7 +67,7 @@ async function loadContext() {
         </dd>
       </div>
     </dl>
-    <div class="border-t border-gray-100 pt-3 dark:border-gray-700">
+    <div class="border-t border-gray-100 pt-3 dark:border-dark-700">
       <h3 class="label">{{ $t('detail.context') }}</h3>
       <dl v-if="related.length" class="space-y-1 text-xs">
         <div v-for="[k, v] in related" :key="k" class="flex gap-2">
@@ -77,7 +77,7 @@ async function loadContext() {
       </dl>
       <p v-else class="text-xs text-gray-500">{{ $t('detail.noContext') }}</p>
     </div>
-    <div v-if="!userContext.disabled" class="border-t border-gray-100 pt-3 dark:border-gray-700">
+    <div v-if="!userContext.disabled" class="border-t border-gray-100 pt-3 dark:border-dark-700">
       <button
         type="button"
         class="btn-ghost w-full"

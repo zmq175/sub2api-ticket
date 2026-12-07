@@ -1,44 +1,58 @@
 <script setup lang="ts">
-import { computed, watchEffect } from 'vue'
+import { computed, provide, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { auth, isStaff } from './auth'
 import LinkSessionBanner from './components/LinkSessionBanner.vue'
+import { FAB_SAFE } from './shell'
 import { publicSite } from './site'
 import { ui } from './ui'
 
-const ON = '!bg-primary/10 !text-primary font-medium'
 const { t, locale } = useI18n()
 const route = useRoute()
+const router = useRouter()
 watchEffect(() => {
   locale.value = ui.locale
   document.title = publicSite.value?.siteName || t('app.title')
 })
 
-type NavLink = { to: string; label: string; match?: string }
-type NavGroup = { label: string; links: NavLink[] }
+type NavLink = { to: string; label: string; active: (path: string) => boolean }
+type NavGroup = { label: string; links: { to: string; label: string }[] }
 
 const isAdmin = computed(() => auth.role === 'admin')
+const signedIn = computed(() => !!auth.user && !auth.scope && !route.meta.public)
+const inSettings = (p: string) => p.startsWith('/admin/') || p === '/me/notifications'
 
-// Top bar: the few places people switch between all day. Admin pages live behind one "Admin"
-// entry and get their own sidebar, so the bar stays one short row inside the sub2api iframe.
-const links = computed(() => {
-  const l: NavLink[] = [{ to: '/', label: t('nav.myTickets') }]
-  if (isStaff()) {
-    l.push(
-      { to: '/agent', label: t('nav.agent') },
-      { to: '/agent/canned', label: t('nav.canned') },
-      { to: '/me/notifications', label: t('nav.notifications') },
-      { to: '/stats', label: t('nav.stats') },
-    )
-  }
-  if (isAdmin.value) {
-    l.push({ to: '/admin/settings/general', label: t('nav.admin'), match: '/admin/' })
-  }
-  return l
+// One row of tabs for the people who answer tickets. Users have one place to be (their tickets),
+// so they get no tabs at all.
+const tabs = computed<NavLink[]>(() => {
+  if (!isStaff()) return []
+  return [
+    {
+      to: '/',
+      label: t('nav.myTickets'),
+      active: (p) => p === '/' || p === '/new' || p.startsWith('/t/'),
+    },
+    {
+      to: '/agent',
+      label: t('nav.agent'),
+      active: (p) => p === '/agent' || p.startsWith('/agent/t/'),
+    },
+    { to: '/agent/canned', label: t('nav.canned'), active: (p) => p === '/agent/canned' },
+    { to: '/stats', label: t('nav.stats'), active: (p) => p === '/stats' },
+    {
+      to: isAdmin.value ? '/admin/settings/general' : '/me/notifications',
+      label: t('nav.groupSettings'),
+      active: inSettings,
+    },
+  ]
 })
 
-const adminGroups = computed<NavGroup[]>(() => [
+const settingsGroups = computed<NavGroup[]>(() => [
+  {
+    label: t('nav.groupPersonal'),
+    links: [{ to: '/me/notifications', label: t('nav.notifications') }],
+  },
   {
     label: t('nav.groupSettings'),
     links: [
@@ -74,85 +88,107 @@ const adminGroups = computed<NavGroup[]>(() => [
   },
 ])
 
-// Link sessions and public pages (unsubscribe) show no navigation. Inside sub2api a plain user
-// has only "My tickets": sub2api already titles the page, so the bar would be empty chrome.
-const showNav = computed(
-  () =>
-    !!auth.user && !auth.scope && !route.meta.public && !(ui.embedded && links.value.length === 1),
+const showTabs = computed(() => signedIn.value && tabs.value.length > 0)
+// Outside sub2api (email links, a new tab) the page needs its own identity bar.
+const showBrandBar = computed(() => signedIn.value && !ui.embedded)
+const showSettingsNav = computed(() => signedIn.value && isAdmin.value && inSettings(route.path))
+// Inside sub2api, the first row of the page sits under sub2api's floating "open in new tab" button.
+provide(
+  FAB_SAFE,
+  computed(() => ui.embedded && !showTabs.value),
 )
-const showAdminNav = computed(
-  () => showNav.value && isAdmin.value && route.path.startsWith('/admin/'),
-)
-const isActive = (l: NavLink) =>
-  l.match
-    ? route.path.startsWith(l.match)
-    : l.to === '/'
-      ? route.path === '/'
-      : route.path.startsWith(l.to)
-// Embedded, the iframe is the whole sub2api content area: use its width instead of a centred column.
-const frame = computed(() => (ui.embedded ? 'px-6' : 'mx-auto max-w-6xl px-4'))
+const frame = computed(() => (ui.embedded ? 'px-4 sm:px-6' : 'mx-auto max-w-6xl px-4 sm:px-6'))
+const goTo = (e: Event) => router.push((e.target as HTMLSelectElement).value)
 </script>
 
 <template>
   <LinkSessionBanner v-if="auth.user && auth.scope" />
   <header
-    v-if="showNav"
-    class="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800"
+    v-if="showBrandBar"
+    class="border-b border-gray-200/80 bg-white/80 backdrop-blur dark:border-dark-800 dark:bg-dark-900/80"
   >
-    <div :class="frame" class="flex items-center gap-6 py-2">
-      <span v-if="!ui.embedded" class="flex shrink-0 items-center gap-2 font-semibold text-primary">
-        <img
-          v-if="publicSite?.logoUrl"
-          :src="publicSite.logoUrl"
-          alt=""
-          class="h-7 max-w-32 object-contain"
-          data-test="site-logo"
-        />
-        <span data-test="site-name">{{ publicSite?.siteName || $t('app.title') }}</span>
+    <div :class="frame" class="flex h-14 items-center gap-3">
+      <img
+        v-if="publicSite?.logoUrl"
+        :src="publicSite.logoUrl"
+        alt=""
+        class="h-7 max-w-32 object-contain"
+        data-test="site-logo"
+      />
+      <span class="font-semibold text-gray-900 dark:text-white" data-test="site-name">
+        {{ publicSite?.siteName || $t('app.title') }}
       </span>
-      <nav class="flex flex-wrap gap-1 text-sm" data-test="main-nav">
-        <RouterLink
-          v-for="l in links"
-          :key="l.to"
-          :to="l.to"
-          class="rounded-lg px-3 py-1.5 text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700"
-          :class="isActive(l) ? ON : ''"
-        >
-          {{ l.label }}
-        </RouterLink>
-      </nav>
-      <span v-if="!ui.embedded" class="ml-auto hidden text-xs text-gray-500 sm:inline">
+      <span class="ml-auto truncate text-sm text-gray-500 dark:text-dark-400">
         {{ auth.user?.username }}
       </span>
     </div>
   </header>
-  <div :class="frame" class="py-6">
-    <div v-if="showAdminNav" class="gap-8 md:grid md:grid-cols-[11rem_minmax(0,1fr)]">
-      <nav
-        class="mb-6 flex flex-wrap gap-x-6 gap-y-4 text-sm md:mb-0 md:block md:space-y-5"
-        data-test="admin-nav"
+
+  <div :class="frame">
+    <nav
+      v-if="showTabs"
+      class="flex gap-1 overflow-x-auto border-b border-gray-200 pt-2 dark:border-dark-700"
+      :class="ui.embedded ? 'fab-safe' : ''"
+      data-test="main-nav"
+    >
+      <RouterLink
+        v-for="tab in tabs"
+        :key="tab.label"
+        :to="tab.to"
+        class="-mb-px shrink-0 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors"
+        :class="
+          tab.active(route.path)
+            ? 'border-primary text-primary-ink dark:text-primary-ink-dark'
+            : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-800 dark:text-dark-400 dark:hover:border-dark-600 dark:hover:text-gray-200'
+        "
+        :aria-current="tab.active(route.path) ? 'page' : undefined"
       >
-        <div v-for="g in adminGroups" :key="g.label">
-          <div class="mb-1 px-3 text-xs font-medium text-gray-400">{{ g.label }}</div>
-          <div class="flex flex-wrap gap-1 md:flex-col">
-            <RouterLink
-              v-for="l in g.links"
-              :key="l.to"
-              :to="l.to"
-              class="rounded-lg px-3 py-1.5 text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700"
-              :class="route.path === l.to ? ON : ''"
+        {{ tab.label }}
+      </RouterLink>
+    </nav>
+
+    <div class="pb-10" :class="showTabs ? 'pt-6' : 'pt-5 sm:pt-6'">
+      <div v-if="showSettingsNav" class="gap-8 md:grid md:grid-cols-[12rem_minmax(0,1fr)]">
+        <label class="mb-5 block md:hidden">
+          <span class="sr-only">{{ $t('nav.groupSettings') }}</span>
+          <select class="input" :value="route.path" data-test="settings-select" @change="goTo">
+            <optgroup v-for="g in settingsGroups" :key="g.label" :label="g.label">
+              <option v-for="l in g.links" :key="l.to" :value="l.to">{{ l.label }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <nav class="hidden space-y-6 md:block" data-test="admin-nav">
+          <div v-for="g in settingsGroups" :key="g.label">
+            <p
+              class="mb-2 px-3 text-xs font-semibold tracking-wider text-gray-400 dark:text-dark-500"
             >
-              {{ l.label }}
-            </RouterLink>
+              {{ g.label }}
+            </p>
+            <div class="space-y-0.5">
+              <RouterLink
+                v-for="l in g.links"
+                :key="l.to"
+                :to="l.to"
+                class="block rounded-xl px-3 py-2 text-sm font-medium transition-colors"
+                :class="
+                  route.path === l.to
+                    ? 'bg-primary-soft text-primary-ink dark:bg-primary/15 dark:text-primary-ink-dark'
+                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-300 dark:hover:bg-dark-800 dark:hover:text-white'
+                "
+                :aria-current="route.path === l.to ? 'page' : undefined"
+              >
+                {{ l.label }}
+              </RouterLink>
+            </div>
           </div>
-        </div>
-      </nav>
-      <main class="min-w-0">
+        </nav>
+        <main class="min-w-0">
+          <RouterView />
+        </main>
+      </div>
+      <main v-else>
         <RouterView />
       </main>
     </div>
-    <main v-else>
-      <RouterView />
-    </main>
   </div>
 </template>

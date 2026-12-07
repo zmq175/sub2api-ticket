@@ -128,7 +128,7 @@ test.afterAll(async ({ request }) => {
 
 test('1. admin brands the site; the user page follows', async ({ page, browser }) => {
   const { frame } = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: '常规', exact: true }).click()
   await expect(frame.locator('#gen-site-name')).not.toHaveValue('')
   await frame.locator('#gen-site-name').fill(SITE_NAME)
@@ -139,7 +139,7 @@ test('1. admin brands the site; the user page follows', async ({ page, browser }
 
   // Saved values survive a reload of the settings page.
   await page.reload()
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: '常规', exact: true }).click()
   await expect(frame.locator('#gen-site-name')).toHaveValue(SITE_NAME)
   await expect(frame.locator('#gen-color')).toHaveValue(COLOR)
@@ -155,7 +155,7 @@ test('1. admin brands the site; the user page follows', async ({ page, browser }
 
 test('2. round robin gives two new tickets to two agents', async ({ page, browser }) => {
   const { frame } = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: 'SLA 与自动化' }).click()
   await frame.locator('#auto-assign').selectOption('round_robin')
   await frame.locator('[data-test="save-automation"]').click()
@@ -175,7 +175,7 @@ test('2. round robin gives two new tickets to two agents', async ({ page, browse
     const label = /#\d+/.exec((await heading.textContent()) ?? '')?.[0] ?? ''
     expect(label).not.toBe('')
     tickets[key] = { number: Number(label.slice(1)), label }
-    await user.frame.getByRole('link', { name: '← 返回' }).click()
+    await user.frame.getByRole('link', { name: '返回', exact: true }).click()
   }
   await user.ctx.close()
 
@@ -333,7 +333,7 @@ test('6. the user rates; the admin sees it in stats and exports CSV', async ({ p
 
 test('7. the audit log filters to the settings changes', async ({ page }) => {
   const { frame } = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: '审计日志' }).click()
   await frame.locator('#audit-action').fill('settings.update')
   await frame.locator('#audit-target-type').fill('settings')

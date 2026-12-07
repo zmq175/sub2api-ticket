@@ -54,7 +54,7 @@ async function settled(request: APIRequestContext): Promise<Backup[]> {
 async function openBackups(page: Page) {
   await page.goto(`${MOCK}/custom/1?as=admin-token`)
   const frame = page.frameLocator('#ticket')
-  await frame.getByRole('link', { name: '管理', exact: true }).click()
+  await frame.getByRole('link', { name: '设置', exact: true }).click()
   await frame.getByRole('link', { name: '备份', exact: true }).click()
   await expect(frame.getByRole('heading', { name: '备份', exact: true })).toBeVisible()
   return frame

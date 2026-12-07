@@ -55,7 +55,9 @@ describe('NewTicket', () => {
     const w = await render()
     expect(w.find('[data-test="no-categories"]').text()).toContain('暂无可选分类，请联系管理员')
     expect(w.find('form').exists()).toBe(false)
-    expect(w.findComponent(RouterLinkStub).exists()).toBe(false)
+    expect(w.findAllComponents(RouterLinkStub).map((l) => l.props('to'))).not.toContain(
+      '/admin/categories',
+    )
   })
 
   it('links admins to category management from the empty state', async () => {

@@ -112,8 +112,8 @@ onMounted(() => {
 
 <template>
   <section>
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('agent.queue') }}</h1>
-    <div class="mb-4 flex flex-wrap gap-1 border-b border-gray-200 dark:border-gray-700">
+    <h1 class="page-title mb-6">{{ $t('agent.queue') }}</h1>
+    <div class="mb-4 flex flex-wrap gap-1 border-b border-gray-200 dark:border-dark-700">
       <button
         v-for="v in VIEWS"
         :key="v"
@@ -127,7 +127,7 @@ onMounted(() => {
         @click="f.view = v"
       >
         {{ $t(`agent.view.${v}`) }}
-        <span class="ml-1 rounded-full bg-gray-200 px-1.5 text-xs dark:bg-gray-700">
+        <span class="ml-1 rounded-full bg-gray-200 px-1.5 text-xs dark:bg-dark-700">
           {{ data?.counts[v] ?? '–' }}
         </span>
       </button>

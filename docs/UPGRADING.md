@@ -25,7 +25,7 @@ deploy:
 
 ### The delivery log is now kept for 90 days
 
-New page **Data → Retention** (admins). These are the retention settings and their defaults:
+New page **Settings → Retention** (admins). These are the retention settings and their defaults:
 
 | Data | Default | Allowed |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ upgrade you can set **Email delivery log** to 0 (forever) to stop further deleti
 
 ### Backups
 
-New page **Data → Backups** (admins) and a `sub2api-ticket` command line for restoring. Read the
+New page **Settings → Backups** (admins) and a `sub2api-ticket` command line for restoring. Read the
 [backup and restore runbook](backup-restore.md); the essentials:
 
 - **Scheduled backups are on by default**, daily at 03:00 in the time zone of **Settings →
@@ -158,7 +158,7 @@ Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复�
 
 ### 投递记录现在保留 90 天
 
-新页面 **数据 → 数据保留**（仅管理员）。保留设置及其默认值如下：
+新页面 **设置 → 数据保留**（仅管理员）。保留设置及其默认值如下：
 
 | 数据 | 默认 | 可选范围 |
 | --- | --- | --- |
@@ -190,7 +190,7 @@ Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复�
 
 ### 备份
 
-新页面 **数据 → 备份**（仅管理员），以及用于恢复的 `sub2api-ticket` 命令行。请阅读
+新页面 **设置 → 备份**（仅管理员），以及用于恢复的 `sub2api-ticket` 命令行。请阅读
 [备份与恢复手册](zh-CN/backup-restore.md)，要点如下：
 
 - **定时备份默认开启**，每天 03:00（按 **设置 → 常规** 里的时区），保留 30 份。定时备份只在该时间之后的
@@ -304,7 +304,7 @@ affected either.
 
 ### Revoking email links (replaces rotating `APP_SECRET`)
 
-**Email → Settings → Notification settings → Revoke all email links** (admins, with a confirmation)
+**Settings → Email settings → Notification settings → Revoke all email links** (admins, with a confirmation)
 raises the link generation (by 1 in P4; since P5 to `max(previous + 1, now)`, see P4 → P5). At
 once:
 
@@ -338,7 +338,7 @@ saved. Scripts should call `PUT /api/admin/settings/general`.
 
 **Default language**: **General → Default language** is the language of the web pages when the
 address has no `lang` parameter. At the moment it does **not** change the language of mail or the
-language stored for new users. Mail still uses the recipient's own language, then **Email → Settings
+language stored for new users. Mail still uses the recipient's own language, then **Settings → Email settings
 → Default email language**. Set both if you change it.
 
 **Time zone** (General, IANA name, default `UTC`) is used for business hours and for the daily
@@ -502,7 +502,7 @@ P4 每 5 分钟运行一次自动化任务：SLA 预警、自动解决、自动�
 
 ### 吊销邮件链接（代替更换 `APP_SECRET`）
 
-**邮件 → 设置 → 通知设置 → 吊销所有邮件链接**（仅管理员，需要确认）会提高链接代际（P4 中加一；P5 起为 `max(原值 + 1, now)`，见 P4 → P5），立即生效：
+**设置 → 邮件设置 → 通知设置 → 吊销所有邮件链接**（仅管理员，需要确认）会提高链接代际（P4 中加一；P5 起为 `max(原值 + 1, now)`，见 P4 → P5），立即生效：
 
 - 目前发出的所有链接访问码全部失效，包括投递记录里还在排队的邮件中的链接；
 - 所有通过邮件链接建立的受限会话立即结束（`401`）；
@@ -529,7 +529,7 @@ P3 的设置会被沿用：在第一次保存"常规"之前，它显示（邮件
 `PUT /api/admin/settings/general`。
 
 **默认语言**：**常规 → 默认语言** 是页面地址里没有 `lang` 参数时网页使用的语言。目前它**不影响**邮件
-语言，也不影响新用户保存的语言：邮件仍然先用收件人自己的语言，其次用 **邮件 → 设置 → 邮件默认语言**。
+语言，也不影响新用户保存的语言：邮件仍然先用收件人自己的语言，其次用 **设置 → 邮件设置 → 邮件默认语言**。
 如需修改，请两处都改。
 
 **时区**（常规，IANA 名称，默认 `UTC`）用于营业时间和统计的按天分桶。请在配置营业时间之前先设好。
@@ -642,7 +642,7 @@ old notifications.
 
 ### Turning email on
 
-As an admin open **Email → Settings**:
+As an admin open **Settings → Email settings**:
 
 1. Pick a provider and fill in the sender (from address, optional name and reply-to):
    - **SMTP**: host, port, encryption, user name and password. Encryption is `TLS` (implicit TLS,
@@ -662,7 +662,7 @@ As an admin open **Email → Settings**:
    one email), the site name, the "open in site" URL (defaults to `SUB2API_BASE_URL`) and the
    default language for users who never chose one.
 
-Templates (Chinese and English) are under **Email → Templates**; **Email → Delivery log** shows every
+Templates (Chinese and English) are under **Settings → Templates**; **Settings → Delivery log** shows every
 queued mail with its status, and failed mails can be re-sent there, one by one or all at once with
 **Resend all failed**. Failed deliveries are retried with back-off (6 attempts over about an hour);
 permanent errors for one message (for example the recipient is rejected with SMTP 550) are not
@@ -716,7 +716,7 @@ mail, for the unsubscribe link and as the host part of `Message-ID`.
      ```
 
   2. Onboard your sending domain: `wrangler email sending enable <domain>`.
-  3. Deploy, then pick "Cloudflare Email" in **Email → Settings**. The from address must be on the
+  3. Deploy, then pick "Cloudflare Email" in **Settings → Email settings**. The from address must be on the
      onboarded domain. The option stays disabled while the `EMAIL` binding is missing.
 - The `TRUST_PROXY` variable (below) is ignored on Workers: the client address comes from
   Cloudflare.
@@ -752,7 +752,7 @@ read and answer the ticket without going through sub2api first.
   category names. Everything else (other tickets, closing the ticket, internal notes, status changes,
   admin pages) answers `403 SCOPE_RESTRICTED` and is hidden in the UI. Staff who need the full
   workbench use **Open in site**.
-- **Turning deep links off**: **Email → Settings → Notification settings**, untick **Use sign-in-free
+- **Turning deep links off**: **Settings → Email settings → Notification settings**, untick **Use sign-in-free
   deep links in emails**, save. From then on mails link to the "open in site" URL, and opening an
   existing link (or using a restricted session) shows "links are turned off" with an **Open in site**
   button.
@@ -770,7 +770,7 @@ read and answer the ticket without going through sub2api first.
   - makes the stored SMTP password and Resend API key unreadable (they are encrypted with a key
     derived from `APP_SECRET`). Mail delivery pauses, `/healthz` shows `"email": "failing"`
     and the log says `email secret cannot be opened
-    (APP_SECRET changed?)`. **Re-enter the password or API key** in **Email → Settings** and save
+    (APP_SECRET changed?)`. **Re-enter the password or API key** in **Settings → Email settings** and save
     (the page still shows "set", because the old encrypted value is still stored). Queued mail is
     then delivered. Cloudflare Email has no stored secret and is not affected.
 
@@ -785,7 +785,7 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
 
 ### 开启邮件
 
-管理员打开 **邮件 → 设置**：
+管理员打开 **设置 → 邮件设置**：
 
 1. 选择发信方式，填写发件人（发件人地址，可选的发件人名称和回复地址）：
    - **SMTP**：主机、端口、加密方式、用户名和密码。加密方式有 `TLS`（隐式 TLS，常用 465 端口）、
@@ -802,7 +802,7 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
    收到的同一工单的多次变化合并成一封）、站点名称、"站内打开地址"（默认是 `SUB2API_BASE_URL`），
    以及没有选过语言的用户使用的默认语言。
 
-中英文模板在 **邮件 → 模板** 中编辑；**邮件 → 投递记录** 列出每封排队的邮件及其状态，发送失败的
+中英文模板在 **设置 → 模板** 中编辑；**设置 → 投递记录** 列出每封排队的邮件及其状态，发送失败的
 可以在这里逐封重发，也可以点 **全部失败重发** 一次重新排队。投递失败会退避重试（共 6 次，约一小时
 内）；针对单封邮件的永久性错误（例如收件人被 SMTP 550 拒绝）不重试。配置问题（SMTP 密码或 API Key
 错误、TLS 或证书错误、服务器连不上、密钥无法解密）不会让任何邮件失败：投递会**暂停**，排队的邮件
@@ -845,7 +845,7 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
      ```
 
   2. 接入发信域名：`wrangler email sending enable <域名>`。
-  3. 部署后在 **邮件 → 设置** 中选择"Cloudflare Email"。发件人地址必须属于已接入的域名。缺少
+  3. 部署后在 **设置 → 邮件设置** 中选择"Cloudflare Email"。发件人地址必须属于已接入的域名。缺少
      `EMAIL` 绑定时该选项不可选。
 - 下文的 `TRUST_PROXY` 在 Workers 上无效：客户端地址由 Cloudflare 提供。
 
@@ -874,7 +874,7 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
   一个最长 **12 小时**（不超过访问码本身的有效期）的受限会话。受限会话只能查看这张工单、发公开回复
   （可带图片）和读取分类名称。其他操作（别的工单、关闭工单、内部备注、改状态、管理页面）一律返回
   `403 SCOPE_RESTRICTED`，界面上也不显示。需要完整工作台的客服请点 **在站内打开**。
-- **关闭深链接**：**邮件 → 设置 → 通知设置**，取消勾选 **邮件中使用免登录深链接** 并保存。此后邮件里
+- **关闭深链接**：**设置 → 邮件设置 → 通知设置**，取消勾选 **邮件中使用免登录深链接** 并保存。此后邮件里
   的链接改为"站内打开地址"；打开已发出的链接（或继续使用受限会话）会提示链接已关闭，并提供
   **在站内打开** 按钮。
 - **这是暂停，不是作废。** 重新开启后，所有未过期的访问码（发出后 14 天内）重新可用，未过期的受限
@@ -886,7 +886,7 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
   - 让所有已发出的工单链接和退订链接失效，包括投递记录里还在排队的邮件；
   - 让已保存的 SMTP 密码和 Resend API Key 无法解密（它们用从 `APP_SECRET` 派生的密钥加密）。邮件投递
     会暂停，`/healthz` 显示 `"email": "failing"`，日志里出现
-    `email secret cannot be opened (APP_SECRET changed?)`。请在 **邮件 → 设置** 中
+    `email secret cannot be opened (APP_SECRET changed?)`。请在 **设置 → 邮件设置** 中
     **重新填写密码或 API Key** 并保存（页面仍显示"已设置"，因为旧的密文还在）。之后排队的邮件会继续
     投递。Cloudflare Email 没有保存密钥，不受影响。
 

@@ -104,7 +104,7 @@ onMounted(() => {
 <template>
   <section>
     <div class="mb-4 flex items-center justify-between gap-2">
-      <h1 class="text-xl font-semibold">{{ $t('audit.title') }}</h1>
+      <h1 class="page-title">{{ $t('audit.title') }}</h1>
       <button
         type="button"
         class="btn-ghost"
@@ -149,7 +149,7 @@ onMounted(() => {
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <div class="card overflow-x-auto">
       <table class="w-full text-left text-sm">
-        <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-gray-700">
+        <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-dark-700">
           <tr>
             <th class="px-4 py-2 font-medium">{{ $t('audit.time') }}</th>
             <th class="px-4 py-2 font-medium">{{ $t('audit.actor') }}</th>
@@ -163,7 +163,7 @@ onMounted(() => {
             v-for="a in items"
             :key="a.id"
             data-test="audit-row"
-            class="border-b border-gray-100 align-top last:border-0 dark:border-gray-700/50"
+            class="border-b border-gray-100 align-top last:border-0 dark:border-dark-700/50"
           >
             <td class="whitespace-nowrap px-4 py-2 text-gray-500">{{ fmtTime(a.createdAt) }}</td>
             <td class="px-4 py-2">{{ a.actor?.name ?? $t('audit.system') }}</td>

@@ -7,7 +7,7 @@ const props = defineProps<{ priority: Priority }>()
 const color = computed(
   () =>
     ({
-      low: 'text-gray-500 dark:text-gray-400',
+      low: 'text-gray-500 dark:text-dark-400',
       normal: 'text-gray-700 dark:text-gray-300',
       high: 'text-orange-600 dark:text-orange-400',
       urgent: 'text-red-600 dark:text-red-400',

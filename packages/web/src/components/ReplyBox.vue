@@ -78,19 +78,19 @@ defineExpose({
 </script>
 
 <template>
-  <form class="card space-y-3 p-4" @submit.prevent="send">
-    <div v-if="staff" class="flex gap-1 text-sm">
+  <form class="card space-y-3 p-4 sm:p-5" @submit.prevent="send">
+    <div v-if="staff" class="inline-flex gap-1 rounded-xl bg-gray-100 p-1 text-sm dark:bg-dark-800">
       <button
         v-for="k in ['public', 'internal'] as const"
         :key="k"
         type="button"
-        class="rounded-md px-2.5 py-1"
+        class="rounded-lg px-3 py-1 font-medium transition-colors"
         :class="
           kind === k
             ? k === 'internal'
-              ? 'bg-amber-100 font-medium text-amber-900 dark:bg-amber-900 dark:text-amber-100'
-              : 'bg-primary/10 font-medium text-primary'
-            : 'text-gray-500'
+              ? 'bg-amber-100 text-amber-900 shadow-sm dark:bg-amber-900/60 dark:text-amber-100'
+              : 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+            : 'text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-gray-200'
         "
         @click="kind = k"
       >

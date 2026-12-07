@@ -144,7 +144,7 @@ What else to know:
   at the top level of the `wrangler.jsonc` you deploy with, and deploy: in
   `packages/server/wrangler.jsonc` the line is already there as a comment (uncomment it); in the
   root `wrangler.jsonc` of your Deploy-button repository (then push) and in the release bundle's
-  `wrangler.jsonc`, add it. Then choose "Cloudflare Email" under **Email → Settings**. SMTP (port
+  `wrangler.jsonc`, add it. Then choose "Cloudflare Email" under **Settings → Email settings**. SMTP (port
   465 or 587) and Resend need no binding.
 - **Logs**: the config turns off invocation logs and redacts query strings, because users arrive
   with their sub2api token in the address. Keep it that way.

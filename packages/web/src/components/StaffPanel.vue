@@ -54,7 +54,7 @@ watch(
 <template>
   <aside class="card space-y-4 p-4">
     <h2 class="text-sm font-semibold">{{ $t('staff.title') }}</h2>
-    <p v-if="closed" class="text-sm text-gray-500 dark:text-gray-400" data-test="closed-note">{{ $t('staff.closedNote') }}</p>
+    <p v-if="closed" class="text-sm text-gray-500 dark:text-dark-400" data-test="closed-note">{{ $t('staff.closedNote') }}</p>
     <p v-if="error" class="error-text">{{ error }}</p>
     <div v-if="ticket.sla">
       <span class="label">{{ $t('tickets.sla') }}</span>

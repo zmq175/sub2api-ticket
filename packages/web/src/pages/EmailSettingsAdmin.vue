@@ -259,7 +259,7 @@ onMounted(load)
 
 <template>
   <section class="max-w-2xl space-y-6">
-    <h1 class="text-xl font-semibold">{{ $t('emailSettings.title') }}</h1>
+    <h1 class="page-title">{{ $t('emailSettings.title') }}</h1>
     <p v-if="error" class="error-text">
       {{ error }}
       <button v-if="loadFailed" type="button" class="btn-ghost ml-2" data-test="email-retry" @click="load">
@@ -304,7 +304,7 @@ onMounted(load)
         </div>
       </fieldset>
 
-      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
         <legend class="label">{{ $t('emailSettings.smtpTitle') }}</legend>
         <div class="grid gap-3 sm:grid-cols-[1fr_6rem_10rem]">
           <label class="block">
@@ -369,7 +369,7 @@ onMounted(load)
         </div>
       </fieldset>
 
-      <div class="border-t border-gray-100 pt-3 dark:border-gray-700">
+      <div class="border-t border-gray-100 pt-3 dark:border-dark-700">
         <label class="label" for="resend-key">{{ $t('emailSettings.resendKey') }}</label>
         <div class="flex gap-2">
           <input
@@ -396,7 +396,7 @@ onMounted(load)
         </span>
       </div>
 
-      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
         <legend class="label">{{ $t('emailSettings.sender') }}</legend>
         <label class="block">
           <span class="label">{{ $t('emailSettings.fromName') }}</span>
@@ -418,7 +418,7 @@ onMounted(load)
     </form>
 
     <div class="card space-y-3 p-4">
-      <h2 class="text-sm font-semibold">{{ $t('emailSettings.testTitle') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('emailSettings.testTitle') }}</h2>
       <div class="flex flex-wrap items-end gap-2">
         <label class="block min-w-64 flex-1">
           <span class="label">{{ $t('emailSettings.testTo') }}</span>
@@ -452,7 +452,7 @@ onMounted(load)
       @input="notifSaved = false"
       @change="notifSaved = false"
     >
-      <h2 class="text-sm font-semibold">{{ $t('emailSettings.notifTitle') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('emailSettings.notifTitle') }}</h2>
       <p
         v-if="notifSaved"
         role="status"
@@ -467,7 +467,7 @@ onMounted(load)
         </label>
         <span class="mt-1 block text-xs text-gray-500">{{ $t('emailSettings.linksHint') }}</span>
       </div>
-      <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+      <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-700">
         <p class="mb-2 text-xs text-gray-500">{{ $t('emailSettings.revokeHint') }}</p>
         <button
           v-if="!revokeAsk"

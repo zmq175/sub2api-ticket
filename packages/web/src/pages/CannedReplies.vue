@@ -110,7 +110,7 @@ onMounted(load)
 
 <template>
   <section class="max-w-4xl">
-    <h1 class="mb-1 text-xl font-semibold">{{ $t('canned.title') }}</h1>
+    <h1 class="page-title mb-1">{{ $t('canned.title') }}</h1>
     <p class="mb-4 text-sm text-gray-500">{{ $t('canned.hint') }}</p>
     <p v-if="error" class="error-text mb-3">
       {{ error }}
@@ -122,7 +122,7 @@ onMounted(load)
         <div v-for="s in sections" :key="s.key" class="card p-4">
           <h2 class="mb-2 text-sm font-semibold">{{ s.title }}</h2>
           <p v-if="!s.list.length" class="text-sm text-gray-500">{{ $t('common.empty') }}</p>
-          <ul v-else class="divide-y divide-gray-100 dark:divide-gray-700">
+          <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
             <li v-for="c in s.list" :key="c.id" class="flex items-start gap-2 py-2" data-test="canned-row">
               <div class="min-w-0 flex-1">
                 <p class="font-medium">{{ c.title }}</p>
@@ -141,7 +141,7 @@ onMounted(load)
         </div>
       </div>
       <form class="card space-y-3 self-start p-4" data-test="canned-save" @submit.prevent="save">
-        <h2 class="text-sm font-semibold">{{ editingId ? $t('canned.editTitle') : $t('canned.newTitle') }}</h2>
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ editingId ? $t('canned.editTitle') : $t('canned.newTitle') }}</h2>
         <label class="block">
           <span class="label">{{ $t('canned.fieldTitle') }}</span>
           <input v-model="form.title" class="input" required :maxlength="TITLE_MAX" data-test="canned-title" />
@@ -152,7 +152,7 @@ onMounted(load)
         </label>
         <p class="text-xs text-gray-500">
           {{ $t('canned.variablesHint') }}
-          <code v-for="v in variableTags" :key="v" class="mr-1 rounded bg-gray-100 px-1 dark:bg-gray-700">{{ v }}</code>
+          <code v-for="v in variableTags" :key="v" class="mr-1 rounded bg-gray-100 px-1 dark:bg-dark-700">{{ v }}</code>
         </p>
         <label v-if="isAdmin" class="flex items-center gap-2 text-sm">
           <input v-model="form.shared" type="checkbox" data-test="canned-shared" />

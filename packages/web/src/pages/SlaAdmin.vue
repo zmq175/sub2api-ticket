@@ -152,7 +152,7 @@ const {
 
 <template>
   <section class="max-w-3xl space-y-6">
-    <h1 class="text-xl font-semibold">{{ $t('sla.title') }}</h1>
+    <h1 class="page-title">{{ $t('sla.title') }}</h1>
 
     <form
       id="sla-form"
@@ -220,7 +220,7 @@ const {
         </table>
       </fieldset>
 
-      <fieldset class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <fieldset class="space-y-2 border-t border-gray-100 pt-3 dark:border-dark-700">
         <legend class="label">{{ $t('sla.businessHours') }}</legend>
         <p class="text-xs text-gray-500">{{ $t('sla.businessHoursHint') }}</p>
         <div class="flex gap-4 text-sm">
@@ -285,7 +285,7 @@ const {
       @input="autoForm.edited"
       @change="autoForm.edited"
     >
-      <h2 class="text-sm font-semibold">{{ $t('automation.title') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('automation.title') }}</h2>
       <FormStatus
         :error="autoError"
         :load-failed="autoLoadFailed"

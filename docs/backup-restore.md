@@ -66,7 +66,7 @@ except those secrets (see [below](#app_secret-and---drop-secrets)).
 
 ## Backups in the app
 
-Admins find backups under **Data → Backups**. The page needs no setup: scheduled backups are on by
+Admins find backups under **Settings → Backups**. The page needs no setup: scheduled backups are on by
 default.
 
 ### Schedule and how many are kept

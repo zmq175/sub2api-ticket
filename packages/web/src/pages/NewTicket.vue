@@ -9,7 +9,9 @@ import { auth } from '../auth'
 import { categories, loadCategories } from '../categories'
 // biome-ignore lint/style/useImportType: also used as a component in the template
 import AttachmentComposer from '../components/AttachmentComposer.vue'
+import Icon from '../components/Icon.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
+import PageHeader from '../components/PageHeader.vue'
 // biome-ignore lint/style/useImportType: also used as a component in the template
 import TurnstileWidget from '../components/TurnstileWidget.vue'
 import { useErrorText } from '../format'
@@ -129,14 +131,18 @@ async function submit() {
 
 <template>
   <section class="max-w-3xl">
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('newTicket.title') }}</h1>
+    <RouterLink to="/" class="btn-quiet -ml-3 mb-3 text-sm" data-test="back">
+      <Icon name="back" />
+      {{ $t('detail.back') }}
+    </RouterLink>
+    <PageHeader :title="$t('newTicket.title')" :description="$t('newTicket.description')" />
     <div v-if="noCategories" class="card space-y-3 p-5 text-center" data-test="no-categories">
       <p>{{ $t('newTicket.noCategories') }}</p>
       <RouterLink v-if="auth.role === 'admin'" to="/admin/categories" class="btn-primary">
         {{ $t('newTicket.manageCategories') }}
       </RouterLink>
     </div>
-    <form v-else class="card space-y-4 p-5" @submit.prevent="submit">
+    <form v-else class="card space-y-5 p-5 sm:p-6" @submit.prevent="submit">
       <p v-if="error" class="error-text">{{ error }}</p>
       <div class="grid gap-4 sm:grid-cols-2">
         <label class="block">
@@ -182,11 +188,16 @@ async function submit() {
       <div>
         <button
           type="button"
-          class="text-sm font-medium text-primary"
+          class="inline-flex items-center gap-1 text-sm font-medium text-primary-ink dark:text-primary-ink-dark"
           :aria-expanded="showRelated"
           @click="showRelated = !showRelated"
         >
-          {{ showRelated ? '▾' : '▸' }} {{ $t('newTicket.related') }}
+          <Icon
+            name="chevronRight"
+            class="transition-transform duration-200"
+            :class="showRelated ? 'rotate-90' : ''"
+          />
+          {{ $t('newTicket.related') }}
           <span class="font-normal text-gray-500">{{ $t('common.optional') }}</span>
         </button>
         <div v-if="showRelated" class="mt-3 space-y-3">
@@ -221,8 +232,8 @@ async function submit() {
         v-model:token="turnstileToken"
         :site-key="turnstileKey"
       />
-      <div class="flex justify-end gap-2">
-        <RouterLink to="/" class="btn-ghost">{{ $t('common.cancel') }}</RouterLink>
+      <div class="flex justify-end gap-2 border-t border-gray-100 pt-5 dark:border-dark-700/60">
+        <RouterLink to="/" class="btn-secondary">{{ $t('common.cancel') }}</RouterLink>
         <button
           class="btn-primary"
           :disabled="

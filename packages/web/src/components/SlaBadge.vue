@@ -14,11 +14,11 @@ const props = defineProps<{
 }>()
 
 const TONES: Record<SlaState, string> = {
-  none: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
+  none: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300',
   ok: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200',
   at_risk: 'bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100',
   breached: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200',
-  paused: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
+  paused: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300',
   met: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200',
 }
 
@@ -61,10 +61,10 @@ const dueText = computed(() => {
       >{{ $t(`slaBadge.state.${sla.state}`) }}</span
     >
     <span v-if="due" :title="fmtTime(due.at)">
-      <span class="text-gray-500 dark:text-gray-400">{{ $t(`slaBadge.target.${due.target}`) }}</span>
+      <span class="text-gray-500 dark:text-dark-400">{{ $t(`slaBadge.target.${due.target}`) }}</span>
       {{ dueText }}
     </span>
-    <span v-if="sla.state === 'paused'" class="text-gray-500 dark:text-gray-400" data-test="sla-paused">
+    <span v-if="sla.state === 'paused'" class="text-gray-500 dark:text-dark-400" data-test="sla-paused">
       {{ $t('slaBadge.pausedHint') }}
     </span>
   </div>

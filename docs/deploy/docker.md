@@ -131,7 +131,7 @@ under `/data/attachments/` (keys `att/…` and `backups/…`) into the bucket wi
 
 ## Backups
 
-- **In the app**: **Data → Backups**, daily by default. With local storage they are in the same
+- **In the app**: **Settings → Backups**, daily by default. With local storage they are in the same
   volume as the database: download them regularly to somewhere else.
   [Backup and restore](../backup-restore.md) has the details and the restore command:
 
