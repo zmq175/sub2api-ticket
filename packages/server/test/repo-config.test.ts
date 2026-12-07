@@ -129,6 +129,19 @@ describe('ci.yml', () => {
 })
 
 describe('all workflows', () => {
+  test.each(workflowFiles)(
+    '%s pins every action to a full commit SHA with its version as a comment (Renovate keeps both)',
+    (f) => {
+      const uses = workflowText(f)
+        .split('\n')
+        .filter((l) => /^\s*(-\s+)?uses:/.test(l))
+      expect(uses.length).toBeGreaterThan(0)
+      for (const l of uses) {
+        expect(l).toMatch(/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/)
+      }
+    },
+  )
+
   test.each(workflowFiles)('%s never uses continue-on-error', (f) => {
     expect(workflowText(f)).not.toContain('continue-on-error')
   })
