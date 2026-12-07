@@ -10,6 +10,8 @@
 #   → backup.sh (d1 export + backup --from-d1-export); a declined export is caught: exit 1
 #   → `restore --check`: exit 0 and the report's row counts equal the seed's
 #   → restore into SQLite: the same data as the seed (links row aside, its generation raised)
+#   → a sign-in right after the import (one more user) passes; a backup with a future links
+#     generation restored twice: same generation, both imports verified (nonce)
 #   → restore.sh refusals that leave D1 unchanged (d1_migrations compared before and after):
 #     a non-empty D1 behind the command line without --force (exit 2, nothing migrated) and a D1
 #     ahead of it (exit 1); and a deployment whose migrations end before the command line's (exit 1).
@@ -75,14 +77,17 @@ migrations_of() { rows_of "$1" "SELECT name FROM d1_migrations ORDER BY id"; }
 users_of() { rows_of "$1" "SELECT id FROM users ORDER BY id"; }
 
 # Copies of the scripts outside the checkout, so they take `wrangler` from PATH: a wrapper that
-# behaves like a declined "Ok to proceed?" prompt (wrangler 4.171 then exits 0 having done nothing)
-# for `d1 export` and `d1 execute --file`, and runs the real wrangler otherwise.
+# runs the real wrangler, except for `d1 export` and `d1 execute --file` with
+#   TEST_WRANGLER=declined    like a declined "Ok to proceed?" prompt (wrangler 4.171 then exits 0
+#                             having done nothing; the export leaves an empty file);
+#   TEST_WRANGLER=live-write  the import, then a sign-in on the live Worker (one more user).
 mkdir -p "$work/declined/scripts" "$work/declined/bin"
 cp -R "$scripts" "$work/declined/scripts/cloudflare"
 cat >"$work/declined/bin/wrangler" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-} ${2:-}" = "d1 export" ]; then
+mode=${TEST_WRANGLER:-}
+if [ "$mode" = declined ] && [ "${1:-} ${2:-}" = "d1 export" ]; then
   while [ $# -gt 0 ]; do
     if [ "$1" = --output ]; then : >"$2"; fi
     shift
@@ -92,8 +97,16 @@ if [ "${1:-} ${2:-}" = "d1 export" ]; then
 fi
 if [ "${1:-} ${2:-}" = "d1 execute" ]; then
   for a in "$@"; do
-    if [ "$a" = --file ]; then
+    if [ "$a" = --file ] && [ "$mode" = declined ]; then
       echo "(test wrangler: import declined)" >&2
+      exit 0
+    fi
+    if [ "$a" = --file ] && [ "$mode" = live-write ]; then
+      "$REAL_WRANGLER" "$@"
+      "$REAL_WRANGLER" d1 execute DB --local --config "$WRANGLER_CONFIG" --command \
+        "INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status, created_at,
+          updated_at) VALUES ('live-u', 777777, 'live@x.com', 'live', 'user', 'active', 1, 1)" >/dev/null
+      echo "(test wrangler: a user signed in right after the import)" >&2
       exit 0
     fi
   done
@@ -101,7 +114,9 @@ fi
 exec "$REAL_WRANGLER" "$@"
 EOF
 chmod +x "$work/declined/bin/wrangler"
-declined() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" "$@"; }
+declined() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER=declined "$@"; }
+live_write() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER=live-write "$@"; }
+links_of() { rows_of "$1" "SELECT value_json FROM settings WHERE key = 'links'"; }
 
 step "restore.sh with another APP_SECRET: exit 4, D1 untouched"
 APP_SECRET=another-secret-another-secret-0123456789 \
@@ -124,9 +139,10 @@ expect_exit 2 bash "$scripts/restore.sh" "$work/seed.tar.gz"
 step "restore.sh --force"
 expect_exit 0 bash "$scripts/restore.sh" "$work/seed.tar.gz" --force >/dev/null
 
-step "restore.sh --force with a declined import over the same data: exit 1 (links generation)"
+step "restore.sh --force with a declined import over the same data: exit 1 (links nonce)"
 expect_exit 1 declined bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force 2>"$work/err"
-grep -q 'email-link generation did not change' "$work/err" || fail "no generation error: $(cat "$work/err")"
+grep -q 'email-link row is not the imported one' "$work/err" || fail "no nonce error: $(cat "$work/err")"
+
 
 step "backup.sh"
 expect_exit 0 bash "$scripts/backup.sh" "$work/d1.tar.gz" >/dev/null
@@ -146,6 +162,27 @@ node "$tool" counts "$work/seed.db" "$work/report.json"
 step "restore of the D1 backup into SQLite equals the seed"
 DB_DRIVER=sqlite SQLITE_PATH="$work/restored.db" "${cli[@]}" restore "$work/d1.tar.gz" >/dev/null
 node "$tool" compare "$work/seed.db" "$work/restored.db"
+
+step "restore.sh --force with a sign-in right after the import: more users than the backup is fine"
+expect_exit 0 live_write bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force >/dev/null
+users_of "$WRANGLER_CONFIG" | grep -q '"live-u"' || fail "the live sign-in did not happen"
+
+step "the same backup restored twice with the same links generation: both imports verified"
+# A links generation in the future (e.g. the repair margin): max(backup's + 1, now) is then the
+# same on every restore of this backup, so only the nonce tells the two imports apart.
+d1 "$WRANGLER_CONFIG" "UPDATE settings SET value_json =
+  '{\"generation\":4102444800000,\"nonce\":\"00000000-0000-4000-8000-0000000000ff\"}'
+  WHERE key = 'links'" >/dev/null
+expect_exit 0 bash "$scripts/backup.sh" "$work/future.tar.gz" >/dev/null
+expect_exit 0 bash "$scripts/restore.sh" "$work/future.tar.gz" --force >/dev/null
+first=$(links_of "$WRANGLER_CONFIG")
+expect_exit 0 bash "$scripts/restore.sh" "$work/future.tar.gz" --force >/dev/null
+second=$(links_of "$WRANGLER_CONFIG")
+gen() { node -e 'process.stdout.write(String(JSON.parse(JSON.parse(process.argv[1])[0].value_json).generation))' "$1"; }
+if [ "$(gen "$first")" != 4102444800001 ] || [ "$(gen "$second")" != 4102444800001 ]; then
+  fail "expected generation 4102444800001 twice: $first / $second"
+fi
+if [ "$first" = "$second" ]; then fail "the second restore did not write a new links row"; fi
 
 step "restore.sh with a deployment whose migrations end before the command line's: exit 1"
 mkdir -p "$work/old-migrations/sqlite"

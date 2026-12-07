@@ -29,8 +29,9 @@
 #      restore-bookmark-<time>.txt (--local has no Time Travel: skipped with a notice);
 #   5. `restore --to-d1-sql` (which also restores attachments when STORAGE_DRIVER is set), then
 #      `wrangler d1 execute --file`;
-#   6. the import must have landed: users and tickets as counted by step 0, and a new `links`
-#      generation (wrangler exits 0 when its "Ok to proceed?" prompt is declined).
+#   6. the import must have landed (wrangler exits 0 when its "Ok to proceed?" prompt is declined):
+#      the `links` row carries the nonce of this import's SQL, and there are at least as many users
+#      and tickets as step 0 counted (a live Worker may add some right after the import).
 # There is no automatic rollback: a failed import can leave the database half imported. The script
 # then exits non-zero and prints the `wrangler d1 time-travel restore` command that returns the
 # database to the bookmark of step 4. It never runs that command itself.
@@ -132,12 +133,14 @@ newest_migration() {
   fi
 }
 
-# links_generation: the stored email-link generation ('' when there is none).
-links_generation() {
+# links_nonce: the nonce of the stored `links` row ('' without the table, the row or a nonce).
+# A failed read returns 1 (never ''): `set -e` does not reach into command substitutions.
+links_nonce() {
   local v
   if has_tables settings; then
-    v=$(d1_value "SELECT COALESCE((SELECT value_json FROM settings WHERE key = 'links'), '{}') AS v" v)
-    json_field generation <<<"$v" || true
+    v=$(d1_value "SELECT COALESCE((SELECT value_json FROM settings WHERE key = 'links'), '{}') AS v" v) ||
+      return 1
+    json_field nonce <<<"$v" || true
   fi
 }
 
@@ -206,18 +209,26 @@ import_failed() {
 echo "== 5. importing" >&2
 sql="$work/restore.sql"
 "${cli[@]}" restore "$archive" --to-d1-sql "$sql" ${drop[@]+"${drop[@]}"}
-generation_before=$(links_generation)
+# Every --to-d1-sql run writes a `links` row with a fresh nonce (ruling T6-3): finding exactly that
+# nonce in D1 afterwards proves the import ran. (The generation, max(backup's + 1, now), can repeat.)
+nonce=$(grep -o "^INSERT INTO \"settings\" .* VALUES ('links', '{[^']*\"nonce\":\"[0-9a-f-]*\"" "$sql" |
+  sed 's/.*"nonce":"//; s/"$//' || true)
+if [ "$(printf '%s\n' "$nonce" | grep -c .)" != 1 ]; then
+  echo "error: no email-link row found in $sql; nothing was imported." >&2
+  exit 1
+fi
 if ! "${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --file "$sql"; then
   import_failed "the import failed"
 fi
 
 echo "== 6. checking the import" >&2
 rows=$(row_count) || import_failed "the database could not be read after the import"
-generation_after=$(links_generation)
-if [ "$rows" != "$want_rows" ]; then
+stored=$(links_nonce) || import_failed "the database could not be read after the import"
+# More is fine: on a live Worker, sign-ins and new tickets can arrive right after the import.
+if [ "$rows" -lt "$want_rows" ]; then
   import_failed "after the import the database has $rows users and tickets, the backup $want_rows (was the import declined?)"
 fi
-if [ -z "$generation_after" ] || [ "$generation_after" = "$generation_before" ]; then
-  import_failed "the email-link generation did not change (${generation_before:-none} -> ${generation_after:-none}; was the import declined?)"
+if [ "$stored" != "$nonce" ]; then
+  import_failed "the email-link row is not the imported one (nonce ${stored:-none}, expected $nonce; was the import declined?)"
 fi
 echo "restored $archive into $db ($target)" >&2
