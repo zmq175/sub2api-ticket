@@ -31,6 +31,7 @@ default.
 | `BOOTSTRAP_ADMIN_EMAILS` | no | empty | all | Comma-separated emails that are always admins here. Read [who is an admin](#who-is-an-admin) first. |
 | `TRUST_PROXY` | no | `false` | Node | Use the client address from `X-Forwarded-For`. Only behind a reverse proxy: see [below](#behind-a-reverse-proxy-trust_proxy). Ignored on Workers. |
 | `LOG_LEVEL` | no | `info` | all | `debug`, `info`, `warn` or `error`. Logs are JSON lines with tokens and secrets redacted. |
+| `WORKERS_PLAN` | no | `free` | Workers | `free` or `paid`, your Workers plan. `paid`: a backup runs through in one cron invocation (instead of one small step every 5 minutes) and starts as soon as an admin creates it. Leave `free` on the Free plan, whose limits a full run would exceed. |
 | `SCHEDULER_INTERVAL_MS` | no | `60000` | Node | Tick of the in-process scheduler. Leave the default: other values are for tests. Workers use cron triggers instead. |
 
 `WEB_DIST` (Node, default `./web`, `/app/web` in the image) points the server at the built web app
@@ -38,7 +39,7 @@ default.
 configuration.
 
 **On Cloudflare Workers** only `SUB2API_BASE_URL`, `PUBLIC_URL`, `BOOTSTRAP_ADMIN_EMAILS` (vars),
-`APP_SECRET` (a secret) and optionally `LOG_LEVEL` are read. The database, storage and Cloudflare
+`APP_SECRET` (a secret) and optionally `LOG_LEVEL` and `WORKERS_PLAN` are read. The database, storage and Cloudflare
 Email come from the `DB`, `ATTACHMENTS` and `EMAIL` bindings in `wrangler.jsonc`; see
 [Cloudflare](deploy/cloudflare.md).
 

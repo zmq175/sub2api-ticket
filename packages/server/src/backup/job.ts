@@ -67,7 +67,12 @@ export const BACKUP_MAX_FAILURES = 5
  * several (the daily schedule waits while a job is active).
  */
 export const BACKUP_TIMEOUT_MS = 7 * 86_400_000
-/** Node: one tick keeps stepping for at most this long. */
+/**
+ * Workers Paid (WORKERS_PLAN=paid): one tick keeps stepping for at most this many steps (each
+ * ≤ 10 D1 queries: ≤ 500 of Paid's 1000 per invocation) or NODE_BACKUP_TICK_MS of wall time.
+ */
+export const BACKUP_D1_PAID_MAX_STEPS = 50
+/** Node, and Workers Paid: one tick keeps stepping for at most this long. */
 export const NODE_BACKUP_TICK_MS = 20_000
 export const BACKUP_DELETE_SEGMENTS_PER_TICK = 200
 /**
@@ -386,9 +391,11 @@ export interface BackupTickHooks {
 type Outcome = 'continue' | 'stop'
 
 /**
- * The `backupTick` job (every 5 minutes, last in the list). D1: one step (or one deletion batch,
- * or the schedule check) per invocation. Node: steps until nothing is left to do or
- * NODE_BACKUP_TICK_MS has passed, with no page or row limit per step.
+ * The `backupTick` job (every 5 minutes, last in the list). D1 on Workers Free: one step (or one
+ * deletion batch, or the schedule check) per invocation. D1 on Workers Paid: steps (each still
+ * page-limited) until nothing is left, BACKUP_D1_PAID_MAX_STEPS or NODE_BACKUP_TICK_MS. Node:
+ * steps until nothing is left to do or NODE_BACKUP_TICK_MS has passed, with no page or row limit
+ * per step.
  */
 export async function backupTick(
   deps: AppDeps,
@@ -396,7 +403,13 @@ export async function backupTick(
 ): Promise<BackupTickResult> {
   const res: BackupTickResult = { created: 0, steps: 0, done: 0, failed: 0, deletedSegments: 0 }
   const started = deps.now()
-  for (;;) {
+  const maxSteps =
+    deps.dialect !== 'd1'
+      ? Number.POSITIVE_INFINITY
+      : deps.env?.WORKERS_PLAN === 'paid'
+        ? BACKUP_D1_PAID_MAX_STEPS
+        : 1
+  for (let step = 1; ; step++) {
     const job = await deps.db
       .selectFrom('backups')
       .selectAll()
@@ -415,7 +428,7 @@ export async function backupTick(
       job.status === 'deleting'
         ? await deleteStep(deps, job, res)
         : await writeStep(deps, job, res, hooks)
-    if (deps.dialect === 'd1' || outcome === 'stop') break
+    if (outcome === 'stop' || step >= maxSteps) break
     if (deps.now() - started >= NODE_BACKUP_TICK_MS) break
   }
   return res

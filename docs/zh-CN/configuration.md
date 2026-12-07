@@ -29,13 +29,14 @@
 | `BOOTSTRAP_ADMIN_EMAILS` | 否 | 空 | 全部 | 逗号分隔的邮箱，这些用户在这里始终是管理员。填写前请先看[谁是管理员](#谁是管理员)。 |
 | `TRUST_PROXY` | 否 | `false` | Node | 从 `X-Forwarded-For` 取客户端地址。只在反向代理后面使用，见[下文](#反向代理后面trust_proxy)。Workers 上忽略。 |
 | `LOG_LEVEL` | 否 | `info` | 全部 | `debug`、`info`、`warn` 或 `error`。日志是 JSON 行，令牌和密钥已脱敏。 |
+| `WORKERS_PLAN` | 否 | `free` | Workers | `free` 或 `paid`，即你的 Workers 套餐。`paid`：一次 cron 调用就跑完整个备份（而不是每 5 分钟走一小步），管理员创建备份后立即开始。Free 套餐请保持 `free`，一次跑完会超出它的限制。 |
 | `SCHEDULER_INTERVAL_MS` | 否 | `60000` | Node | 进程内定时任务的间隔。保持默认即可，其他取值用于测试。Workers 用 Cron 触发器。 |
 
 `WEB_DIST`（Node，默认 `./web`，镜像内为 `/app/web`）指向构建好的前端（`packages/web/dist`）。它只在
 服务启动时读取，不属于上表校验的配置。
 
 **Cloudflare Workers 上**只读取 `SUB2API_BASE_URL`、`PUBLIC_URL`、`BOOTSTRAP_ADMIN_EMAILS`（vars）、
-`APP_SECRET`（secret），以及可选的 `LOG_LEVEL`。数据库、存储和 Cloudflare Email 来自
+`APP_SECRET`（secret），以及可选的 `LOG_LEVEL` 和 `WORKERS_PLAN`。数据库、存储和 Cloudflare Email 来自
 `wrangler.jsonc` 里的 `DB`、`ATTACHMENTS` 和 `EMAIL` 绑定，见 [Cloudflare](deploy/cloudflare.md)。
 
 备份命令行和 Cloudflare 备份脚本使用同样的变量（每个命令只要求它用到的那些），另有几个自己的变量，

@@ -26,7 +26,8 @@ First release.
   Statistics, Settings), and admin settings are a grouped side list (a select on narrow screens).
   Opened outside sub2api (from an email link), a slim bar shows the logo and site name.
 - **Runtimes**: Cloudflare Workers (D1, R2) or Node / Docker (SQLite or PostgreSQL, local disk or
-  S3-compatible storage), with migrations for all three databases.
+  S3-compatible storage), with migrations for all three databases; `WORKERS_PLAN=paid` lets
+  Workers Paid run a backup through in one invocation, starting as soon as an admin creates it.
 - **Image attachments**: upload by picker, drag and drop or paste, with client-side compression;
   file-type sniffing, EXIF / metadata stripping, quotas, signed file URLs and orphan cleanup.
 - **Email notifications** (off by default): SMTP, Resend or Cloudflare Email configured in the app,

@@ -92,7 +92,9 @@ default.
   ([below](#cloudflare-free-plan)).
 
 Backups run in small steps every 5 minutes (a Worker cron, or the scheduler on Node), so a large
-backup takes several runs. The page shows the table and row count reached so far.
+backup takes several runs. The page shows the table and row count reached so far. On Workers Paid,
+set `WORKERS_PLAN` to `paid` ([configuration](configuration.md)): a backup then starts as soon as
+it is created and usually finishes in one run.
 
 ### Back up now
 

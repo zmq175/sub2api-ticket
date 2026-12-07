@@ -31,6 +31,13 @@ export function firstTickOfHour(at: number): boolean {
   return Math.floor(at / MINUTE) % 60 < 5
 }
 
+/** Also started right away by the Workers entry on Paid, after an admin creates a backup. */
+export const backupJob: Job = {
+  name: 'backupTick',
+  everyMinutes: 5,
+  run: async (d) => ({ ...(await backupTick(d)) }),
+}
+
 /**
  * Append new periodic jobs here. Order matters: jobs run one after another, so on Node the
  * automation's notification events are coalesced, and mail coalesced in a tick is delivered, in
@@ -65,11 +72,7 @@ export const jobs: Job[] = [
   },
   // Last, so a step the platform kills for CPU time (Workers Free) never stops the automation
   // run in the same invocation. D1: ≤ 13 queries (EXPECTED_BACKUP_D1_QUERIES).
-  {
-    name: 'backupTick',
-    everyMinutes: 5,
-    run: async (d) => ({ ...(await backupTick(d)) }),
-  },
+  backupJob,
 ]
 
 /** Workers cron triggers (wrangler.jsonc). Each invocation runs only its own jobs. */

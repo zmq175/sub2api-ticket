@@ -4,7 +4,7 @@ import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
 import { type AppDeps, type MailDeps, workerMailCapabilities } from '../deps'
 import { parseEnv } from '../env'
-import { jobsForCron, runJobs, runScheduledJobs } from '../jobs/scheduled'
+import { backupJob, jobsForCron, runJobs, runScheduledJobs } from '../jobs/scheduled'
 import { createLogger, redact } from '../logging/logger'
 import { connectWorker } from '../mail/socket-worker'
 import { securityHeaderValues } from '../security/headers'
@@ -22,6 +22,8 @@ export interface WorkerEnv {
   APP_SECRET: string
   BOOTSTRAP_ADMIN_EMAILS?: string
   LOG_LEVEL?: string
+  /** `free` (default) or `paid`: see WORKERS_PLAN in env.ts. */
+  WORKERS_PLAN?: string
   /** Cloudflare Email `send_email` binding; its presence enables the cloudflare provider. */
   EMAIL?: SendEmail
 }
@@ -59,6 +61,7 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
     APP_SECRET: env.APP_SECRET,
     BOOTSTRAP_ADMIN_EMAILS: env.BOOTSTRAP_ADMIN_EMAILS,
     LOG_LEVEL: env.LOG_LEVEL,
+    WORKERS_PLAN: env.WORKERS_PLAN,
     DB_DRIVER: 'd1',
     STORAGE_DRIVER: 'r2',
   })
@@ -86,6 +89,18 @@ function routesToApp(req: Request): boolean {
   return req.method === 'POST' && pathname === '/unsubscribe'
 }
 
+/**
+ * Workers Paid: an admin created or deleted a backup (POST /api/admin/backups, DELETE
+ * /api/admin/backups/:id, accepted). Run the backup job now, after the response, instead of at
+ * the next 5-minute cron; the job's lease keeps it from racing a cron tick.
+ */
+export function startsBackupNow(req: Request, res: Response): boolean {
+  if (!res.ok) return false
+  const { pathname } = new URL(req.url)
+  if (req.method === 'POST') return pathname === '/api/admin/backups'
+  return req.method === 'DELETE' && /^\/api\/admin\/backups\/[^/]+$/.test(pathname)
+}
+
 function logMisconfig(err: MissingBindingError): void {
   console.error(JSON.stringify({ level: 'error', msg: err.message }))
 }
@@ -94,8 +109,9 @@ export default {
   async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     if (routesToApp(req)) {
       let app: Hono
+      let deps: AppDeps
       try {
-        app = getApp(env).app
+        ;({ app, deps } = getApp(env))
       } catch (err) {
         if (!(err instanceof MissingBindingError)) throw err
         logMisconfig(err)
@@ -104,7 +120,11 @@ export default {
           { status: 503 },
         )
       }
-      return app.fetch(req, env, ctx)
+      const res = await app.fetch(req, env, ctx)
+      if (deps.env.WORKERS_PLAN === 'paid' && startsBackupNow(req, res)) {
+        ctx.waitUntil(runJobs(deps, [backupJob]))
+      }
+      return res
     }
     // SPA HTML is served by the assets layer, which bypasses Hono; add the same headers here
     // (CSP frame-ancestors is derived from SUB2API_BASE_URL, the single source of truth).
