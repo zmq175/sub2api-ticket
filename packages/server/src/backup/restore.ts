@@ -5,8 +5,8 @@
 // 3. target: migrate, refuse a non-empty one without --force;
 // 4. staging SQLite in --tmp-dir: migrate up to the backup's schema, import (orphan repair,
 //    --drop-secrets), migrate the rest of the way, fix the ticket counter;
-// 5. target: empty every exported table (seed rows included), copy staging over page by page; or
-//    write a D1 SQL file instead;
+// 5. target, in one transaction: empty every exported table (seed rows included), copy staging
+//    over page by page; or write a D1 SQL file instead;
 // 6. attachment objects to storage; 7. the staging directory is always removed.
 import { createReadStream } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
@@ -25,13 +25,13 @@ import {
 } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { CamelCasePlugin, type CompiledQuery, Kysely, SqliteDialect, sql } from 'kysely'
+import { writeD1Sql } from '../cli/d1-sql'
 import { type CliEnv, openCliDb, openCliStorage } from '../cli/env'
 import { atomic } from '../db/atomic'
 import { migrateNode, migrationFiles } from '../db/migrate'
 import { migrationsDir } from '../db/migrations-dir'
 import type { Database, Db } from '../db/schema'
 import { type BlobStore, isAttachmentKey } from '../storage/types'
-import { writeD1Sql } from './d1-sql'
 import { readTablePage } from './rows'
 import { secretCheck } from './secret-check'
 import { BACKUP_TABLES, type TableSpec } from './tables'
@@ -543,32 +543,32 @@ async function targetRowCount(db: Db): Promise<number> {
   return Number(r.rows[0]?.n ?? 0)
 }
 
+/**
+ * Replaces the target's data with staging's in ONE transaction (ruling T4-1): an error or crash
+ * anywhere in the copy leaves the target exactly as it was. Pages are still streamed from staging
+ * (BATCH_ROWS rows at a time), so memory stays bounded however large the database is.
+ */
 async function replaceTarget(
   staging: Db,
   target: { db: Db; dialect: 'sqlite' | 'postgres' },
   log: (m: string) => void,
 ): Promise<void> {
-  const { db, dialect } = target
   // Seed rows of the target's migrations (ticket counter, default category) go as well.
   const clear = [...EXTRA_CLEARED, ...[...BACKUP_TABLES].reverse().map((s) => s.name)]
-  await atomic(
-    db,
-    dialect,
-    clear.map((t) => sql`DELETE FROM ${sql.table(t)}`.compile(db)),
-  )
-  for (const spec of BACKUP_TABLES) {
-    let after: unknown[] | null = null
-    let n = 0
-    do {
-      const page = await readTablePage(staging, spec, { after, limit: BATCH_ROWS, asOf: null })
-      if (page.rows.length > 0) {
-        await atomic(db, dialect, insertQueries(db, spec.name, page.rows))
+  await target.db.transaction().execute(async (trx) => {
+    for (const t of clear) await sql`DELETE FROM ${sql.table(t)}`.execute(trx)
+    for (const spec of BACKUP_TABLES) {
+      let after: unknown[] | null = null
+      let n = 0
+      do {
+        const page = await readTablePage(staging, spec, { after, limit: BATCH_ROWS, asOf: null })
+        for (const q of insertQueries(trx, spec.name, page.rows)) await trx.executeQuery(q)
         n += page.rows.length
-      }
-      after = page.last
-    } while (after !== null)
-    if (n > 0) log(`restored ${spec.name}: ${n} rows`)
-  }
+        after = page.last
+      } while (after !== null)
+      if (n > 0) log(`copied ${spec.name}: ${n} rows`)
+    }
+  })
 }
 
 // ---------------------------------------------------------------- attachments

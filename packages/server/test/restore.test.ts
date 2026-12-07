@@ -2,7 +2,13 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TICKET_STATUSES } from '@sub2api-ticket/shared'
-import { sql } from 'kysely'
+import {
+  InsertQueryNode,
+  type KyselyPlugin,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  sql,
+} from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { canonicalDump } from '../src/backup/canonical'
 import { RestoreError, type RestoreOptions, restoreArchive } from '../src/backup/restore'
@@ -340,6 +346,67 @@ describe.each(dialectsUnderTest())('restore (%s)', (dialect) => {
     expect(ticket.assigneeId).toBeNull()
     expect(await target.selectFrom('ticketTags').selectAll().execute()).toEqual([
       { ticketId: 'seed-t', tagId: 'seed-tag' },
+    ])
+  })
+})
+
+/** Throws on the `failAt`-th INSERT statement into `table` (counting from 1). */
+function failingInsert(table: string, failAt: number): KyselyPlugin & { seen: () => number } {
+  let n = 0
+  return {
+    seen: () => n,
+    transformQuery({ node }: PluginTransformQueryArgs) {
+      if (InsertQueryNode.is(node) && node.into?.table.identifier.name === table) {
+        n++
+        if (n === failAt) throw new Error(`injected failure on ${table} insert #${n}`)
+      }
+      return node
+    },
+    async transformResult({ result }: PluginTransformResultArgs) {
+      return result
+    },
+  }
+}
+
+describe.each(dialectsUnderTest())('restore is atomic on the target (%s)', (dialect) => {
+  test('a failure on a later page leaves the target exactly as it was', async () => {
+    // 1,100 messages: three 500-row pages; the failure hits the second page, after the target's
+    // tables were emptied and users, tickets and the first messages page were copied.
+    const src = await freshDb(dialect)
+    await seedRich(src)
+    await src
+      .insertInto('messages')
+      .values(
+        Array.from({ length: 1100 }, (_, i) => ({
+          id: `bulk-${String(i).padStart(5, '0')}`,
+          ticketId: 'rt-open',
+          authorId: 'seed-u',
+          kind: 'reply',
+          body: `bulk ${i}`,
+          eventJson: null,
+          createdAt: T,
+        })),
+      )
+      .execute()
+    const file = await backupOf({ db: src, dialect, storage: createMemoryStore() }, false)
+
+    const target = await freshDb(dialect)
+    await seedOneRowPerTable(target, T + 1)
+    const before = await canonicalDump(target)
+    // messages has 7 columns: 14 rows per INSERT, 36 statements per 500-row page
+    const plugin = failingInsert('messages', 40)
+    const { run } = restoreWith(file, {
+      target: { db: target.withPlugin(plugin), dialect: dialect as 'sqlite' | 'postgres' },
+      force: true,
+    })
+    await expect(run).rejects.toThrow(/injected failure on messages insert #40/)
+    expect(plugin.seen()).toBe(40)
+    expect(await canonicalDump(target)).toEqual(before)
+    expect((await target.selectFrom('users').select('id').execute()).map((r) => r.id)).toEqual([
+      'seed-u',
+    ])
+    expect((await target.selectFrom('tickets').select('id').execute()).map((r) => r.id)).toEqual([
+      'seed-t',
     ])
   })
 })

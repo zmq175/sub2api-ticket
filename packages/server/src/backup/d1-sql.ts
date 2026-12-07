@@ -1,6 +1,5 @@
-// A restore as one SQL file for `wrangler d1 execute --file` (statement generation and splitting are
-// Workers-safe; only `writeD1Sql` touches the file system, from the command line).
-import { open } from 'node:fs/promises'
+// Workers-safe. A restore as SQL statements for `wrangler d1 execute --file`, and a statement
+// splitter; the file itself is written by src/cli/d1-sql.ts.
 import type { Db } from '../db/schema'
 import { readTablePage } from './rows'
 import { BACKUP_TABLES, type TableSpec } from './tables'
@@ -107,30 +106,6 @@ export async function* d1SqlStatements(staging: Db): AsyncGenerator<string> {
     } while (after !== null)
   }
   yield `UPDATE "counters" SET "value" = MAX("value", COALESCE((SELECT MAX("number") FROM "tickets"), 0)) WHERE "name" = 'ticket_number'`
-}
-
-/** Writes `d1SqlStatements(staging)` to `outFile`, one `;`-terminated statement per line. Node only. */
-export async function writeD1Sql(staging: Db, outFile: string): Promise<{ statements: number }> {
-  const fh = await open(outFile, 'w')
-  try {
-    let statements = 0
-    let buf: string[] = []
-    let size = 0
-    for await (const s of d1SqlStatements(staging)) {
-      buf.push(`${s};\n`)
-      size += s.length
-      statements++
-      if (size > 1 << 20) {
-        await fh.write(buf.join(''))
-        buf = []
-        size = 0
-      }
-    }
-    await fh.write(buf.join(''))
-    return { statements }
-  } finally {
-    await fh.close()
-  }
 }
 
 /**
