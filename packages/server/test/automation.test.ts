@@ -229,14 +229,35 @@ describe.each(dialectsUnderTest())('automation (%s)', (d) => {
     const evs = await c.events()
     expect(evs.map((e) => `${e.kind}→${e.recipientId}`)).toEqual([`ticket_assigned→${c.a.userId}`])
     expect(evs[0]).toMatchObject({ ticketId: t.id, actorId: c.user.userId })
-    // assigned by the system, not by the requester
-    expect(evs[0]?.payload).toMatchObject({ actorName: '', toStatus: 'open' })
+    // assigned by the system, not by the requester (the mail names the system as actor)
+    expect(evs[0]?.payload).toMatchObject({ autoAssigned: true, toStatus: 'open' })
+    // the timeline shows how the ticket got its assignee: a system event
+    expect(await c.timeline(t.id)).toEqual([
+      {
+        authorId: null,
+        event: { type: 'assignee', from: null, to: { id: c.a.userId, username: 'a' } },
+      },
+    ])
 
     // opted out of `assigned`: nobody hears about it
     await c.setPrefs(c.b, { assigned: false })
     const mark = evs.length
     expect((await c.create()).assignee?.id).toBe(c.b.userId)
     expect(await c.pairs(mark)).toEqual([])
+  })
+
+  test('an unreachable auto-assignee: newTicket staff get the new-ticket mail instead', async () => {
+    const c = await setup()
+    await c.setAutomation({ autoAssign: 'round_robin' })
+    await c.setPrefs(c.b, { newTicket: false })
+    // A is next in the rotation but has no usable address
+    await c.db.updateTable('users').set({ email: '' }).where('id', '=', c.a.userId).execute()
+    const t = await c.create()
+    expect(t.assignee?.id).toBe(c.a.userId)
+    expect((await c.pairs()).sort()).toEqual(
+      [`ticket_created→${c.c3.userId}`, `ticket_created→${c.admin.userId}`].sort(),
+    )
+    expect((await c.events())[0]?.payload).toMatchObject({ excerpt: 'first', actorName: 'u' })
   })
 
   test('a default assignee must be an active agent (422 INVALID_ASSIGNEE) and can be cleared', async () => {
@@ -433,6 +454,33 @@ describe.each(dialectsUnderTest())('automation (%s)', (d) => {
       target: 'first_response',
       overdue: true,
     })
+  })
+
+  test('the first response re-arms the warning for the resolution deadline', async () => {
+    const c = await setup()
+    const t = await c.create('urgent') // first response in 60 minutes, resolution in 480
+    await c.patch(t.number, { assigneeId: c.a.userId })
+    expect(await slaWarnings(c.deps)).toEqual({ processed: 1 })
+    expect((await c.events()).at(-1)?.payload.sla).toEqual({
+      target: 'first_response',
+      overdue: false,
+    })
+    // an internal note is not a first response: still warned
+    await c.reply(c.a, t.number, { kind: 'internal' })
+    expect(c.num((await c.row(t.id)).slaWarnedAt)).not.toBeNull()
+    await c.reply(c.a, t.number) // public reply: the first response
+    expect(c.num((await c.row(t.id)).slaWarnedAt)).toBeNull()
+    // the resolution deadline is hours away: nothing yet
+    expect(await slaWarnings(c.deps)).toEqual({ processed: 0 })
+    const due = c.num((await c.row(t.id)).resolveDueAt) as number
+    c.advance(due - HOUR - c.deps.now() + MIN)
+    const mark = (await c.events()).length
+    expect(await slaWarnings(c.deps)).toEqual({ processed: 1 })
+    expect(await c.pairs(mark)).toEqual([`sla_warning→${c.a.userId}`])
+    expect((await c.events()).at(-1)?.payload.sla).toEqual({ target: 'resolution', overdue: false })
+    // a later reply does not re-arm it again
+    await c.reply(c.a, t.number)
+    expect(c.num((await c.row(t.id)).slaWarnedAt)).not.toBeNull()
   })
 
   test('unassigned warnings go to newTicket staff; slaWarning=false opts out', async () => {

@@ -349,7 +349,8 @@ export async function createTicket(
 
   const dues = slaOnCreate(now, body.priority, await getSlaContext(deps))
   // Category default assignee, else round robin when enabled; created `open` either way.
-  const assigneeId = await pickAssignee(deps, body.categoryId)
+  const assignee = await pickAssignee(deps, body.categoryId)
+  const assigneeId = assignee?.id ?? null
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db
     .updateTable('counters')
@@ -407,7 +408,28 @@ export async function createTicket(
       })
       .compile(),
     ...linkQueries(db, attachmentIds, requester.id, id, messageId, now),
-    ...(assigneeId ? [assignedStampQuery(db, assigneeId, now)] : []),
+    ...(assignee
+      ? [
+          // How the ticket got its assignee: a system event (no author) on the timeline.
+          db
+            .insertInto('messages')
+            .values({
+              id: uuidv7(),
+              ticketId: id,
+              authorId: null,
+              kind: 'event',
+              body: '',
+              eventJson: JSON.stringify({
+                type: 'assignee',
+                from: null,
+                to: { id: assignee.id, username: assignee.username },
+              } satisfies TicketEventPayload),
+              createdAt: now,
+            })
+            .compile(),
+          assignedStampQuery(db, assignee.id, now),
+        ]
+      : []),
     ...eventInsertQueries(db, notify, { messageId }),
   ])
   const row = await db
@@ -557,7 +579,11 @@ function ticketChangeQueries(db: Db, row: TicketRow, c: Change, eventId: string)
   }
   if (c.reply === 'agent') {
     set.lastAgentReplyAt = c.now
-    if (row.firstResponseAt === null) set.firstResponseAt = c.now
+    if (row.firstResponseAt === null) {
+      set.firstResponseAt = c.now
+      // One warning per deadline: the resolution deadline now counts and may warn on its own.
+      if (row.resolveDueAt !== null) set.slaWarnedAt = null
+    }
   }
   if (c.reply === 'user') set.lastUserReplyAt = c.now
   Object.assign(set, statusColumns(row.status as TicketStatus, c.next, c.now))

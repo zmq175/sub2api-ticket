@@ -33,9 +33,12 @@ const DAY = 86_400_000
  * Who a new ticket in `categoryId` goes to: the category's default assignee while they can still
  * own tickets (active user, agent or admin), else, with `autoAssign: 'round_robin'`, the active
  * agent (team role `agent`) assigned longest ago (never assigned first). Null = unassigned.
- * Two or three queries.
+ * Two or three queries. The username is for the creation's assignee timeline event.
  */
-export async function pickAssignee(deps: AppDeps, categoryId: string): Promise<string | null> {
+export async function pickAssignee(
+  deps: AppDeps,
+  categoryId: string,
+): Promise<{ id: string; username: string } | null> {
   const { db } = deps
   const [settings, cat] = await Promise.all([
     getAutomationSettings(deps),
@@ -47,6 +50,7 @@ export async function pickAssignee(deps: AppDeps, categoryId: string): Promise<s
       )
       .select([
         'u.id as id',
+        'u.username as username',
         'u.status as status',
         'u.email as email',
         'u.sub2apiRole as sub2apiRole',
@@ -61,13 +65,13 @@ export async function pickAssignee(deps: AppDeps, categoryId: string): Promise<s
       cat.memberRole,
       deps.env.BOOTSTRAP_ADMIN_EMAILS,
     )
-    if (role === 'agent' || role === 'admin') return cat.id
+    if (role === 'agent' || role === 'admin') return { id: cat.id, username: cat.username ?? '' }
   }
   if (settings.autoAssign !== 'round_robin') return null
   const next = await db
     .selectFrom('teamMembers as tm')
     .innerJoin('users as u', 'u.id', 'tm.userId')
-    .select('u.id as id')
+    .select(['u.id as id', 'u.username as username'])
     .where('tm.active', '=', 1)
     .where('tm.role', '=', 'agent')
     .where('u.status', '=', 'active')
@@ -77,7 +81,7 @@ export async function pickAssignee(deps: AppDeps, categoryId: string): Promise<s
     .orderBy('tm.id')
     .limit(1)
     .executeTakeFirst()
-  return next?.id ?? null
+  return next ?? null
 }
 
 /** For the creation batch: the picked assignee moves to the back of the rotation. */
@@ -232,9 +236,11 @@ export async function autoClose(
 /**
  * Warns once per deadline about tickets whose earliest open deadline is within
  * `SLA_RISK_WINDOW_MS` or already past (the queue's SLA-risk rule): `sla_warning` to the assignee,
- * or to staff with new-ticket mail when unassigned. `sla_warned_at` marks the warning; a priority
- * change or a resume from waiting_user (new deadlines) clears it. A ticket changed since it was
- * read is left for the next run.
+ * or to staff with new-ticket mail when unassigned. `sla_warned_at` marks the warning; it is
+ * cleared whenever another deadline becomes the one that counts: the first response is given (the
+ * resolution deadline then gets its own warning), the priority changes, or the ticket resumes
+ * from waiting_user (new resolve deadline). A ticket changed since it was read is left for the
+ * next run.
  */
 export async function slaWarnings(
   deps: AppDeps,

@@ -249,8 +249,13 @@ async function renderMail(
   const last = payloadOf(events.at(-1) as EventRow)
   const status = (last?.toStatus ?? ticket.status) as TicketStatus
   const firstPayload = payloadOf(events[0] as EventRow)
-  const actorName = (p: NotificationPayload | null) =>
-    p && p.actorName === '' ? SYSTEM_NAME[locale] : (p?.actorName ?? '')
+  // The system acted: automation (actorName ''), or the automatic assignment at creation.
+  const actorName = (e: EventRow) => {
+    const p = payloadOf(e)
+    return p?.actorName === '' || (e.kind === 'ticket_assigned' && p?.autoAssigned)
+      ? SYSTEM_NAME[locale]
+      : (p?.actorName ?? '')
+  }
   // Digest items are user text: renderTemplate flattens and escapes every part.
   const updateItems = events.map((e) => {
     const p = payloadOf(e)
@@ -266,7 +271,7 @@ async function renderMail(
         : p?.reopened
           ? REOPENED[locale]
           : ''
-    const parts = [actorName(p), ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
+    const parts = [actorName(e), ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
     return parts.filter((x) => x !== '')
   })
   const all: Record<string, string> = {
@@ -285,8 +290,8 @@ async function renderMail(
         : firstPayload?.reopened
           ? REOPENED[locale]
           : NO_TEXT[locale],
-    'reply.author': actorName(firstPayload),
-    'actor.name': actorName(firstPayload),
+    'reply.author': actorName(events[0] as EventRow),
+    'actor.name': actorName(events[0] as EventRow),
     'sla.target': firstPayload?.sla ? SLA_TARGET[locale][firstPayload.sla.target] : '',
     'sla.overdue': firstPayload?.sla?.overdue ? OVERDUE[locale] : '',
   }

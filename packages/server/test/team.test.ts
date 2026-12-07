@@ -305,6 +305,17 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
       )
         .map((e) => ({ authorId: e.authorId, event: JSON.parse(e.eventJson ?? 'null') }))
         .filter((e) => e.event.type === 'assignee' && e.event.to === null)
+    const statusEvents = async (ticketId: string) =>
+      (
+        await db
+          .selectFrom('messages')
+          .selectAll()
+          .where('ticketId', '=', ticketId)
+          .where('kind', '=', 'event')
+          .execute()
+      )
+        .map((e) => ({ authorId: e.authorId, event: JSON.parse(e.eventJson ?? 'null') }))
+        .filter((e) => e.event.type === 'status' && e.event.from === 'in_progress')
     const unassignAudits = async () =>
       (
         await db
@@ -346,8 +357,17 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
         },
       ])
     }
-    // in_progress goes back to open; the other statuses stay
+    // in_progress goes back to open, with its own status event; the other statuses stay
     expect((await row(progress.id)).status).toBe('open')
+    expect(await statusEvents(progress.id)).toEqual([
+      {
+        authorId: admin.body.user.id,
+        event: { type: 'status', from: 'in_progress', to: 'open' },
+      },
+    ])
+    for (const t of [open, waiting, resolved, closed, others]) {
+      expect(await statusEvents(t.id)).toEqual([])
+    }
     expect(Number((await row(progress.id)).statusChangedAt)).toBe(now)
     expect((await row(waiting.id)).status).toBe('waiting_user')
     expect(Number((await row(waiting.id)).statusChangedAt)).toBe(Number(before.statusChangedAt))

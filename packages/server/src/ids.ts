@@ -7,7 +7,11 @@ function random12(): number {
   return (b[0] as number) & 0x7ff // leave headroom so the in-ms counter rarely overflows
 }
 
-/** UUIDv7 (RFC 9562) with a monotonic 12-bit counter so ids sort in generation order. */
+/**
+ * UUIDv7 (RFC 9562) with a monotonic 12-bit counter so ids sort in generation order.
+ * Always 36 characters; the last 12 hex digits are random. Ticket ids rely on this: the team
+ * hand-back (team.ts) builds event ids in SQL from a uuidv7 prefix and `substr(ticket.id, 25, 12)`.
+ */
 export function uuidv7(): string {
   let ms = Date.now()
   if (ms <= lastMs) {

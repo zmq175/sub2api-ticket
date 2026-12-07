@@ -26,6 +26,8 @@ export interface NotificationPayload {
   fromStatus: TicketStatus | null
   /** Ticket status after the change. */
   toStatus: TicketStatus
+  /** Created with an automatic assignee: its `ticket_assigned` mail names the system as actor. */
+  autoAssigned?: true
   /** `user_replied` sent for a reopen: there is no message to quote. */
   reopened?: true
   /** `sla_warning`: which deadline is close (or past). */
@@ -300,9 +302,11 @@ async function draftFor(
     payload.fromStatus = null
     if (ticket.assigneeId) {
       // Assigned automatically at creation: the assignee hears about it as an assignment made by
-      // the system; nobody else is told about a ticket that already has an owner.
+      // the system; nobody else is told about a ticket that already has an owner, unless the
+      // assignee cannot be reached: then newTicket staff get the usual new-ticket mail.
       wants.push({ recipientId: ticket.assigneeId, kind: 'ticket_assigned', prefs: ['assigned'] })
-      payload.actorName = ''
+      fallback = { assigneeId: ticket.assigneeId, kind: 'ticket_created', prefs: ['newTicket'] }
+      payload.autoAssigned = true
     } else {
       await toStaff('ticket_created', ['userReply'], ['newTicket'])
     }

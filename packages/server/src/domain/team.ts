@@ -1,5 +1,5 @@
 import type { Role, StaffPrefsDto, TicketEventPayload } from '@sub2api-ticket/shared'
-import { type CompiledQuery, sql } from 'kysely'
+import { type CompiledQuery, type RawBuilder, sql } from 'kysely'
 import { atomic } from '../db/atomic'
 import type { Db } from '../db/schema'
 import type { AppDeps } from '../deps'
@@ -186,8 +186,9 @@ const cannotModifySelf = () =>
 /**
  * Set statements handing a departing member's open (not closed) tickets back to the queue, for
  * the same batch as the deactivation or removal: one `team.unassign_on_leave { count }` audit row
- * (only when there is something to hand back), one assignee event per ticket (author: the admin),
- * then the tickets lose their assignee and `in_progress` goes back to `open`. Nothing when the
+ * (only when there is something to hand back), one assignee event per ticket (author: the admin)
+ * plus a status event for each `in_progress` one, then the tickets lose their assignee and
+ * `in_progress` goes back to `open`. Nothing when the
  * person stays staff anyway (sub2api or bootstrap admin) or never logged in.
  */
 async function unassignOnLeaveQueries(
@@ -206,9 +207,19 @@ async function unassignOnLeaveQueries(
     from: { id: uid, username: user.username },
     to: null,
   }
-  // Event ids keep the UUIDv7 shape: this batch's time-ordered prefix plus the random tail of the
-  // ticket id (ticket ids are UUIDv7), so ids are unique per ticket.
-  const prefix = uuidv7().slice(0, 24)
+  const status: TicketEventPayload = { type: 'status', from: 'in_progress', to: 'open' }
+  // Event ids keep the UUIDv7 shape: a time-ordered prefix from a fresh uuidv7() per statement
+  // (so the two statements' ids never collide) plus the random tail (last 12 hex digits) of the
+  // ticket id. Invariant: ticket ids are 36-character UUIDv7 strings (ids.ts `uuidv7`), so the
+  // tail is 48 random bits and unique per ticket within a statement.
+  const assigneePrefix = uuidv7().slice(0, 24)
+  const statusPrefix = uuidv7().slice(0, 24)
+  const eventInsert = (prefix: string, payload: TicketEventPayload, where: RawBuilder<unknown>) =>
+    sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
+      select cast(${prefix} as text) || substr(id, 25, 12), id, cast(${actorId} as text),
+        cast(${'event'} as text), cast(${''} as text), cast(${JSON.stringify(payload)} as text),
+        cast(${now} as bigint)
+      from tickets where ${where}`.compile(deps.db)
   return [
     sql`insert into audit_logs (id, actor_id, action, target_type, target_id, data_json, created_at)
       select cast(${uuidv7()} as text), cast(${actorId} as text),
@@ -216,11 +227,9 @@ async function unassignOnLeaveQueries(
         cast(${member.id} as text), '{"count":' || cast(count(*) as text) || '}',
         cast(${now} as bigint)
       from tickets where ${owned} having count(*) > 0`.compile(deps.db),
-    sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
-      select cast(${prefix} as text) || substr(id, 25, 12), id, cast(${actorId} as text),
-        cast(${'event'} as text), cast(${''} as text), cast(${JSON.stringify(event)} as text),
-        cast(${now} as bigint)
-      from tickets where ${owned}`.compile(deps.db),
+    eventInsert(assigneePrefix, event, owned),
+    // Spec §7: every status change gets a system message too (in_progress goes back to open).
+    eventInsert(statusPrefix, status, sql`${owned} and status = 'in_progress'`),
     deps.db
       .updateTable('tickets')
       .set({

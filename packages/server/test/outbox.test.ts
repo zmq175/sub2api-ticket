@@ -730,6 +730,28 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(digest.textBody).toContain('System · marked the ticket as resolved')
   })
 
+  test('the automatic assignment mail names the system, not the requester', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    await c.db.updateTable('users').set({ locale: 'en' }).execute()
+    await c.db
+      .insertInto('settings')
+      .values({
+        key: 'automation',
+        valueJson: JSON.stringify({
+          autoResolveDays: 7,
+          autoCloseDays: 7,
+          autoAssign: 'round_robin',
+        }),
+        updatedAt: c.deps.now(),
+      })
+      .execute()
+    await c.create('Routed')
+    await coalesceNotifications(c.deps)
+    const mail = must((await c.mailsTo(c.agent.userId)).at(-1))
+    expect(mail.kind).toBe('ticket_assigned')
+    expect(mail.textBody).toContain('System assigned ticket')
+  })
+
   test('retries with backoff and fails on the 6th failed send', async () => {
     const c = await setup()
     const id = await pendingRow(c)
