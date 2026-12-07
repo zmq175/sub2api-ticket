@@ -2,7 +2,7 @@
 // per tick with recovery from steps the platform killed (CPU limit), retention and deletion.
 //
 // D1 query budget of one tick (≤ EXPECTED_BACKUP_D1_QUERIES; a batch counts once):
-// - no active job: job 1 + settings 1 + scheduled insert 1 = 3;
+// - no active job: job 1 + failed-job expiry 1 + settings 1 + scheduled insert 1 = 4;
 // - a writer step: job 1 + lease 1 + schema ≤ 1 (first step only, which reads no pages)
 //   + pages ≤ BACKUP_PAGES_PER_STEP_D1 + settings ≤ 1 (finishing step only) + write-back 1 ≤ 10;
 // - a deleting job: job 1 + lease 1 + update or delete 1 = 3 (objects are deleted through R2);
@@ -62,13 +62,21 @@ export const EXPECTED_BACKUP_D1_QUERIES = 13
 export const BACKUP_LEASE_MS = 240_000
 /** Consecutive failing (throwing) steps → STEP_FAILED. */
 export const BACKUP_MAX_FAILURES = 5
-/** Jobs not finished this long after creation → TIMEOUT. */
-export const BACKUP_TIMEOUT_MS = 48 * 3_600_000
+/**
+ * Jobs not finished this long after creation → TIMEOUT. Days: a large database on Workers takes
+ * several (the daily schedule waits while a job is active).
+ */
+export const BACKUP_TIMEOUT_MS = 7 * 86_400_000
 /** Node: one tick keeps stepping for at most this long. */
 export const NODE_BACKUP_TICK_MS = 20_000
 export const BACKUP_DELETE_SEGMENTS_PER_TICK = 200
-/** Failed jobs are deleted this long after they failed (when a later job finishes). */
+/**
+ * Failed jobs are marked for deletion this long after they failed: on any tick that finds no
+ * active job, and when a later job finishes.
+ */
 export const FAILED_BACKUP_TTL_MS = 7 * 86_400_000
+/** A scheduled backup starts only this long after its time; a missed window waits a day. */
+export const BACKUP_SCHEDULE_WINDOW_MS = 2 * 3_600_000
 
 export type BackupRow = Selectable<BackupsTable>
 
@@ -100,7 +108,7 @@ function cpuLimitMessage(dialect: Dialect): string {
     ? `Steps were stopped by the platform ${times}`
     : `Steps kept stopping before they finished (${times})`
 }
-const TIMEOUT_MESSAGE = 'The backup did not finish within 48 hours'
+const TIMEOUT_MESSAGE = 'The backup did not finish within 7 days'
 
 /** INSERT … SELECT of a new queued job; PG needs the parameter types spelled out. */
 function insertJobSql(j: {
@@ -393,6 +401,7 @@ export async function backupTick(
       .limit(1)
       .executeTakeFirst()
     if (!job) {
+      await expireFailedJobs(deps)
       // Settings are read only here; a job created now advances from the next tick.
       if (await scheduleIfDue(deps)) res.created++
       break
@@ -407,8 +416,29 @@ export async function backupTick(
   return res
 }
 
-/** Local date and time of day in `timeZone` (UTC if the zone is unknown). */
-function localClock(ms: number, timeZone: string): { date: string; time: string } {
+/**
+ * Marks failed jobs older than FAILED_BACKUP_TTL_MS for deletion (one guarded UPDATE: only while
+ * no job is active), so their partial segments go even where no backup ever finishes (Workers
+ * Free, CPU_LIMIT every day). Never throws: the next idle tick tries again.
+ */
+async function expireFailedJobs(deps: AppDeps): Promise<void> {
+  const now = deps.now()
+  try {
+    const r = await sql`UPDATE backups SET status = 'deleting', updated_at = ${now}
+      WHERE status = 'failed'
+        AND COALESCE(finished_at, updated_at) < ${now - FAILED_BACKUP_TTL_MS}
+        AND NOT EXISTS (
+          SELECT 1 FROM backups AS active WHERE active.status IN ('queued', 'running', 'deleting'))
+      `.execute(deps.db)
+    const n = Number(r.numAffectedRows ?? 0)
+    if (n > 0) deps.logger.info('failed backups expired', { count: n })
+  } catch (err) {
+    deps.logger.error('failed backups could not be expired', { err })
+  }
+}
+
+/** Local date and minute of the day in `timeZone` (UTC if the zone is unknown). */
+function localClock(ms: number, timeZone: string): { date: string; minute: number } {
   let f: Intl.DateTimeFormat
   const opts: Intl.DateTimeFormatOptions = {
     hourCycle: 'h23',
@@ -425,10 +455,38 @@ function localClock(ms: number, timeZone: string): { date: string; time: string 
   }
   const p: Record<string, string> = {}
   for (const part of f.formatToParts(ms)) p[part.type] = part.value
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` }
+  return {
+    date: `${p.year}-${p.month}-${p.day}`,
+    minute: Number(p.hour) * 60 + Number(p.minute),
+  }
 }
 
-/** Creates today's scheduled job once the configured local time has passed. */
+/** `YYYY-MM-DD` of the day before. */
+function dayBefore(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+}
+
+const DAY_MINUTES = 1440
+const WINDOW_MINUTES = BACKUP_SCHEDULE_WINDOW_MS / 60_000
+
+/**
+ * The local day whose scheduled backup is due at `minute` of `date`: within
+ * [time, time + BACKUP_SCHEDULE_WINDOW_MS), a window that may run past midnight (it then belongs
+ * to the day it started). Null outside it: a deploy (or an outage) after the window waits for the
+ * next day instead of starting a full backup during business hours.
+ */
+function scheduledDay(
+  clock: { date: string; minute: number },
+  time: string,
+): string | null {
+  const start = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
+  const since = clock.minute - start
+  if (since >= 0 && since < WINDOW_MINUTES) return clock.date
+  if (since < 0 && since + DAY_MINUTES < WINDOW_MINUTES) return dayBefore(clock.date)
+  return null
+}
+
+/** Creates the scheduled job of the local day whose window (see `scheduledDay`) is open. */
 async function scheduleIfDue(deps: AppDeps): Promise<boolean> {
   const rows = await readSettingsJson(deps.db, [BACKUP_KEY, GENERAL_KEY])
   const settings: BackupSettings = backupSettingsFrom(rows.get(BACKUP_KEY))
@@ -438,10 +496,10 @@ async function scheduleIfDue(deps: AppDeps): Promise<boolean> {
     { timezone: DEFAULT_TIMEZONE },
     rows.get(GENERAL_KEY),
   )
-  const local = localClock(deps.now(), timezone)
-  if (local.time < settings.time) return false
+  const day = scheduledDay(localClock(deps.now(), timezone), settings.time)
+  if (day === null) return false
   return ensureScheduledJob(deps, {
-    scheduledFor: local.date,
+    scheduledFor: day,
     includeAttachments: settings.includeAttachments,
   })
 }

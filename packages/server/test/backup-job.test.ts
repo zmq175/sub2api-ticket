@@ -16,6 +16,7 @@ import {
   BACKUP_LEASE_MS,
   BACKUP_SLICE_ROWS_MIN,
   BACKUP_SLICE_ROWS_START,
+  BACKUP_TIMEOUT_MS,
   backupFileName,
   backupTick,
   createBackupJob,
@@ -234,6 +235,34 @@ async function setBackup(c: TestContext, v: Partial<Parameters<typeof putBackupS
     includeAttachments: false,
     ...v,
   })
+}
+
+/** A failed manual job that finished at `finishedAt` (no segments: its id forms no key). */
+async function insertFailed(c: TestContext, id: string, finishedAt: number) {
+  await c.db
+    .insertInto('backups')
+    .values({
+      id,
+      status: 'failed',
+      trigger: 'manual',
+      scheduledFor: null,
+      createdBy: null,
+      createdAt: finishedAt,
+      startedAt: null,
+      finishedAt,
+      asOf: null,
+      appVersion: '0.0.0',
+      schemaVersion: null,
+      stateJson: 'null',
+      summaryJson: null,
+      sliceRows: 2000,
+      stepStartedAt: null,
+      leaseUntil: null,
+      errorCode: 'STEP_FAILED',
+      error: 'x',
+      updatedAt: finishedAt,
+    })
+    .execute()
 }
 
 async function setTimezone(c: TestContext, timezone: string) {
@@ -487,6 +516,41 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
     expect(await off.db.selectFrom('backups').select('id').execute()).toEqual([])
   })
 
+  test('a scheduled backup starts only within two hours of its time; a missed window waits for the next day', async () => {
+    const c = await createTestContext({ dialect })
+    await setTimezone(c, 'Asia/Shanghai')
+    await setBackup(c, { time: '03:00' })
+    // deployed at 05:00 Shanghai (21:00 UTC): the window [03:00, 05:00) has passed
+    ms(c, '2023-11-15T21:00:00Z')
+    expect(await backupTick(c.deps)).toMatchObject({ created: 0 })
+    ms(c, '2023-11-16T09:00:00Z') // 17:00: still nothing today
+    expect(await backupTick(c.deps)).toMatchObject({ created: 0 })
+    ms(c, '2023-11-16T18:59:00Z') // 02:59 the next day
+    expect(await backupTick(c.deps)).toMatchObject({ created: 0 })
+    ms(c, '2023-11-16T19:00:00Z') // 03:00
+    expect(await backupTick(c.deps)).toMatchObject({ created: 1 })
+    // the last minute of the window still catches up (a tick missed at 03:00)
+    const late = await createTestContext({ dialect })
+    await setTimezone(late, 'Asia/Shanghai')
+    await setBackup(late, { time: '03:00' })
+    ms(late, '2023-11-16T20:59:00Z') // 04:59
+    expect(await backupTick(late.deps)).toMatchObject({ created: 1 })
+    const [job] = await late.db.selectFrom('backups').selectAll().execute()
+    expect(job).toMatchObject({ scheduledFor: '2023-11-17' })
+
+    // a window across midnight: 23:30 → 01:30 belongs to the day it started
+    const night = await createTestContext({ dialect })
+    await setBackup(night, { time: '23:30' })
+    ms(night, '2023-11-16T01:30:00Z') // UTC (no timezone set): 01:30, the window has ended
+    expect(await backupTick(night.deps)).toMatchObject({ created: 0 })
+    ms(night, '2023-11-16T23:29:00Z')
+    expect(await backupTick(night.deps)).toMatchObject({ created: 0 })
+    ms(night, '2023-11-17T00:30:00Z')
+    expect(await backupTick(night.deps)).toMatchObject({ created: 1 })
+    const [n] = await night.db.selectFrom('backups').selectAll().execute()
+    expect(n).toMatchObject({ scheduledFor: '2023-11-16' })
+  })
+
   test('schedule creation never throws and retries next tick', async () => {
     const c = await createTestContext({ dialect })
     await seedOneRowPerTable(c.db, c.deps.now())
@@ -525,6 +589,7 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
   test('settings are not read while a job is active', async () => {
     const c = await createTestContext({ dialect })
     await seedOneRowPerTable(c.db, c.deps.now())
+    ms(c, '2023-11-15T03:00:00Z') // within the default schedule's window (03:00 UTC)
     const idle = tracer()
     expect(await backupTick(idle.deps(c.deps))).toMatchObject({ created: 1 })
     expect(idle.queries.filter(readsSettings)).toHaveLength(1)
@@ -733,15 +798,50 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
     expect(r.finishedAt).toBe(c.deps.now())
   })
 
-  test('jobs older than 48h fail with TIMEOUT', async () => {
+  test('jobs older than 7 days fail with TIMEOUT', async () => {
     const c = await createTestContext({ dialect })
     await seedOneRowPerTable(c.db, c.deps.now())
     await setBackup(c, { enabled: false })
     const job = await newJob(c)
     await backupTick(c.deps, oneStep(c))
-    c.advance(48 * HOUR)
+    // a large database on Workers takes days: 48 hours is not a timeout any more
+    c.advance(7 * DAY - MIN)
+    expect(await backupTick(c.deps, { ...oneStep(c), budget: { pages: 1 } })).toMatchObject({
+      failed: 0,
+      steps: 1,
+    })
+    c.advance(MIN)
     expect(await backupTick(c.deps)).toMatchObject({ failed: 1, steps: 0 })
-    expect(await jobRow(c, job.id)).toMatchObject({ status: 'failed', errorCode: 'TIMEOUT' })
+    expect(await jobRow(c, job.id)).toMatchObject({
+      status: 'failed',
+      errorCode: 'TIMEOUT',
+      error: 'The backup did not finish within 7 days',
+    })
+  })
+
+  test('failed jobs older than 7 days are marked for deletion whenever no job is active, even if no job ever finishes', async () => {
+    const c = await createTestContext({ dialect })
+    await setBackup(c, { enabled: false })
+    const now = c.deps.now()
+    await insertFailed(c, 'f-old', now - 8 * DAY)
+    await insertFailed(c, 'f-new', now - DAY)
+    const status = async (id: string) => (await jobRow(c, id)).status
+    // an active job: left alone (the job goes first)
+    await seedOneRowPerTable(c.db, now)
+    const job = await newJob(c)
+    await backupTick(c.deps, { ...oneStep(c), budget: { pages: 1 } })
+    expect(await status('f-old')).toBe('failed')
+    await c.db.deleteFrom('backups').where('id', '=', job.id).execute()
+    // no active job: one guarded UPDATE, within the idle tick's budget
+    const t = tracer()
+    expect(await backupTick(t.deps(c.deps))).toMatchObject({ created: 0 })
+    expect(t.queries.length).toBeLessThanOrEqual(4)
+    expect(await status('f-old')).toBe('deleting')
+    expect(await status('f-new')).toBe('failed')
+    expect(c.logs.some((l) => l.includes('failed backups expired'))).toBe(true)
+    // the next tick deletes it (a row whose id forms no segment key: just the row)
+    await backupTick(c.deps)
+    expect(await c.db.selectFrom('backups').select('id').execute()).toEqual([{ id: 'f-new' }])
   })
 
   test('completing a job marks done jobs beyond keep as deleting; failed jobs older than 7 days too; deleting removes segments ≤ 200 per tick then the row', async () => {
@@ -876,7 +976,7 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
     await setBackup(c, { enabled: false })
     await newJob(c)
     await backupTick(c.deps, oneStep(c))
-    c.advance(48 * HOUR)
+    c.advance(BACKUP_TIMEOUT_MS)
     // two ticks read the same job; only one failure lands
     let both = await Promise.all([backupTick(c.deps), backupTick(c.deps)])
     expect(both.map((r) => r.failed).sort()).toEqual([0, 1])
