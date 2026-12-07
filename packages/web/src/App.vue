@@ -125,9 +125,11 @@ const goTo = (e: Event) => router.push((e.target as HTMLSelectElement).value)
   </header>
 
   <div :class="frame">
+    <!-- The divider is an inset shadow, not a border: a tab's underline pulled over a border would
+         overflow by 1px and give this horizontally scrolling row a vertical scrollbar. -->
     <nav
       v-if="showTabs"
-      class="flex gap-1 overflow-x-auto border-b border-gray-200 pt-2 dark:border-dark-700"
+      class="flex gap-1 overflow-x-auto pt-2 shadow-[inset_0_-1px_0_var(--color-gray-200)] [scrollbar-width:none] dark:shadow-[inset_0_-1px_0_var(--color-dark-700)] [&::-webkit-scrollbar]:hidden"
       :class="ui.embedded ? 'fab-safe' : ''"
       data-test="main-nav"
     >
@@ -135,7 +137,7 @@ const goTo = (e: Event) => router.push((e.target as HTMLSelectElement).value)
         v-for="tab in tabs"
         :key="tab.label"
         :to="tab.to"
-        class="-mb-px shrink-0 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors"
+        class="shrink-0 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors"
         :class="
           tab.active(route.path)
             ? 'border-primary text-primary-ink dark:text-primary-ink-dark'
