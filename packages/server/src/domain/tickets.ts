@@ -21,6 +21,7 @@ import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
 import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
+import { getLimits } from './limits'
 import { eventInsertQueries, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
 import { type TicketEvent, transition } from './state-machine'
@@ -32,9 +33,6 @@ type AgentPatchBody = z.infer<typeof AgentPatchBodySchema>
 type QueueQuery = z.infer<typeof QueueQuerySchema>
 
 const HOUR = 3_600_000
-const MAX_OPEN = 10
-const CREATE_PER_HOUR = 5
-const REPLY_PER_HOUR = 60
 
 export interface TicketDto {
   id: string
@@ -191,20 +189,8 @@ export async function createTicket(
 ): Promise<TicketDto> {
   const { db } = deps
   const now = deps.now()
-  await checkRateLimit(db, deps.dialect, `create:${requester.id}`, CREATE_PER_HOUR, HOUR, now)
-  const open = await db
-    .selectFrom('tickets')
-    .select((eb) => eb.fn.countAll().as('n'))
-    .where('requesterId', '=', requester.id)
-    .where('status', '!=', 'closed')
-    .executeTakeFirstOrThrow()
-  if (Number(open.n) >= MAX_OPEN) {
-    throw new AppError(
-      409,
-      'TOO_MANY_OPEN',
-      'Too many open tickets, close some before creating more',
-    )
-  }
+  const limits = await getLimits(deps)
+  // Validation first: a request that is refused as invalid does not use up the hourly quota.
   const cat = await db
     .selectFrom('categories')
     .select('id')
@@ -214,6 +200,20 @@ export async function createTicket(
   if (!cat) throw new AppError(422, 'CATEGORY_INVALID', 'Category does not exist or is inactive')
   const attachmentIds = [...new Set(body.attachmentIds)]
   await validateAttachmentIds(deps, requester.id, attachmentIds)
+  await checkRateLimit(db, deps.dialect, `create:${requester.id}`, limits.ticketsPerHour, HOUR, now)
+  const open = await db
+    .selectFrom('tickets')
+    .select((eb) => eb.fn.countAll().as('n'))
+    .where('requesterId', '=', requester.id)
+    .where('status', '!=', 'closed')
+    .executeTakeFirstOrThrow()
+  if (Number(open.n) >= limits.maxOpenTickets) {
+    throw new AppError(
+      409,
+      'TOO_MANY_OPEN',
+      'Too many open tickets, close some before creating more',
+    )
+  }
 
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db
@@ -449,14 +449,6 @@ export async function replyToTicket(
     if (body.kind === 'internal') {
       throw new AppError(403, 'FORBIDDEN', 'Only staff can post internal notes')
     }
-    await checkRateLimit(
-      db,
-      deps.dialect,
-      `reply:${viewer.user.id}`,
-      REPLY_PER_HOUR,
-      HOUR,
-      deps.now(),
-    )
   }
   const now = deps.now()
   const current = row.status as TicketStatus
@@ -469,6 +461,11 @@ export async function replyToTicket(
   }
   const attachmentIds = [...new Set(body.attachmentIds)]
   await validateAttachmentIds(deps, viewer.user.id, attachmentIds)
+  if (!isStaff) {
+    // After validation: a refused reply does not use up the hourly quota.
+    const { repliesPerHour } = await getLimits(deps)
+    await checkRateLimit(db, deps.dialect, `reply:${viewer.user.id}`, repliesPerHour, HOUR, now)
+  }
   const msg: MessageRow = {
     id: uuidv7(),
     ticketId: row.id,

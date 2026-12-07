@@ -30,7 +30,8 @@ export function dialectsUnderTest(): Dialect[] {
 const opened: Db[] = []
 const schemas: string[] = []
 
-export async function freshDb(dialect: Dialect): Promise<Db> {
+/** A new, isolated database; migrated to the latest version unless `migrate: false`. */
+export async function freshDb(dialect: Dialect, { migrate = true } = {}): Promise<Db> {
   let db: Db
   if (dialect === 'sqlite') {
     db = createSqliteDb(':memory:')
@@ -51,7 +52,7 @@ export async function freshDb(dialect: Dialect): Promise<Db> {
     throw new Error('d1 is exercised by the Workers test pool, not freshDb')
   }
   opened.push(db)
-  await migrateNode(db, dialect, migrationsDir(dialect))
+  if (migrate) await migrateNode(db, dialect, migrationsDir(dialect))
   return db
 }
 

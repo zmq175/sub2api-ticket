@@ -543,15 +543,28 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     expect(rs.status).toBe(200)
   })
 
-  test('GET /api/public/site is anonymous and exposes only the site name and link', async () => {
+  test('GET /api/public/site is anonymous and exposes only branding and links', async () => {
     const c = await setup()
     const r = await c.call(null, 'GET', '/api/public/site')
     expect(r.status).toBe(200)
-    expect(await j(r)).toEqual({ siteName: '工单中心', openInSiteUrl: 'https://sub2api.test' })
+    const branding = {
+      logoUrl: null,
+      primaryColor: '#2563eb',
+      defaultLocale: 'zh',
+      turnstileSiteKey: null,
+    }
+    expect(await j(r)).toEqual({
+      siteName: '工单中心',
+      openInSiteUrl: 'https://sub2api.test',
+      ...branding,
+    })
+    // Until the general settings are saved, the P3 notification settings provide name and link.
     await c.setLinks(false)
     expect(await j(await c.call(null, 'GET', '/api/public/site'))).toEqual({
       siteName: 'Help Desk',
       openInSiteUrl: 'https://sub2api.test/',
+      ...branding,
+      defaultLocale: 'en',
     })
   })
 })

@@ -18,6 +18,9 @@ export type AuditAction =
   | 'email.test'
   | 'email.outbox.resend'
   | 'email.outbox.resend_failed'
+  | 'links.revoke'
+  | 'ticket.tags'
+  | 'team.unassign_on_leave'
 
 export interface AuditEntry {
   actorId: string | null

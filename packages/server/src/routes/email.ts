@@ -2,6 +2,7 @@ import {
   EmailSettingsPut,
   type Locale,
   NotificationSettings,
+  type PublicSiteDto,
   type TemplateKind,
   TemplatePut,
   TestEmailBody,
@@ -19,6 +20,8 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
+import { decodeLogo, effectiveOpenInSiteUrl, getGeneralSettings } from '../domain/general-settings'
+import { getLimits } from '../domain/limits'
 import { listOutbox, OutboxQuery, resendFailedOutbox, resendOutbox } from '../domain/outbox'
 import { getPrefs, putPrefs, setPref } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
@@ -194,11 +197,20 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
     c.json(await putPrefs(deps, c.get('user'), c.get('role'), await c.req.json())),
   )
 
-  // Anonymous: what the link error page, link banner and unsubscribe page show. Nothing else
-  // from the notification settings (and nothing from the email settings) is exposed.
+  // Anonymous: branding for every page (and the link error, banner and unsubscribe pages), plus
+  // the Turnstile site key while it is enabled. Nothing else from the settings is exposed.
   api.get('/public/site', async (c) => {
-    const { siteName, openInSiteUrl } = await getNotificationSettings(deps)
-    return c.json({ siteName, openInSiteUrl })
+    const [g, limits] = await Promise.all([getGeneralSettings(deps), getLimits(deps)])
+    const body: PublicSiteDto = {
+      siteName: g.siteName,
+      openInSiteUrl: effectiveOpenInSiteUrl(g, deps.env),
+      logoUrl: g.logo ? `/api/public/logo?v=${(await decodeLogo(g.logo)).hash.slice(0, 8)}` : null,
+      primaryColor: g.primaryColor,
+      defaultLocale: g.defaultLocale,
+      turnstileSiteKey: limits.turnstile.enabled ? limits.turnstile.siteKey : null,
+    }
+    c.header('Cache-Control', 'public, max-age=60')
+    return c.json(body)
   })
 
   // Public: the signed token is the credential (the /unsubscribe page posts it after a click).

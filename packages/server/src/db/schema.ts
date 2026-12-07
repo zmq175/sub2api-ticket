@@ -24,6 +24,8 @@ export interface TeamMembersTable {
   active: Generated<number>
   createdBy: string | null
   createdAt: number
+  /** Round-robin bookkeeping (0005). */
+  lastAssignedAt: number | null
 }
 
 export interface CategoriesTable {
@@ -36,6 +38,7 @@ export interface CategoriesTable {
   active: Generated<number>
   createdAt: number
   updatedAt: number
+  defaultAssigneeId: Generated<string | null>
 }
 
 export interface TicketsTable {
@@ -56,6 +59,16 @@ export interface TicketsTable {
   closedAt: number | null
   lastUserReplyAt: number | null
   lastAgentReplyAt: number | null
+  // 0005: SLA (NULL dues = no SLA), status bookkeeping, satisfaction rating.
+  firstResponseDueAt: Generated<number | null>
+  resolveDueAt: Generated<number | null>
+  slaPausedAt: Generated<number | null>
+  slaPausedMinutes: Generated<number>
+  slaWarnedAt: Generated<number | null>
+  statusChangedAt: Generated<number | null>
+  rating: Generated<number | null>
+  ratingComment: Generated<string | null>
+  ratedAt: Generated<number | null>
 }
 
 export interface MessagesTable {
@@ -158,6 +171,36 @@ export interface EmailTemplatesTable {
   updatedAt: number
 }
 
+export interface TagsTable {
+  id: string
+  name: string
+  nameLower: string
+  createdAt: number
+}
+
+export interface TicketTagsTable {
+  ticketId: string
+  tagId: string
+}
+
+export interface CannedRepliesTable {
+  id: string
+  /** null = shared with the whole team. */
+  ownerId: string | null
+  title: string
+  body: string
+  createdBy: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface TicketPresenceTable {
+  ticketId: string
+  userId: string
+  mode: string
+  updatedAt: number
+}
+
 export interface Database {
   users: UsersTable
   teamMembers: TeamMembersTable
@@ -173,6 +216,10 @@ export interface Database {
   notificationEvents: NotificationEventsTable
   emailOutbox: EmailOutboxTable
   emailTemplates: EmailTemplatesTable
+  tags: TagsTable
+  ticketTags: TicketTagsTable
+  cannedReplies: CannedRepliesTable
+  ticketPresence: TicketPresenceTable
 }
 
 export type Db = Kysely<Database>

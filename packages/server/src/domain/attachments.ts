@@ -12,6 +12,7 @@ import {
   stripMetadata,
 } from '../media/image'
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
+import { getLimits } from './limits'
 import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
 import type { UserRow } from './users'
@@ -19,7 +20,6 @@ import type { UserRow } from './users'
 type AttachmentRow = Selectable<AttachmentsTable>
 
 const DAY_MS = 24 * 3600 * 1000
-const MAX_UPLOADS_PER_DAY = 300
 const MAX_FILENAME_CODE_POINTS = 200
 
 /** Header value -> safe display name: decoded, path-free, control-free, at most 200 code points. */
@@ -92,7 +92,8 @@ export async function uploadAttachment(
   const countKey = `upload-count:${uploader.id}`
   const bytesKey = `upload-bytes:${uploader.id}`
   // Check-before-add: a rejected or failed upload must not use up the daily quota.
-  const counted = await consumeQuota(deps.db, countKey, MAX_UPLOADS_PER_DAY, DAY_MS, now)
+  const { uploadsPerDay } = await getLimits(deps)
+  const counted = await consumeQuota(deps.db, countKey, uploadsPerDay, DAY_MS, now)
   if (!counted) {
     throw new AppError(429, 'RATE_LIMITED', 'Too many requests, please try again later')
   }

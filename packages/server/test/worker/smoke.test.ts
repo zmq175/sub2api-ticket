@@ -515,6 +515,10 @@ describe('workers runtime (D1)', () => {
     expect(await j(await call(null, 'GET', '/api/public/site'))).toEqual({
       siteName: '工单中心',
       openInSiteUrl: 'https://sub2api.test',
+      logoUrl: null,
+      primaryColor: '#2563eb',
+      defaultLocale: 'zh',
+      turnstileSiteKey: null,
     })
     // the switch kills issued sessions and the exchange
     const off = await call(admin.session, 'PUT', '/api/admin/email/notifications', {

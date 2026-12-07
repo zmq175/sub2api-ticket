@@ -357,6 +357,10 @@ export default {
     LINKS_DISABLED: '邮件深链接已关闭，请登录后在站内查看',
     SCOPE_RESTRICTED: '该链接的权限仅限于这一张工单',
     OUTBOX_NOT_FOUND: '未找到该邮件记录',
+    LOGO_INVALID: 'Logo 只支持 100 KB 以内的 PNG、JPEG 或 WebP 图片',
+    TURNSTILE_FAILED: '人机验证未通过，请重试',
+    TURNSTILE_UNAVAILABLE: '人机验证服务暂时不可用，请稍后再试',
+    TURNSTILE_INCOMPLETE: '开启 Turnstile 前请填写站点密钥（Site Key）和密钥（Secret Key）',
     TEMPLATE_INVALID: '模板无效：包含未知变量，或主题含有换行',
   },
 }

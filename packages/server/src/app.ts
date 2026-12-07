@@ -8,6 +8,7 @@ import type { AppDeps } from './deps'
 import { emailHealthState } from './domain/outbox'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
+import { registerAdminSettingsRoutes } from './routes/admin-settings'
 import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
 import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
@@ -63,6 +64,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
+  registerAdminSettingsRoutes(api, deps)
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
   registerAttachmentRoutes(api, deps)

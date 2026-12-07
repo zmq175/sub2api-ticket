@@ -2,18 +2,23 @@ import {
   type EmailProvider,
   type EmailSettingsDto,
   type EmailSettingsPut,
+  GeneralSettings,
   NotificationSettings,
   type SmtpSecure,
 } from '@sub2api-ticket/shared'
 import { atomic } from '../db/atomic'
 import type { Db } from '../db/schema'
 import type { AppDeps, MailCapabilities } from '../deps'
+import type { Env } from '../env'
 import { AppError } from '../errors'
 import { openSecret, SecretBoxError, sealSecret } from '../security/secret-box'
 import { auditQuery } from './audit'
+import { readSettingsJson } from './settings'
 
 const EMAIL_KEY = 'email'
-const NOTIFICATIONS_KEY = 'email.notifications'
+export const NOTIFICATIONS_KEY = 'email.notifications'
+/** Owned by general-settings.ts; read here only for the P3 compatibility overlay. */
+export const GENERAL_KEY = 'general'
 
 /** As persisted: secrets are sealed (AES-GCM) and never leave this module unsealed except via `getDecryptedEmailConfig`. */
 export interface StoredEmailSettings {
@@ -113,7 +118,7 @@ export function toEmailSettingsDto(
 }
 
 /** Keep the stored secret for undefined and '', clear for null, seal anything else. */
-async function mergeSecret(
+export async function mergeSecret(
   appSecret: string,
   incoming: string | null | undefined,
   existing: string | null,
@@ -228,22 +233,57 @@ export async function putEmailSettings(
   return toEmailSettingsDto(next, caps)
 }
 
-export async function getNotificationSettings(
-  deps: Pick<AppDeps, 'db' | 'env'>,
-): Promise<NotificationSettings> {
+/** Stored notification settings (raw JSON) merged over the defaults; P3 semantics, no overlay. */
+export function parseNotificationSettings(
+  stored: unknown,
+  env: Pick<Env, 'SUB2API_BASE_URL'>,
+): NotificationSettings {
   const defaults = {
     linksEnabled: true,
     coalesceSeconds: 120,
     siteName: '工单中心',
-    openInSiteUrl: deps.env.SUB2API_BASE_URL,
+    openInSiteUrl: env.SUB2API_BASE_URL,
     defaultLocale: 'zh',
   }
-  const stored = await readJson(deps.db, NOTIFICATIONS_KEY)
   const merged = { ...defaults, ...(stored && typeof stored === 'object' ? stored : {}) }
   const parsed = NotificationSettings.safeParse(merged)
   return parsed.success ? parsed.data : NotificationSettings.parse(defaults)
 }
 
+/**
+ * Since P4 the site name and the open-in-site address belong to `general`: once set there they
+ * replace the values stored here (which stay only as the fallback for an unset `general`).
+ * `general.openInSiteUrl = ''` means the sub2api address.
+ */
+function withGeneral(
+  n: NotificationSettings,
+  general: unknown,
+  env: Pick<Env, 'SUB2API_BASE_URL'>,
+): NotificationSettings {
+  if (!general || typeof general !== 'object') return n
+  const g = general as Record<string, unknown>
+  const siteName = GeneralSettings.shape.siteName.safeParse(g.siteName)
+  const url = GeneralSettings.shape.openInSiteUrl.safeParse(g.openInSiteUrl)
+  return {
+    ...n,
+    ...(siteName.success ? { siteName: siteName.data } : {}),
+    ...(url.success ? { openInSiteUrl: url.data || env.SUB2API_BASE_URL } : {}),
+  }
+}
+
+/** Effective settings: stored notification settings with the `general` overlay (one query). */
+export async function getNotificationSettings(
+  deps: Pick<AppDeps, 'db' | 'env'>,
+): Promise<NotificationSettings> {
+  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY])
+  return withGeneral(
+    parseNotificationSettings(rows.get(NOTIFICATIONS_KEY), deps.env),
+    rows.get(GENERAL_KEY),
+    deps.env,
+  )
+}
+
+/** Stores the body as sent; the response shows the effective values (see `withGeneral`). */
 export async function putNotificationSettings(
   deps: AppDeps,
   actorId: string,
@@ -264,7 +304,8 @@ export async function putNotificationSettings(
       now,
     ),
   ])
-  return body
+  const rows = await readSettingsJson(deps.db, [GENERAL_KEY])
+  return withGeneral(body, rows.get(GENERAL_KEY), deps.env)
 }
 
 /**

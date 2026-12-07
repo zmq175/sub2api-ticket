@@ -362,6 +362,10 @@ export default {
     LINKS_DISABLED: 'Email links are turned off. Please sign in and open the ticket in the site',
     SCOPE_RESTRICTED: 'This link only grants access to a single ticket',
     OUTBOX_NOT_FOUND: 'Email record not found',
+    LOGO_INVALID: 'The logo must be a PNG, JPEG or WebP image of at most 100 KB',
+    TURNSTILE_FAILED: 'Human verification failed, please try again',
+    TURNSTILE_UNAVAILABLE: 'Human verification is unavailable right now, please try again later',
+    TURNSTILE_INCOMPLETE: 'Enter both the Turnstile site key and secret key before enabling it',
     TEMPLATE_INVALID: 'Invalid template: unknown variable, or the subject contains a line break',
   },
 }
