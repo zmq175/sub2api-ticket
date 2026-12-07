@@ -79,7 +79,7 @@ test('embedded user creates ticket and token is scrubbed', async ({ page }) => {
 
 test('agent handles ticket; internal note invisible to user', async ({ page, browser }) => {
   const { frame } = await embedded(page, 'agent-token')
-  await frame.getByRole('link', { name: '客服工作台' }).click()
+  await frame.getByRole('link', { name: '工单队列' }).click()
   // "未分配" view is the default.
   await frame.getByRole('link', { name: SUBJECT }).click()
 
