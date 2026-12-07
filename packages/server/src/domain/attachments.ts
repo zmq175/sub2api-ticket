@@ -12,6 +12,7 @@ import {
   stripMetadata,
 } from '../media/image'
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
+import { assertAttachmentKey, isAttachmentKey } from '../storage/types'
 import { getLimits } from './limits'
 import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
@@ -132,6 +133,7 @@ export async function uploadAttachment(
 
   const d = new Date(now)
   const storageKey = `att/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomUUID()}`
+  assertAttachmentKey(storageKey)
   try {
     await deps.storage.put(storageKey, clean, info.mime)
   } catch (err) {
@@ -189,6 +191,13 @@ export async function deleteAttachment(deps: AppDeps, user: UserRow, id: string)
   if (Number(res.numDeletedRows) === 0) {
     throw new AppError(409, 'ATTACHMENT_IN_USE', 'Attachment is already in use')
   }
+  if (!isAttachmentKey(row.storageKey)) {
+    deps.logger.error('attachment row has a non-attachment storage key', {
+      attachmentId: row.id,
+      storageKey: row.storageKey,
+    })
+    return
+  }
   try {
     await deps.storage.delete(row.storageKey)
   } catch (err) {
@@ -220,7 +229,13 @@ export async function serveFile(
     .selectAll()
     .where('id', '=', id)
     .executeTakeFirst()
-  const obj = row ? await deps.storage.get(row.storageKey) : null
+  if (row && !isAttachmentKey(row.storageKey)) {
+    deps.logger.error('attachment row has a non-attachment storage key', {
+      attachmentId: row.id,
+      storageKey: row.storageKey,
+    })
+  }
+  const obj = row && isAttachmentKey(row.storageKey) ? await deps.storage.get(row.storageKey) : null
   if (!row || !obj) throw new AppError(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found')
   const headers = {
     'Content-Type': row.mime,
@@ -352,6 +367,15 @@ export async function purgeOrphanAttachments(
     } catch (err) {
       failed++
       deps.logger.warn('orphan attachment purge failed', { err, attachmentId: r.id })
+      continue
+    }
+    // The row is already gone (it cannot block later batches); never touch a non-attachment key.
+    if (!isAttachmentKey(r.storageKey)) {
+      failed++
+      deps.logger.warn('orphan attachment row has a non-attachment storage key', {
+        attachmentId: r.id,
+        storageKey: r.storageKey,
+      })
       continue
     }
     try {

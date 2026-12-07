@@ -47,6 +47,8 @@ export function tarEntry(name: string, data: Uint8Array, mtimeSec: number): Uint
   return out
 }
 
+const EMPTY = new Uint8Array(0)
+
 /** Bytes pulled from an async chunk source on demand. */
 class ByteQueue {
   private chunks: Uint8Array[] = []
@@ -82,6 +84,8 @@ class ByteQueue {
       at += k
       this.head += k
       if (this.head === c.byteLength) {
+        // Release the consumed chunk now: a large chunk must not stay reachable until compaction.
+        this.chunks[this.first] = EMPTY
         this.first++
         this.head = 0
       }

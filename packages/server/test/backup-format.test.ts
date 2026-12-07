@@ -1,4 +1,8 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHmac, hkdfSync } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { RESTORE_EXIT_CODES } from '@sub2api-ticket/shared'
 import { afterAll, describe, expect, test } from 'vitest'
@@ -9,7 +13,7 @@ import { secretCheck } from '../src/backup/secret-check'
 import { BACKUP_TABLES, type TableSpec } from '../src/backup/tables'
 import { parseTar, TAR_EOF, tarEntry } from '../src/backup/tar'
 import { envSchema, parseEnv } from '../src/env'
-import { assertStorageKey } from '../src/storage/types'
+import { assertAttachmentKey, assertStorageKey, isAttachmentKey } from '../src/storage/types'
 import { liveSchema, NOT_EXPORTED, seedOneRowPerTable } from './fixtures/backup-seed'
 import { closeAll, dialectsUnderTest, freshDb } from './helpers'
 
@@ -369,6 +373,55 @@ describe('gzip', () => {
   })
 })
 
+const hasTar = spawnSync('tar', ['--version']).status === 0
+
+describe('system tar', () => {
+  test.skipIf(!hasTar)('lists and extracts a multi-member archive byte for byte', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'backup-tar-'))
+    try {
+      const long = `tables/${'x'.repeat(93)}` // exactly 100 bytes
+      const utf8 = 'attachments/中文-😀.bin'
+      const big = Uint8Array.from({ length: 3 * 1024 * 1024 + 7 }, (_, i) => (i * 131 + 3) & 0xff)
+      const files: [string, Uint8Array][] = [
+        ['manifest.json', enc.encode('{"a":1}')],
+        [long, enc.encode('long name\n')],
+        [utf8, enc.encode('utf-8 name')],
+        ['attachments/big.bin', big],
+        ['empty', new Uint8Array(0)],
+      ]
+      expect(enc.encode(long).byteLength).toBe(100)
+      const t = (i: number) =>
+        tarEntry(files[i]?.[0] ?? '', files[i]?.[1] ?? new Uint8Array(), 1_765_000_000)
+      // Segments as the writer makes them: manifest alone, entries, then the end blocks.
+      const segments = [
+        await gzip(t(0)),
+        await gzip(concat([t(1), t(2)])),
+        await gzip(t(3)),
+        await gzip(concat([t(4), TAR_EOF])),
+      ]
+      const file = join(dir, 'backup.tar.gz')
+      writeFileSync(file, concat(segments))
+
+      const listed = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).trim().split('\n')
+      expect(listed).toHaveLength(files.length)
+      expect(listed).toEqual(
+        expect.arrayContaining(['manifest.json', long, 'attachments/big.bin', 'empty']),
+      )
+
+      const out = join(dir, 'out')
+      mkdirSync(out)
+      execFileSync('tar', ['-xzf', file, '-C', out])
+      for (const [name, data] of files) {
+        expect(Buffer.from(readFileSync(join(out, name))).equals(Buffer.from(data)), name).toBe(
+          true,
+        )
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('secretCheck', () => {
   const id1 = '0190a5c0-0000-7000-8000-000000000001'
   const id2 = '0190a5c0-0000-7000-8000-000000000002'
@@ -405,6 +458,26 @@ describe('shared pieces', () => {
       `/backups/${id}/00000.part`,
     ]) {
       expect(() => assertStorageKey(bad), bad).toThrow()
+    }
+  })
+
+  test('attachment keys are only att/<yyyy>/<mm>/<uuid>, never backup segments or the probe', () => {
+    const uuid = '0190a5c0-0000-7000-8000-00000000000a'
+    expect(isAttachmentKey(`att/2026/12/${uuid}`)).toBe(true)
+    expect(() => assertAttachmentKey(`att/2026/12/${uuid}`)).not.toThrow()
+    for (const bad of [
+      `backups/${uuid}/00000.part`,
+      'healthz/probe',
+      `att/2026/12/${uuid.toUpperCase()}`,
+      `att/2026/12/${uuid}/x`,
+      `att/2026/12/${uuid.replaceAll('-', '')}`,
+      `att/26/12/${uuid}`,
+      `att/2026/12/../../backups/${uuid}`,
+      `/att/2026/12/${uuid}`,
+      '',
+    ]) {
+      expect(isAttachmentKey(bad), bad).toBe(false)
+      expect(() => assertAttachmentKey(bad), bad).toThrow(/attachment/)
     }
   })
 

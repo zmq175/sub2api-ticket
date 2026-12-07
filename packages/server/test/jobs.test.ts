@@ -86,6 +86,39 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     }
   })
 
+  test('an orphan row pointing at a backup segment is dropped without touching storage', async () => {
+    const mem = createMemoryStore()
+    const calls: string[] = []
+    const store: BlobStore = {
+      kind: mem.kind,
+      put: (...a) => mem.put(...a),
+      get: (k) => mem.get(k),
+      check: () => mem.check(),
+      delete: async (k) => {
+        calls.push(k)
+        return mem.delete(k)
+      },
+    }
+    const c = await createTestContext({ dialect: d, storage: store })
+    const u = await loginAs(c, { id: 10, email: 'u@x.com' })
+    const old = await seed(c, u.userId, 49)
+    const segment = 'backups/0190a5c0-0000-7000-8000-000000000001/00000.part'
+    await mem.put(segment, bytes, 'application/octet-stream')
+    await c.db
+      .updateTable('attachments')
+      .set({ storageKey: segment })
+      .where('id', '=', old.id)
+      .execute()
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1, skipped: 0 })
+    expect(calls).toEqual([])
+    expect(await mem.get(segment)).not.toBeNull()
+    // The row is gone, so it cannot block later purges.
+    expect(await rowExists(c, old.id)).toBe(false)
+    expect(
+      c.logs.some((l) => l.includes('non-attachment storage key') && l.includes(segment)),
+    ).toBe(true)
+  })
+
   test('storage delete failure leaves no row, logs the key, counts failed', async () => {
     const mem = createMemoryStore()
     const store: BlobStore = {

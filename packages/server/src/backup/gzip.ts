@@ -25,10 +25,13 @@ export class GunzipError extends Error {
 }
 
 /**
- * Decodes exactly one gzip member (one segment). Every failure is a `GunzipError`: runtimes
- * disagree on concatenated members (some Node builds decode them all, others and Workers may stop
- * or throw their own error), so that input is detected and rejected here, identically everywhere.
- * Read a whole multi-member archive with a streaming reader such as Node's zlib instead.
+ * Decodes one gzip member: callers decode an archive segment by segment (each `.part` object is
+ * one member). Every failure is a `GunzipError`. Detecting several concatenated members is
+ * best-effort: runtimes disagree on that input (some Node builds decode every member, others and
+ * Workers may stop or throw their own error), so a runtime error is mapped to `GunzipError` and a
+ * runtime that decoded everything is caught by the trailer check below, which misses only the case
+ * where all earlier members are empty. Read a whole multi-member archive with a streaming reader
+ * such as Node's zlib instead.
  */
 export async function gunzip(data: Uint8Array): Promise<Uint8Array> {
   // 10-byte header + empty deflate block + 8-byte trailer.
