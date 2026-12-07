@@ -172,8 +172,8 @@ Both plans work. The differences that matter here (Cloudflare documentation, Dec
   fails until 00:00 UTC. Retention therefore deletes at most 50 rows per table per hour on D1, and
   `restore.sh` refuses an import estimated above 90,000 rows written unless you add
   `--allow-large`. See [D1 Free write budget](../backup-restore.md#cloudflare-free-plan).
-- **Backups**: on Paid a backup exports about 576,000 rows a day of most tables, but only about
-  345,000 messages and 173,000 delivery-log rows; for large databases use
+- **Backups**: on Paid a backup exports at most 576,000 rows a day of most tables, but only 345,600
+  messages and 172,800 delivery-log rows; for large databases use
   `scripts/cloudflare/backup.sh` on Paid too. On Free they are best effort:
   steps get smaller when they run out of CPU, and depending on the batch size a day exports from
   about 14,400 to a few tens of thousands of rows; attachments are not recommended. Larger sites

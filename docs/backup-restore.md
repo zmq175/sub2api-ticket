@@ -75,16 +75,18 @@ default.
   **Settings → General**. The scheduled backup starts within 5 minutes of that time, and only
   within the **2 hours after it**. On the day you install or upgrade the app (or turn the schedule
   on), the first scheduled backup therefore starts right away only if that is within those 2 hours;
-  later in the day it runs the next day. If another backup is still running until the 2 hours are
-  over, that day's scheduled backup is skipped.
+  later in the day it runs the next day. A window that runs past midnight belongs to the day it
+  started (with `23:00`, until 01:00 the next morning). If another backup is still running until
+  the 2 hours are over, that day's scheduled backup is skipped.
 - **Backups to keep** (default 30, 1–365): when a backup finishes, finished backups beyond this
   number (scheduled and manual together, oldest first) are deleted. **With a small number, a manual
   backup can delete today's scheduled one**: with 1, for example, a manual backup taken after
   today's scheduled backup deletes it, the scheduler then makes today's scheduled backup once more
   (if it is still within the 2 hours), and that one in turn deletes the manual backup. Keep this
   number well above the number of manual backups you take in a day.
-- **Failed backups** are deleted 7 days after they failed. This runs whenever no backup is running,
-  so it does not depend on a later backup finishing.
+- **Failed backups** are deleted 7 days after they failed. This is checked on every 5-minute run
+  while no backup is queued, running or being deleted (and when a backup finishes), so it does not
+  depend on a later backup finishing.
 - **Include attachments in scheduled backups** (default off). Attachments can make backups large;
   on the Cloudflare Free plan a backup with attachments usually cannot finish
   ([below](#cloudflare-free-plan)).
@@ -150,14 +152,13 @@ does not know which plan you are on, so backups adapt to what they can do:
 **Throughput, in rows per day.** One backup step runs per 5-minute invocation, 288 a day. A step
 reads at most the batch of `s` rows, and also at most 6 pages of its table: 6 × 200 = 1,200 rows of
 `messages` and 6 × 100 = 600 rows of `email_outbox` (the delivery log), 3,000 of most other tables.
-So a day exports at most `288 × s` rows, and fewer of those two tables when the batch is large
-(figures approximate):
+So a day exports at most `288 × s` rows, and fewer of those two tables when the batch is large:
 
-| Batch | Most tables, rows per day | `messages` | `email_outbox` | Typical for |
+| Batch | Most tables, rows per day (at most) | `messages` | `email_outbox` | Typical for |
 | --- | --- | --- | --- | --- |
-| 2,000 | about 576,000 | about 345,000 | about 173,000 | Workers Paid |
-| 200 | about 57,600 | about 57,600 | about 57,600 | Free, mid-sized steps |
-| 50 (minimum) | about 14,400, minus stopped runs | the same | the same | Free, worst case |
+| 2,000 | 576,000 | 345,600 | 172,800 | Workers Paid |
+| 200 | 57,600 | 57,600 | 57,600 | Free, mid-sized steps |
+| 50 (minimum) | 14,400, minus stopped runs | the same | the same | Free, worst case |
 
 Add up the days per table (messages are usually most of the rows). A site with a few
 thousand tickets and a few tens of thousands of messages usually finishes in one or two days on
@@ -185,8 +186,13 @@ entry it changes**: deleting one row of the delivery log writes about 4 rows. Wo
 daily limit (writes beyond the monthly allowance are billed).
 
 - **Retention** deletes at most **50 rows per table per hourly run on D1** (500 on Docker / Node):
-  at most 1,200 rows per table a day, about 10,000 rows written a day with the default settings
-  and about 15,000 with an audit-log period set.
+  at most 1,200 rows per table a day. That is roughly **4,000 to 15,000 rows written a day** at
+  most: about 160 per run (3,900 a day) as measured on a local D1, up to about 15,000 if each index
+  entry counts as Cloudflare documents. The real figure will be checked on a deployed D1.
+- **Backups** write little: at most about 1,200 rows a day (one progress update per step).
+- **Automation** writes when tickets change state: when many tickets cross an SLA warning,
+  auto-resolve or auto-close at once (a large backlog), one 5-minute run can write up to about 270
+  rows.
 - **So a backlog drains slowly on D1.** Days needed ≈ old rows in a table ÷ 1,200, for each table
   at the same time: 20,000 delivery records older than the period take about 17 days, 100,000
   about 12 weeks (the rate is the same on Workers Paid). Nothing else waits for it.
@@ -237,9 +243,10 @@ those issued after the backup was made. New mail carries new links.
 Rows whose parent was missing (a backup taken while users kept working) are dropped or have the
 reference cleared; the report counts them per table.
 
-A restore marks any in-app backup that is queued or running as **failed ("superseded by
-restore")**: it would otherwise go on with the restored data and finish as an archive that mixes
-data from before and after the restore. Start a new backup after the restore if you want one.
+A restore marks any in-app backup that is queued or running as **failed**: it would otherwise go
+on with the restored data and finish as an archive that mixes data from before and after the
+restore. The Backups page shows it as **"A backup step failed: superseded by restore"**. Start a
+new backup after the restore if you want one.
 
 ### Before you restore
 
@@ -359,12 +366,14 @@ Progress goes to stderr. stdout is a single JSON line:
 ```json
 {"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,"targetMigration":"0006_backup.sql",
  "tables":{"tickets":{"rows":1520,"dropped":0,"nulled":0},"…":{}},
- "attachments":{"restored":310,"missing":0},"secrets":"kept"}
+ "indexes":{"tickets":7,"…":0},"attachments":{"restored":310,"missing":0},"secrets":"kept"}
 ```
 
 `schemaVersion` is the backup's schema; `targetMigration` is the newest migration of this command
 line, the schema the restored data is in (`restore.sh` compares it with D1's). `dropped` and
-`nulled` count rows whose parent was missing; `secrets` is `kept` or `dropped`.
+`nulled` count rows whose parent was missing; `indexes` is the number of indexes per table the
+restore fills, primary key included (`restore.sh` estimates D1 rows written from it); `secrets` is
+`kept` or `dropped`.
 
 ## Cloudflare: backup and restore scripts
 
@@ -411,17 +420,22 @@ APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz 
 - `--force`: replace a database that already has users or tickets.
 - `--drop-secrets`: restore with another `APP_SECRET` ([below](#app_secret-and---drop-secrets)).
 - `--skip-attachments`: restore without the attachment files. Needed when the backup contains
-  attachment files and `STORAGE_DRIVER` is not set (otherwise: exit 1 before D1 changes).
+  attachment files and `STORAGE_DRIVER` is not set; otherwise step 0 stops with exit 1
+  (`error: the backup holds N attachments, but STORAGE_DRIVER is not set.`) before D1 is touched.
 - `--allow-large`: go ahead although the import is estimated at more than 90,000 rows written
   (below).
 
-**Large restores and the D1 Free write budget.** With `--remote`, before D1 changes, the script
-estimates the rows the import writes from the `--check` report of step 0: each row of the backup
-once, plus once per index of its table, plus the existing rows a `--force` restore deletes. Above
-**90,000** it stops with exit 1 unless you add `--allow-large`, because on Workers Free (100,000
-rows written per day, see [above](#cloudflare-free-plan)) the import would stop part-way and leave
-the database half imported. On Paid, add `--allow-large`. On Free, either switch to Paid for the
-restore, or restore into [Docker](#docker) / [Node](#node) instead.
+**Large restores and the D1 Free write budget.** In step 2b the script estimates the rows the
+import writes: for every table the import empties and fills, (rows in the backup + rows already in
+D1, which are deleted) × (1 + the table's indexes, primary key included), with the index counts
+from the `indexes` field of the `--check` report. It prints
+`about N rows written (D1 bills each written row once per index as well)`. Above **90,000** with
+`--remote` (the default) it stops with exit 1 and `error: this import would write about N rows. …
+Nothing was changed.`, unless you add `--allow-large`: on Workers Free (100,000 rows written per
+day, see [above](#cloudflare-free-plan)) the import would stop part-way and leave the database half
+imported. With `--allow-large`, or with `D1_TARGET=--local`, it only warns. On Paid, add
+`--allow-large`. On Free, switch to Paid for the restore, or restore a smaller database, or restore
+into [Docker](#docker) / [Node](#node) instead.
 
 **The checkout or bundle must be the version of the deployed Worker.** Step 3 migrates D1 forward
 to the command line's schema, so a newer checkout would migrate the live database ahead of the
@@ -430,12 +444,16 @@ Worker, and an older one is refused.
 It works in this order; nothing in D1 changes before step 3:
 
 0. `restore --check`: the whole backup and the `APP_SECRET` check (exit 3: damaged or too new;
-   exit 4: another `APP_SECRET`).
+   exit 4: another `APP_SECRET`). A backup with attachment files and no `STORAGE_DRIVER`: exit 1
+   unless `--skip-attachments`.
 1. **Read-only:** the D1 schema must not be ahead of the command line (a newer migration, or the
    same number under another name): otherwise exit 1, use the command line of the deployed
    version. A D1 without migrations is new.
 2. **Read-only:** the database must be empty (no users or tickets; missing tables count as empty).
    A non-empty one without `--force`: exit 2.
+
+   2b. **Read-only:** estimates the rows written by the import (above); more than 90,000 with
+   `--remote` and without `--allow-large`: exit 1.
 3. `wrangler d1 migrations apply`, then the newest migration must be exactly the command line's:
    otherwise exit 1 (deploy the same version first).
 4. With `--remote` only: **records a D1 Time Travel bookmark** (`wrangler d1 time-travel info`),
@@ -445,7 +463,8 @@ It works in this order; nothing in D1 changes before step 3:
    with a notice.
 5. Converts the backup to SQL (`restore --to-d1-sql`; with `STORAGE_DRIVER` set this also uploads
    the attachments to R2) and runs it with `wrangler d1 execute --file`. The SQL also marks queued
-   or running in-app backups as failed ("superseded by restore").
+   or running in-app backups as failed ("superseded by restore", see
+   [above](#restore-with-the-command-line)).
 6. **Checks that the import landed:** at least as many users and tickets as the backup has (more
    is fine: a live Worker can get a sign-in right after the import), and the `links` row in D1
    carries the nonce of this import's SQL. wrangler exits 0 when its "Ok to proceed?" prompt is

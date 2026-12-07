@@ -154,7 +154,7 @@ on your behalf?"**。**请回答 no**：`packages/server/wrangler.jsonc` 里已�
 - **Free 上的 D1 写入**：一天写入超过 100,000 行（索引条目也计入）后，直到 UTC 0 点所有写入都会失败。因此
   数据保留在 D1 上每小时每张表最多删除 50 行，估算写入超过 90,000 行的导入，`restore.sh` 会拒绝执行，除非加
   `--allow-large`。见 [D1 Free 的写入额度](../backup-restore.md#cloudflare-free-plan)。
-- **备份**：Paid 上大多数表每天能导出约 576,000 行，但消息只有约 345,000 条、投递记录约 173,000 条；数据库
+- **备份**：Paid 上大多数表每天最多能导出 576,000 行，但消息只有 345,600 条、投递记录只有 172,800 条；数据库
   较大时，在 Paid 上也请用 `scripts/cloudflare/backup.sh`。Free 上尽力而为：CPU 不够时每步会变小，按每步行数不同，一天
   能导出约 14,400 到几万行；不建议包含附件。Free 上的大站点请用 `scripts/cloudflare/backup.sh` 备份，
   或依靠 D1 Time Travel。详细说明和数字见[备份与恢复：Cloudflare Free 计划](../backup-restore.md#cloudflare-free-plan)。

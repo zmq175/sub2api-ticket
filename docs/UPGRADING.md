@@ -41,8 +41,9 @@ hour):
 - Docker / Node: up to **500 rows per table per hour**, oldest first: about 12,000 rows per table a
   day;
 - Cloudflare: up to **50 rows per table per hour**, about 1,200 rows per table a day. D1 Free allows
-  only 100,000 rows written per day, and each deleted row also writes its index entries (about 4
-  rows written per deleted row), so retention stays at about 10,000–15,000 rows written a day; see
+  only 100,000 rows written per day, and Cloudflare also counts the index entries a deleted row
+  writes, so retention stays at roughly 4,000–15,000 rows written a day (about 3,900 measured on a
+  local D1; the real figure will be checked on a deployed D1); see
   [D1 Free write budget](backup-restore.md#cloudflare-free-plan);
 - up to **10 attachment files per hour** on Cloudflare (each is an R2 call inside a Free
   invocation's limits), about 240 a day; 100 per hour on Docker / Node.
@@ -171,7 +172,8 @@ Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复�
 
 - Docker / Node：每张表**每小时最多 500 行**，从最旧的开始：每张表每天约 12,000 行；
 - Cloudflare：每张表**每小时最多 50 行**，每张表每天约 1,200 行。D1 Free 每天只允许写入 100,000 行，而删除
-  一行时它的索引条目也计入写入（删除一行约算写入 4 行），所以数据保留每天约写入 10,000–15,000 行；见
+  一行时 Cloudflare 还把它改动的索引条目计入写入，所以数据保留每天大约写入 4,000–15,000 行（在本地 D1 上实测
+  约 3,900 行；实际数字会在部署后的 D1 上核实）；见
   [D1 Free 的写入额度](zh-CN/backup-restore.md#cloudflare-free-plan)；
 - Cloudflare 上附件文件**每小时最多 10 个**（每个都是一次 R2 调用，要留在 Free 单次调用的限制内），每天约
   240 个；Docker / Node 上每小时 100 个。
