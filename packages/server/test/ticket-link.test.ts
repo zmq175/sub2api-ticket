@@ -164,7 +164,13 @@ describe('ticket link codes', () => {
 
 describe('unsubscribe tokens', () => {
   test('round trip for every pref; tokens do not expire', async () => {
-    expect([...UNSUBSCRIBE_PREFS].sort()).toEqual(['assigned', 'newTicket', 'replies', 'userReply'])
+    expect([...UNSUBSCRIBE_PREFS].sort()).toEqual([
+      'assigned',
+      'newTicket',
+      'replies',
+      'slaWarning',
+      'userReply',
+    ])
     for (const pref of UNSUBSCRIBE_PREFS) {
       const t = await signUnsubscribe(SECRET, U_1, pref)
       expect(t).toMatch(/^[A-Za-z0-9_-]+$/)

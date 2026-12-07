@@ -1,10 +1,13 @@
-import type { Role } from '@sub2api-ticket/shared'
+import type { Role, StaffPrefsDto, TicketEventPayload } from '@sub2api-ticket/shared'
+import { type CompiledQuery, sql } from 'kysely'
 import { atomic } from '../db/atomic'
 import type { Db } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
 import { auditQuery } from './audit'
+import { defaultPrefs, prefsByUser, staffPrefs } from './prefs'
+import { getUserById, roleFrom } from './users'
 
 export interface TeamMemberView {
   id: string
@@ -64,9 +67,17 @@ function toView(r: {
   }
 }
 
-export async function listTeam(db: Db): Promise<TeamMemberView[]> {
+/** Team list with each member's notification switches (read-only overview; defaults if unset). */
+export async function listTeam(
+  db: Db,
+): Promise<(TeamMemberView & { notificationPrefs: StaffPrefsDto })[]> {
   const rows = await baseSelect(db).orderBy('t.createdAt').orderBy('t.id').execute()
-  return rows.map(toView)
+  const ids = rows.flatMap((r) => (r.userId ? [r.userId] : []))
+  const prefs = await prefsByUser(db, ids)
+  return rows.map((r) => ({
+    ...toView(r),
+    notificationPrefs: staffPrefs((r.userId && prefs.get(r.userId)) || defaultPrefs()),
+  }))
 }
 
 export async function getTeamMember(db: Db, id: string): Promise<TeamMemberView | undefined> {
@@ -169,6 +180,63 @@ export async function addMember(
   return (await getTeamMember(db, id)) as TeamMemberView
 }
 
+const cannotModifySelf = () =>
+  new AppError(400, 'CANNOT_MODIFY_SELF', 'You cannot demote, deactivate or remove yourself')
+
+/**
+ * Set statements handing a departing member's open (not closed) tickets back to the queue, for
+ * the same batch as the deactivation or removal: one `team.unassign_on_leave { count }` audit row
+ * (only when there is something to hand back), one assignee event per ticket (author: the admin),
+ * then the tickets lose their assignee and `in_progress` goes back to `open`. Nothing when the
+ * person stays staff anyway (sub2api or bootstrap admin) or never logged in.
+ */
+async function unassignOnLeaveQueries(
+  deps: AppDeps,
+  actorId: string,
+  member: TeamMemberView,
+  now: number,
+): Promise<CompiledQuery[]> {
+  if (!member.userId) return []
+  const user = await getUserById(deps.db, member.userId)
+  if (!user || roleFrom(user, null, deps.env.BOOTSTRAP_ADMIN_EMAILS) === 'admin') return []
+  const uid = user.id
+  const owned = sql`assignee_id = ${uid} and status != 'closed'`
+  const event: TicketEventPayload = {
+    type: 'assignee',
+    from: { id: uid, username: user.username },
+    to: null,
+  }
+  // Event ids keep the UUIDv7 shape: this batch's time-ordered prefix plus the random tail of the
+  // ticket id (ticket ids are UUIDv7), so ids are unique per ticket.
+  const prefix = uuidv7().slice(0, 24)
+  return [
+    sql`insert into audit_logs (id, actor_id, action, target_type, target_id, data_json, created_at)
+      select cast(${uuidv7()} as text), cast(${actorId} as text),
+        cast(${'team.unassign_on_leave'} as text), cast(${'team_member'} as text),
+        cast(${member.id} as text), '{"count":' || cast(count(*) as text) || '}',
+        cast(${now} as bigint)
+      from tickets where ${owned} having count(*) > 0`.compile(deps.db),
+    sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
+      select cast(${prefix} as text) || substr(id, 25, 12), id, cast(${actorId} as text),
+        cast(${'event'} as text), cast(${''} as text), cast(${JSON.stringify(event)} as text),
+        cast(${now} as bigint)
+      from tickets where ${owned}`.compile(deps.db),
+    deps.db
+      .updateTable('tickets')
+      .set({
+        assigneeId: null,
+        status: sql<string>`case when status = 'in_progress' then 'open' else status end`,
+        statusChangedAt: sql<number>`case when status = 'in_progress'
+          then cast(${now} as bigint) else status_changed_at end`,
+        updatedAt: now,
+        lastActivityAt: now,
+      })
+      .where('assigneeId', '=', uid)
+      .where('status', '!=', 'closed')
+      .compile(),
+  ]
+}
+
 export async function updateMember(
   deps: AppDeps,
   actorId: string,
@@ -176,18 +244,23 @@ export async function updateMember(
   patch: { role?: Role; active?: boolean },
 ): Promise<TeamMemberView> {
   const { db } = deps
-  if (!(await getTeamMember(db, id))) throw new AppError(404, 'NOT_FOUND', 'Team member not found')
+  const m = await getTeamMember(db, id)
+  if (!m) throw new AppError(404, 'NOT_FOUND', 'Team member not found')
+  const demotes = patch.role !== undefined && patch.role !== m.role && patch.role !== 'admin'
+  if (m.userId === actorId && (patch.active === false || demotes)) throw cannotModifySelf()
   const set: { role?: string; active?: number } = {}
   if (patch.role !== undefined) set.role = patch.role
   if (patch.active !== undefined) set.active = patch.active ? 1 : 0
+  const now = deps.now()
   const queries = [
+    ...(patch.active === false ? await unassignOnLeaveQueries(deps, actorId, m, now) : []),
     ...(Object.keys(set).length > 0
       ? [db.updateTable('teamMembers').set(set).where('id', '=', id).compile()]
       : []),
     auditQuery(
       db,
       { actorId, action: 'team.update', targetType: 'team_member', targetId: id, data: patch },
-      deps.now(),
+      now,
     ),
   ]
   await atomic(db, deps.dialect, queries)
@@ -198,7 +271,10 @@ export async function removeMember(deps: AppDeps, actorId: string, id: string): 
   const { db } = deps
   const m = await getTeamMember(db, id)
   if (!m) throw new AppError(404, 'NOT_FOUND', 'Team member not found')
+  if (m.userId === actorId) throw cannotModifySelf()
+  const now = deps.now()
   await atomic(db, deps.dialect, [
+    ...(await unassignOnLeaveQueries(deps, actorId, m, now)),
     db.deleteFrom('teamMembers').where('id', '=', id).compile(),
     auditQuery(
       db,
@@ -209,7 +285,7 @@ export async function removeMember(deps: AppDeps, actorId: string, id: string): 
         targetId: id,
         data: { email: m.email, sub2apiUserId: m.sub2apiUserId, role: m.role },
       },
-      deps.now(),
+      now,
     ),
   ])
 }

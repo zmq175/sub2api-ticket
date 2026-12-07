@@ -65,6 +65,8 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
       newTicket: false,
       assigned: true,
       userReply: true,
+      replies: true,
+      slaWarning: true,
     })
     // any content type / body is accepted; the token is in the query string
     const t2 = await signUnsubscribe(secret(c), c.agent.userId, 'assigned')
@@ -114,6 +116,15 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
     }
   })
 
+  test('sla_warning mails unsubscribe with the slaWarning switch', async () => {
+    const c = await setup()
+    const t = await signUnsubscribe(secret(c), c.agent.userId, 'slaWarning')
+    const r = await apiUnsub(c, t)
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({ ok: true, kind: 'slaWarning' })
+    expect(await j(await prefsOf(c, c.agent))).toMatchObject({ slaWarning: false, userReply: true })
+  })
+
   test('a token for a pref of the other role is accepted and stored', async () => {
     const c = await setup()
     // staff member who is also a requester: `replies` governs their own tickets
@@ -126,6 +137,7 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
       assigned: true,
       userReply: true,
       replies: false,
+      slaWarning: true,
     })
     // and a staff key for a requester (e.g. demoted agent) never fails either
     const t2 = await signUnsubscribe(secret(c), c.user.userId, 'userReply')

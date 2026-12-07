@@ -2,7 +2,9 @@
 
 import type { AppDeps } from '../deps'
 import { purgeOrphanAttachments } from '../domain/attachments'
+import { autoClose, autoResolve, slaWarnings } from '../domain/automation'
 import { coalesceNotifications, deliverOutbox } from '../domain/outbox'
+import { purgePresence } from '../domain/presence'
 import { sweepRateLimits } from '../domain/rate-limit'
 
 export interface Job {
@@ -14,10 +16,16 @@ export interface Job {
 }
 
 /**
- * Append new periodic jobs here. Order matters: jobs run one after another, so mail coalesced in a
- * tick is delivered in the same tick.
+ * Append new periodic jobs here. Order matters: jobs run one after another, so on Node the
+ * automation's notification events are coalesced, and mail coalesced in a tick is delivered, in
+ * the same tick.
  */
 export const jobs: Job[] = [
+  // Automation (D1: ≤ 10 tickets per job and run; about 20 queries for the whole 5-minute cron).
+  { name: 'slaWarnings', everyMinutes: 5, run: (d) => slaWarnings(d) },
+  { name: 'autoResolve', everyMinutes: 5, run: (d) => autoResolve(d) },
+  { name: 'autoClose', everyMinutes: 5, run: (d) => autoClose(d) },
+  { name: 'purgePresence', everyMinutes: 5, run: (d) => purgePresence(d) },
   { name: 'coalesceNotifications', everyMinutes: 1, run: (d) => coalesceNotifications(d) },
   { name: 'deliverOutbox', everyMinutes: 1, run: (d) => deliverOutbox(d) },
   // On D1 the cleanup cron stays inside 50 queries per invocation: purge ≤ 1 + 40, sweep ≤ 5.
@@ -36,12 +44,18 @@ export const jobs: Job[] = [
 /** Workers cron triggers (wrangler.jsonc). Each invocation runs only its own jobs. */
 export const MINUTE_CRON = '* * * * *'
 export const QUARTER_CRON = '*/15 * * * *'
+export const AUTOMATION_CRON = '*/5 * * * *'
+
+const CRON_MINUTES: Record<string, number> = {
+  [MINUTE_CRON]: 1,
+  [QUARTER_CRON]: 15,
+  [AUTOMATION_CRON]: 5,
+}
 
 /** The jobs a Workers cron trigger runs; null for a cron this code does not know. */
 export function jobsForCron(cron: string, list: Job[] = jobs): Job[] | null {
-  if (cron === MINUTE_CRON) return list.filter((j) => j.everyMinutes === 1)
-  if (cron === QUARTER_CRON) return list.filter((j) => j.everyMinutes === 15)
-  return null
+  const every = CRON_MINUTES[cron]
+  return every === undefined ? null : list.filter((j) => j.everyMinutes === every)
 }
 
 const MINUTE = 60_000

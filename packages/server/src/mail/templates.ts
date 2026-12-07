@@ -52,6 +52,9 @@ export function templateVariables(kind: TemplateKind): string[] {
   if (REPLY_KINDS.includes(kind)) vars.push('reply.excerpt', 'reply.author')
   if (kind === 'ticket_assigned') vars.push('actor.name')
   if (kind === 'digest') vars.push('updates')
+  // `sla.target`: the deadline's name in the mail's language; `sla.overdue`: non-empty once the
+  // deadline has passed (for `{{#if sla.overdue}}`).
+  if (kind === 'sla_warning') vars.push('sla.target', 'sla.overdue')
   return vars
 }
 
@@ -322,7 +325,12 @@ export const MAIL_FOOTERS: Record<Exclude<MailFooter, 'none'>, Record<Locale, st
 function footerFor(kind: TemplateKind): MailFooter {
   if (kind === 'test') return 'none'
   if (kind === 'ticket_resolved') return 'status'
-  if (kind === 'ticket_created' || kind === 'user_replied' || kind === 'ticket_assigned') {
+  if (
+    kind === 'ticket_created' ||
+    kind === 'user_replied' ||
+    kind === 'ticket_assigned' ||
+    kind === 'sla_warning'
+  ) {
     return 'staff'
   }
   return 'requester'
@@ -461,6 +469,16 @@ export const DEFAULT_TEMPLATES: Record<TemplateKind, Copy> = {
       body: 'Hi {{recipient.name}},\n\n{{actor.name}} assigned ticket **{{ticket.no}} {{ticket.subject}}** to you. Current status: {{ticket.status}}.\n\n[View ticket]({{link}})',
     },
   },
+  sla_warning: {
+    zh: {
+      subject: `${S} SLA 预警：工单 {{ticket.no}}：{{ticket.subject}}`,
+      body: '你好 {{recipient.name}}，\n\n工单 **{{ticket.no}} {{ticket.subject}}** 的{{sla.target}}时限即将到期（不足 60 分钟）或已经超时。\n\n{{#if sla.overdue}}**这张工单已经超时**，请尽快处理。\n\n{{/if}}当前状态：{{ticket.status}}\n\n[查看工单]({{link}})',
+    },
+    en: {
+      subject: `${S} SLA warning on ticket {{ticket.no}}: {{ticket.subject}}`,
+      body: 'Hi {{recipient.name}},\n\nThe {{sla.target}} deadline of ticket **{{ticket.no}} {{ticket.subject}}** is less than 60 minutes away or has already passed.\n\n{{#if sla.overdue}}**This ticket is already overdue**, please follow up as soon as possible.\n\n{{/if}}Current status: {{ticket.status}}\n\n[View ticket]({{link}})',
+    },
+  },
   digest: {
     zh: {
       subject: `${S} 工单 {{ticket.no}} 有多条更新：{{ticket.subject}}`,
@@ -499,6 +517,8 @@ export function sampleVars(kind: TemplateKind, locale: Locale): Record<string, s
       ? '你好，我们已经定位到问题，请清除缓存后再试一次。'
       : 'Hi, we found the problem. Please clear your cache and try again.',
     'actor.name': zh ? '管理员' : 'Admin',
+    'sla.target': zh ? '首次响应' : 'first response',
+    'sla.overdue': '',
   }
   // `updates` comes from sampleUpdates (renderTemplate's updateItems), never from vars.
   return Object.fromEntries(

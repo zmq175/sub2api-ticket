@@ -258,8 +258,13 @@ describe('scheduled jobs', () => {
         m % 15 === 0 ? ['coalesce', 'deliver', 'purge'] : ['coalesce', 'deliver'],
       )
     }
-    // the default registry: mail every minute (coalesce before deliver), cleanup every 15
+    // the default registry: automation every 5 minutes (first, so its mail goes out in the same
+    // tick), mail every minute (coalesce before deliver), cleanup every 15
     expect(jobs.map((j) => [j.name, j.everyMinutes])).toEqual([
+      ['slaWarnings', 5],
+      ['autoResolve', 5],
+      ['autoClose', 5],
+      ['purgePresence', 5],
       ['coalesceNotifications', 1],
       ['deliverOutbox', 1],
       ['purgeOrphanAttachments', 15],
@@ -267,7 +272,7 @@ describe('scheduled jobs', () => {
     ])
   })
 
-  test('workers crons split the jobs: minute → mail, 15-minute → cleanup', () => {
+  test('workers crons split the jobs: minute → mail, 5-minute → automation, 15-minute → cleanup', () => {
     expect(jobsForCron('* * * * *')?.map((j) => j.name)).toEqual([
       'coalesceNotifications',
       'deliverOutbox',
@@ -275,6 +280,12 @@ describe('scheduled jobs', () => {
     expect(jobsForCron('*/15 * * * *')?.map((j) => j.name)).toEqual([
       'purgeOrphanAttachments',
       'sweepRateLimits',
+    ])
+    expect(jobsForCron('*/5 * * * *')?.map((j) => j.name)).toEqual([
+      'slaWarnings',
+      'autoResolve',
+      'autoClose',
+      'purgePresence',
     ])
     expect(jobsForCron('0 * * * *')).toBeNull()
   })

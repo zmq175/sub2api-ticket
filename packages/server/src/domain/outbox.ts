@@ -101,6 +101,7 @@ const DESCRIBE: Record<Locale, Record<NotificationKind, string>> = {
     info_requested: '请求补充信息',
     ticket_resolved: '将工单标记为已解决',
     ticket_assigned: '将工单分配给了你',
+    sla_warning: 'SLA 时限即将到期或已超时',
   },
   en: {
     ticket_created: 'opened the ticket',
@@ -109,14 +110,30 @@ const DESCRIBE: Record<Locale, Record<NotificationKind, string>> = {
     info_requested: 'asked for more information',
     ticket_resolved: 'marked the ticket as resolved',
     ticket_assigned: 'assigned the ticket to you',
+    sla_warning: 'the SLA deadline is close or has passed',
   },
 }
 const QUOTE_SEP: Record<Locale, string> = { zh: '：', en: ': ' }
 /** Shown instead of an empty excerpt (a reply with attachments only). */
 const NO_TEXT: Record<Locale, string> = { zh: '（仅包含附件）', en: '(attachments only)' }
+/** Shown instead of an excerpt when the requester reopened the ticket (nothing to quote). */
+const REOPENED: Record<Locale, string> = { zh: '（重新打开了工单）', en: '(reopened the ticket)' }
+/** Who acted when nobody did: automation and automatic assignment (payload actorName ''). */
+const SYSTEM_NAME: Record<Locale, string> = { zh: '系统', en: 'System' }
+const SLA_TARGET: Record<Locale, Record<'first_response' | 'resolution', string>> = {
+  zh: { first_response: '首次响应', resolution: '解决' },
+  en: { first_response: 'first response', resolution: 'resolution' },
+}
+/** `sla.overdue` is this text when the deadline has passed, '' otherwise (for `{{#if}}`). */
+const OVERDUE: Record<Locale, string> = { zh: '已超时', en: 'overdue' }
 
 /** Kinds that go to staff; their links open the agent view. */
-const STAFF_KINDS = new Set<string>(['ticket_created', 'user_replied', 'ticket_assigned'])
+const STAFF_KINDS = new Set<string>([
+  'ticket_created',
+  'user_replied',
+  'ticket_assigned',
+  'sla_warning',
+])
 
 // ---------------------------------------------------------------- coalescing
 
@@ -162,9 +179,12 @@ function prefFor(kind: string, recipientId: string, ticket: TicketInfo): Unsubsc
       return 'replies'
     case 'ticket_assigned':
       return 'assigned'
+    case 'sla_warning':
+      return 'slaWarning'
     case 'ticket_created':
     case 'user_replied':
-      // Mirrors planNotifications: the assignee hears via userReply, unassigned staff via newTicket.
+      // Mirrors planNotifications: the assignee hears via userReply, other staff (unassigned
+      // ticket, or standing in for an unreachable assignee) via newTicket.
       return ticket.assigneeId === recipientId ? 'userReply' : 'newTicket'
     default:
       return null
@@ -229,6 +249,8 @@ async function renderMail(
   const last = payloadOf(events.at(-1) as EventRow)
   const status = (last?.toStatus ?? ticket.status) as TicketStatus
   const firstPayload = payloadOf(events[0] as EventRow)
+  const actorName = (p: NotificationPayload | null) =>
+    p && p.actorName === '' ? SYSTEM_NAME[locale] : (p?.actorName ?? '')
   // Digest items are user text: renderTemplate flattens and escapes every part.
   const updateItems = events.map((e) => {
     const p = payloadOf(e)
@@ -241,8 +263,10 @@ async function renderMail(
       ? replyExcerpt(p.excerpt, DIGEST_EXCERPT_CHARS)
       : p?.excerpt === ''
         ? NO_TEXT[locale]
-        : ''
-    const parts = [p?.actorName ?? '', ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
+        : p?.reopened
+          ? REOPENED[locale]
+          : ''
+    const parts = [actorName(p), ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
     return parts.filter((x) => x !== '')
   })
   const all: Record<string, string> = {
@@ -258,9 +282,13 @@ async function renderMail(
       ? firstPayload.excerpt
       : kind === 'ticket_resolved'
         ? ''
-        : NO_TEXT[locale],
-    'reply.author': firstPayload?.actorName ?? '',
-    'actor.name': firstPayload?.actorName ?? '',
+        : firstPayload?.reopened
+          ? REOPENED[locale]
+          : NO_TEXT[locale],
+    'reply.author': actorName(firstPayload),
+    'actor.name': actorName(firstPayload),
+    'sla.target': firstPayload?.sla ? SLA_TARGET[locale][firstPayload.sla.target] : '',
+    'sla.overdue': firstPayload?.sla?.overdue ? OVERDUE[locale] : '',
   }
   // Only the names this kind's template may use (templates.ts allow-list).
   const vars = Object.fromEntries(templateVariables(kind).map((v) => [v, all[v] ?? '']))

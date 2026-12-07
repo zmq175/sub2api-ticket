@@ -35,47 +35,58 @@ describe.each(dialectsUnderTest())('notification prefs (%s)', (d) => {
     const c = await setup()
     // defaults: everything on
     expect(await j(await c.req(c.user, 'GET'))).toEqual({ replies: true })
-    expect(await j(await c.req(c.agent, 'GET'))).toEqual({
+    const staffDefaults = {
       newTicket: true,
       assigned: true,
       userReply: true,
-    })
-    expect(await j(await c.req(c.admin, 'GET'))).toEqual({
-      newTicket: true,
-      assigned: true,
-      userReply: true,
-    })
+      replies: true,
+      slaWarning: true,
+    }
+    expect(await j(await c.req(c.agent, 'GET'))).toEqual(staffDefaults)
+    expect(await j(await c.req(c.admin, 'GET'))).toEqual(staffDefaults)
 
     // requester: only `replies`
     const ok = await c.req(c.user, 'PUT', { replies: false })
     expect(ok.status).toBe(200)
     expect(await j(ok)).toEqual({ replies: false })
     expect(await j(await c.req(c.user, 'GET'))).toEqual({ replies: false })
-    for (const bad of [{ newTicket: false }, { replies: 'no' }, { replies: true, extra: 1 }, []]) {
+    for (const bad of [
+      { newTicket: false },
+      { slaWarning: false },
+      { replies: 'no' },
+      { replies: true, extra: 1 },
+      [],
+    ]) {
       const r = await c.req(c.user, 'PUT', bad)
       expect(r.status).toBe(400)
       expect((await j(r)).error.code).toBe('VALIDATION_FAILED')
     }
 
-    // staff: only `newTicket`, `assigned`, `userReply`; partial updates merge
-    for (const bad of [{ replies: false }, { assigned: 1 }, { userReply: null }]) {
+    // staff: `newTicket`, `assigned`, `userReply`, plus `replies` (tickets they filed themselves)
+    // and `slaWarning`; partial updates merge
+    for (const bad of [{ assigned: 1 }, { userReply: null }, { slaWarning: 'off' }, { x: true }]) {
       expect((await c.req(c.agent, 'PUT', bad)).status).toBe(400)
     }
     const put = await c.req(c.agent, 'PUT', { assigned: false })
-    expect(await j(put)).toEqual({ newTicket: true, assigned: false, userReply: true })
-    const full = await c.req(c.agent, 'PUT', { newTicket: false, assigned: false, userReply: true })
-    expect(await j(full)).toEqual({ newTicket: false, assigned: false, userReply: true })
-    expect(await j(await c.req(c.agent, 'GET'))).toEqual({
+    expect(await j(put)).toEqual({ ...staffDefaults, assigned: false })
+    const full = await c.req(c.agent, 'PUT', {
       newTicket: false,
       assigned: false,
       userReply: true,
+      replies: false,
+      slaWarning: false,
     })
-    // one user's prefs do not leak into another's
-    expect(await j(await c.req(c.admin, 'GET'))).toEqual({
-      newTicket: true,
-      assigned: true,
+    const saved = {
+      newTicket: false,
+      assigned: false,
       userReply: true,
-    })
+      replies: false,
+      slaWarning: false,
+    }
+    expect(await j(full)).toEqual(saved)
+    expect(await j(await c.req(c.agent, 'GET'))).toEqual(saved)
+    // one user's prefs do not leak into another's
+    expect(await j(await c.req(c.admin, 'GET'))).toEqual(staffDefaults)
 
     const row = await c.db
       .selectFrom('notificationPrefs')

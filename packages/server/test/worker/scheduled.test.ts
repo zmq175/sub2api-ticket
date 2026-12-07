@@ -17,6 +17,7 @@ const workerEnv = {
 
 const MINUTE_CRON = '* * * * *'
 const QUARTER_CRON = '*/15 * * * *'
+const AUTOMATION_CRON = '*/5 * * * *'
 
 async function runCron(cron: string, scheduledTime: number, e: WorkerEnv) {
   const ctx = createExecutionContext()
@@ -69,12 +70,12 @@ describe('worker scheduled()', () => {
       lines.push(String(l))
     })
     try {
-      await runCron('*/5 * * * *', 0, workerEnv)
+      await runCron('*/7 * * * *', 0, workerEnv)
     } finally {
       spy.mockRestore()
     }
     const warn = lines.map((l) => JSON.parse(l)).find((r) => r.level === 'warn')
-    expect(warn).toMatchObject({ data: { cron: '*/5 * * * *' } })
+    expect(warn).toMatchObject({ data: { cron: '*/7 * * * *' } })
     expect(warn.msg).toMatch(/unknown cron/i)
   })
 
@@ -204,6 +205,103 @@ describe('worker scheduled()', () => {
     expect(counted.count()).toBeLessThanOrEqual(50)
     expect(counted.count()).toBe(EXPECTED_D1_QUERIES)
   })
+  test('the 5-minute cron resolves, closes and warns 10 tickets each within the D1 budget', async () => {
+    const now = Date.now()
+    const DAY = 86_400_000
+    const old = now - 9 * DAY
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value_json, updated_at) VALUES (?,?,?)
+       ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+    )
+      .bind(
+        'email',
+        JSON.stringify({
+          enabled: true,
+          provider: 'cloudflare',
+          fromName: 'Support',
+          fromAddress: 'support@x.com',
+          replyTo: '',
+          smtp: null,
+          resendApiKeySealed: null,
+        }),
+        now,
+      )
+      .run()
+    const user = 'a5-user'
+    const agent = 'a5-agent'
+    const seed = [
+      env.DB.prepare(
+        'INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status, locale, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?), (?,?,?,?,?,?,?,?,?)',
+      ).bind(
+        ...[user, 601, 'a5u@x.com', 'a5u', 'user', 'active', 'en', old, old],
+        ...[agent, 602, 'a5a@x.com', 'a5a', 'user', 'active', 'en', old, old],
+      ),
+      env.DB.prepare(
+        'INSERT INTO team_members (id, user_id, sub2api_user_id, email_lower, role, active, created_at) VALUES (?,?,?,?,?,?,?)',
+      ).bind('a5-tm', agent, 602, 'a5a@x.com', 'agent', 1, old),
+      env.DB.prepare(
+        'INSERT INTO categories (id, name_zh, name_en, created_at, updated_at) VALUES (?,?,?,?,?)',
+      ).bind('a5-cat', '计费', 'Billing', old, old),
+    ]
+    const ticket = (
+      i: number,
+      status: string,
+      changedAt: number,
+      dues: [number | null, number | null],
+    ) =>
+      env.DB.prepare(
+        `INSERT INTO tickets (id, number, requester_id, subject, category_id, priority, status,
+          assignee_id, created_at, updated_at, last_activity_at, status_changed_at,
+          first_response_due_at, resolve_due_at, sla_paused_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).bind(
+        `a5-t-${i}`,
+        1000 + i,
+        user,
+        `Help ${i}`,
+        'a5-cat',
+        'normal',
+        status,
+        agent,
+        old,
+        changedAt,
+        changedAt,
+        changedAt,
+        dues[0],
+        dues[1],
+        status === 'waiting_user' ? changedAt : null,
+      )
+    for (let i = 0; i < 10; i++) {
+      seed.push(ticket(i, 'waiting_user', old, [old + 1, old + 2 * DAY]))
+      seed.push(ticket(10 + i, 'resolved', old, [null, null]))
+      seed.push(ticket(20 + i, 'open', now - 60_000, [now + 30 * 60_000, now + DAY]))
+    }
+    await env.DB.batch(seed)
+
+    const counted = countingD1(env.DB)
+    await runCron(AUTOMATION_CRON, now, { ...workerEnv, DB: counted.db })
+
+    const statuses = await env.DB.prepare(
+      `SELECT status, count(*) AS n, count(sla_warned_at) AS warned FROM tickets
+        WHERE id LIKE 'a5-t-%' GROUP BY status ORDER BY status`,
+    ).all<{ status: string; n: number; warned: number }>()
+    expect(statuses.results).toEqual([
+      { status: 'closed', n: 10, warned: 0 },
+      { status: 'open', n: 10, warned: 10 },
+      { status: 'resolved', n: 10, warned: 0 },
+    ])
+    const kinds = await env.DB.prepare(
+      `SELECT kind, count(*) AS n FROM notification_events WHERE ticket_id LIKE 'a5-t-%'
+        GROUP BY kind ORDER BY kind`,
+    ).all<{ kind: string; n: number }>()
+    expect(kinds.results).toEqual([
+      { kind: 'sla_warning', n: 10 },
+      { kind: 'ticket_resolved', n: 10 },
+    ])
+    // Workers Free: at most 50 D1 queries per invocation; every P4 cron stays within 40
+    expect(counted.count()).toBeLessThanOrEqual(40)
+    expect(counted.count()).toBe(EXPECTED_AUTOMATION_D1_QUERIES)
+  })
 })
 
 /**
@@ -212,3 +310,11 @@ describe('worker scheduled()', () => {
  * + health read 1 + health write 1 = 25).
  */
 const EXPECTED_D1_QUERIES = 42
+
+/**
+ * slaWarnings (candidates 1 + email switch 1 + users 1 + prefs 1 + batch 1 + count 1 = 6)
+ * + autoResolve (settings 1 + candidates 1 + SLA settings 1 + email switch 1 + users 1 + prefs 1
+ * + batch 1 + count 1 = 8) + autoClose (settings 1 + candidates 1 + batch 1 + count 1 = 4)
+ * + purgePresence 1. Independent of the number of tickets (≤ 10 per job on D1).
+ */
+const EXPECTED_AUTOMATION_D1_QUERIES = 19

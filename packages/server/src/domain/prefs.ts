@@ -8,13 +8,25 @@ import type { UserRow } from './users'
 /** Every per-user switch, whichever role it belongs to. A missing key means "on". */
 export interface AllPrefs extends StaffPrefsDto, RequesterPrefsDto {}
 
-const DEFAULTS: AllPrefs = { newTicket: true, assigned: true, userReply: true, replies: true }
+const DEFAULTS: AllPrefs = {
+  newTicket: true,
+  assigned: true,
+  userReply: true,
+  replies: true,
+  slaWarning: true,
+}
 const KEYS = Object.keys(DEFAULTS) as (keyof AllPrefs)[]
 
+/** Every switch on: what a user who never saved any has. */
+export const defaultPrefs = (): AllPrefs => ({ ...DEFAULTS })
+
+/** Staff also file tickets of their own, so `replies` is theirs to switch too. */
 const StaffPrefsPut = z.strictObject({
   newTicket: z.boolean().optional(),
   assigned: z.boolean().optional(),
   userReply: z.boolean().optional(),
+  replies: z.boolean().optional(),
+  slaWarning: z.boolean().optional(),
 })
 const RequesterPrefsPut = z.strictObject({ replies: z.boolean().optional() })
 
@@ -36,10 +48,19 @@ function parsePrefs(json: string | null | undefined): AllPrefs {
   return out
 }
 
+/** Every switch, in the staff DTO's shape (the team list's read-only overview uses it too). */
+export function staffPrefs(p: AllPrefs): StaffPrefsDto {
+  return {
+    newTicket: p.newTicket,
+    assigned: p.assigned,
+    userReply: p.userReply,
+    replies: p.replies,
+    slaWarning: p.slaWarning,
+  }
+}
+
 function toDto(p: AllPrefs, role: Role): StaffPrefsDto | RequesterPrefsDto {
-  return role === 'user'
-    ? { replies: p.replies }
-    : { newTicket: p.newTicket, assigned: p.assigned, userReply: p.userReply }
+  return role === 'user' ? { replies: p.replies } : staffPrefs(p)
 }
 
 async function readAll(db: Db, userId: string): Promise<AllPrefs> {
@@ -78,8 +99,8 @@ export async function getPrefs(
 }
 
 /**
- * Partial update. Requesters may set `replies` only, staff `newTicket` / `assigned` / `userReply`
- * only; anything else is a ZodError (400 VALIDATION_FAILED). Keys of the other role are kept as stored.
+ * Partial update. Requesters may set `replies` only, staff every switch; anything else is a
+ * ZodError (400 VALIDATION_FAILED). Keys not in the body keep their stored value.
  */
 export async function putPrefs(
   deps: Pick<AppDeps, 'db' | 'now'>,
@@ -113,7 +134,7 @@ async function mergePrefs(
 
 /**
  * Sets one switch regardless of the user's current role (used by signed unsubscribe tokens).
- * Storage holds all four keys for every user, so a `replies` switch for a staff member (who can
+ * Storage holds every key for every user, so a `replies` switch for a staff member (who can
  * also be a requester) or a staff switch for a demoted agent is stored and honoured as-is.
  * Returns false, writing nothing, when the user does not exist.
  */

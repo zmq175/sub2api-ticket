@@ -6,7 +6,11 @@ import { useErrorText } from '../format'
 
 const errorText = useErrorText()
 const KEYS = ['newTicket', 'assigned', 'userReply'] as const
-const prefs = reactive<StaffPrefsDto>({ newTicket: true, assigned: true, userReply: true })
+const prefs = reactive<Pick<StaffPrefsDto, (typeof KEYS)[number]>>({
+  newTicket: true,
+  assigned: true,
+  userReply: true,
+})
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')

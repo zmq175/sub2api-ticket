@@ -2,6 +2,7 @@ import type { AddressInfo, Server } from 'node:net'
 import { SMTPServer } from 'smtp-server'
 import { afterAll, describe, expect, test } from 'vitest'
 import { NODE_MAIL_CAPABILITIES } from '../src/deps'
+import { autoResolve, slaWarnings } from '../src/domain/automation'
 import {
   coalesceNotifications,
   deliverOutbox,
@@ -663,6 +664,70 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     expect(plain.textBody).not.toMatch(/wrote:|^>/m)
     expect(plain.textBody).not.toContain('(attachments only)')
     expect(plain.textBody).toContain('is now marked as')
+  })
+
+  test('sla warning, reopen and automation mails: labels, the system as actor, their switches', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    await c.db.updateTable('users').set({ locale: 'en' }).execute()
+    const r = await c.req(c.user, 'POST', '/api/tickets', {
+      subject: 'Urgent help',
+      categoryId: (await c.db.selectFrom('categories').select('id').executeTakeFirstOrThrow()).id,
+      body: 'first',
+      priority: 'urgent',
+    })
+    expect(r.status).toBe(201)
+    const t = (await j(r)) as { id: string; number: number }
+    await coalesceNotifications(c.deps)
+    const before = (await c.mailsTo(c.agent.userId)).length
+
+    // urgent: first response due in 60 minutes, so inside the warning window right away
+    expect(await slaWarnings(c.deps)).toEqual({ processed: 1 })
+    await coalesceNotifications(c.deps)
+    const warn = must((await c.mailsTo(c.agent.userId))[before])
+    expect(warn.kind).toBe('sla_warning')
+    expect(warn.subject).toBe(
+      `[Help Desk] SLA warning on ticket #${String(t.number).padStart(6, '0')}: Urgent help`,
+    )
+    expect(warn.textBody).toContain('The first response deadline of ticket')
+    expect(warn.textBody).not.toContain('already overdue')
+    expect(warn.textBody).toMatch(new RegExp(`https://tickets\\.test/agent/t/${t.number}\\?k=`))
+    expect(warn.htmlBody).toContain(MAIL_FOOTERS.staff.en)
+    const unsub = warn.headers['List-Unsubscribe']?.match(/t=([A-Za-z0-9_-]+)>$/)
+    expect(await verifyUnsubscribe(c.deps.env.APP_SECRET, must(unsub?.[1]))).toEqual({
+      userId: c.agent.userId,
+      pref: 'slaWarning',
+    })
+
+    // overdue: the conditional section shows
+    await c.db.updateTable('tickets').set({ slaWarnedAt: null }).where('id', '=', t.id).execute()
+    c.advance(2 * 60 * MIN)
+    expect(await slaWarnings(c.deps)).toEqual({ processed: 1 })
+    await coalesceNotifications(c.deps)
+    expect(must((await c.mailsTo(c.agent.userId)).at(-1)).textBody).toContain(
+      'This ticket is already overdue',
+    )
+
+    // reopen: a user_replied mail with no quote to show
+    await c.reply(c.agent, t.number, 'fixed', { setStatus: 'resolved' })
+    await coalesceNotifications(c.deps)
+    expect((await c.req(c.user, 'POST', `/api/tickets/${t.number}/reopen`)).status).toBe(200)
+    await coalesceNotifications(c.deps)
+    const reopened = must((await c.mailsTo(c.agent.userId)).at(-1))
+    expect(reopened.kind).toBe('user_replied')
+    expect(reopened.textBody).toContain('(reopened the ticket)')
+    expect(reopened.textBody).not.toContain('(attachments only)')
+
+    // automation: the system is named as the actor. The info request is left unmailed on
+    // purpose, so it and the automatic resolution form one digest.
+    await c.reply(c.agent, t.number, 'need logs', { setStatus: 'waiting_user' })
+    c.advance(8 * 24 * 60 * MIN)
+    await c.setNotif({ coalesceSeconds: 600 })
+    expect(await autoResolve(c.deps)).toEqual({ processed: 1 })
+    c.advance(11 * MIN)
+    await coalesceNotifications(c.deps)
+    const digest = must((await c.mailsTo(c.user.userId)).at(-1))
+    expect(digest.kind).toBe('digest')
+    expect(digest.textBody).toContain('System · marked the ticket as resolved')
   })
 
   test('retries with backoff and fails on the 6th failed send', async () => {

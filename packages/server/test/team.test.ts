@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { afterAll, describe, expect, test } from 'vitest'
 import { type AuthEnv, requireRole } from '../src/auth/middleware'
 import { AppError } from '../src/errors'
-import { closeAll, createTestContext, dialectsUnderTest } from './helpers'
+import { closeAll, createTestContext, dialectsUnderTest, seedCategory } from './helpers'
 
 afterAll(closeAll)
 
@@ -266,6 +266,174 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
       })
       expect(r.status).toBe(400)
     }
+  })
+
+  test('deactivating or removing an agent unassigns their open tickets with events and one audit entry', async () => {
+    const c = await ctx()
+    const { login, req, db } = c
+    const admin = await login('adm')
+    const user = await login('usr')
+    await req(admin.session, 'POST', '/api/admin/team', { email: 'agent@x.com', role: 'agent' })
+    const agent = await login('agt')
+    const agentId = agent.body.user.id as string
+    const [m] = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    const categoryId = await seedCategory(c)
+    const create = async () => {
+      const r = await req(user.session, 'POST', '/api/tickets', {
+        subject: 'Help',
+        categoryId,
+        body: 'first',
+      })
+      expect(r.status).toBe(201)
+      c.advance(15 * 60_000) // stays under the hourly ticket limit
+      return (await j(r)) as { id: string; number: number }
+    }
+    const patch = async (n: number, body: unknown) => {
+      expect((await req(admin.session, 'PATCH', `/api/agent/tickets/${n}`, body)).status).toBe(200)
+      c.advance(1000)
+    }
+    const row = (id: string) =>
+      db.selectFrom('tickets').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
+    const unassignEvents = async (ticketId: string) =>
+      (
+        await db
+          .selectFrom('messages')
+          .selectAll()
+          .where('ticketId', '=', ticketId)
+          .where('kind', '=', 'event')
+          .execute()
+      )
+        .map((e) => ({ authorId: e.authorId, event: JSON.parse(e.eventJson ?? 'null') }))
+        .filter((e) => e.event.type === 'assignee' && e.event.to === null)
+    const unassignAudits = async () =>
+      (
+        await db
+          .selectFrom('auditLogs')
+          .selectAll()
+          .where('action', '=', 'team.unassign_on_leave')
+          .orderBy('createdAt')
+          .orderBy('id')
+          .execute()
+      ).map((a) => ({ ...a, data: JSON.parse(a.dataJson ?? 'null') }))
+
+    const open = await create()
+    const progress = await create()
+    const waiting = await create()
+    const resolved = await create()
+    const closed = await create()
+    const others = await create()
+    for (const t of [open, progress, waiting, resolved, closed]) {
+      await patch(t.number, { assigneeId: agentId })
+    }
+    await patch(progress.number, { status: 'in_progress' })
+    await patch(waiting.number, { status: 'waiting_user' })
+    await patch(resolved.number, { status: 'resolved' })
+    expect((await req(user.session, 'POST', `/api/tickets/${closed.number}/close`)).status).toBe(
+      200,
+    )
+    const before = await row(waiting.id)
+
+    const now = c.deps.now()
+    const off = await req(admin.session, 'PATCH', `/api/admin/team/${m.id}`, { active: false })
+    expect(off.status).toBe(200)
+    for (const t of [open, progress, waiting, resolved]) {
+      const r = await row(t.id)
+      expect(r.assigneeId).toBeNull()
+      expect(await unassignEvents(t.id)).toEqual([
+        {
+          authorId: admin.body.user.id,
+          event: { type: 'assignee', from: { id: agentId, username: 'agent' }, to: null },
+        },
+      ])
+    }
+    // in_progress goes back to open; the other statuses stay
+    expect((await row(progress.id)).status).toBe('open')
+    expect(Number((await row(progress.id)).statusChangedAt)).toBe(now)
+    expect((await row(waiting.id)).status).toBe('waiting_user')
+    expect(Number((await row(waiting.id)).statusChangedAt)).toBe(Number(before.statusChangedAt))
+    expect((await row(resolved.id)).status).toBe('resolved')
+    // closed tickets keep their history
+    expect((await row(closed.id)).assigneeId).toBe(agentId)
+    expect(await unassignEvents(closed.id)).toEqual([])
+    expect(await unassignEvents(others.id)).toEqual([])
+    let audits = await unassignAudits()
+    expect(audits).toHaveLength(1)
+    expect(audits[0]).toMatchObject({
+      actorId: admin.body.user.id,
+      targetType: 'team_member',
+      targetId: m.id,
+      data: { count: 4 },
+    })
+
+    // deactivating again (nothing assigned) writes no hand-back entry
+    expect(
+      (await req(admin.session, 'PATCH', `/api/admin/team/${m.id}`, { active: false })).status,
+    ).toBe(200)
+    expect(await unassignAudits()).toHaveLength(1)
+
+    // removal hands back too
+    await req(admin.session, 'PATCH', `/api/admin/team/${m.id}`, { active: true })
+    await patch(open.number, { assigneeId: agentId })
+    expect((await req(admin.session, 'DELETE', `/api/admin/team/${m.id}`)).status).toBe(200)
+    expect((await row(open.id)).assigneeId).toBeNull()
+    audits = await unassignAudits()
+    expect(audits).toHaveLength(2)
+    expect(audits[1]).toMatchObject({ targetId: m.id, data: { count: 1 } })
+  })
+
+  test('admin cannot demote, deactivate or remove self → 400 CANNOT_MODIFY_SELF', async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    expect(
+      (await req(admin.session, 'POST', '/api/admin/team', { sub2apiUserId: 1, role: 'admin' }))
+        .status,
+    ).toBe(201)
+    const [self] = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    expect(self.userId).toBe(admin.body.user.id)
+    for (const body of [{ role: 'agent' }, { active: false }, { role: 'admin', active: false }]) {
+      const r = await req(admin.session, 'PATCH', `/api/admin/team/${self.id}`, body)
+      expect(r.status).toBe(400)
+      expect((await j(r)).error.code).toBe('CANNOT_MODIFY_SELF')
+    }
+    const del = await req(admin.session, 'DELETE', `/api/admin/team/${self.id}`)
+    expect(del.status).toBe(400)
+    expect((await j(del)).error.code).toBe('CANNOT_MODIFY_SELF')
+    // what is not a demotion is fine
+    expect(
+      (await req(admin.session, 'PATCH', `/api/admin/team/${self.id}`, { role: 'admin' })).status,
+    ).toBe(200)
+    const [after] = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    expect(after).toMatchObject({ role: 'admin', active: true })
+  })
+
+  test("team list shows each member's notification prefs overview", async () => {
+    const { login, req } = await ctx()
+    const admin = await login('adm')
+    await req(admin.session, 'POST', '/api/admin/team', { email: 'agent@x.com', role: 'agent' })
+    await req(admin.session, 'POST', '/api/admin/team', { email: 'later@x.com', role: 'agent' })
+    const agent = await login('agt')
+    const all = {
+      newTicket: true,
+      assigned: true,
+      userReply: true,
+      replies: true,
+      slaWarning: true,
+    }
+    let list = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    expect(list.map((m: { notificationPrefs: unknown }) => m.notificationPrefs)).toEqual([all, all])
+
+    const put = await req(agent.session, 'PUT', '/api/me/notifications', {
+      slaWarning: false,
+      replies: false,
+    })
+    expect(put.status).toBe(200)
+    list = await j(await req(admin.session, 'GET', '/api/admin/team'))
+    expect(list[0]).toMatchObject({
+      email: 'agent@x.com',
+      notificationPrefs: { ...all, slaWarning: false, replies: false },
+    })
+    // a pending member (never logged in) shows the defaults
+    expect(list[1]).toMatchObject({ pending: true, notificationPrefs: all })
   })
 })
 

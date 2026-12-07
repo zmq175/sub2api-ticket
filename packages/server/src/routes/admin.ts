@@ -27,6 +27,7 @@ const CategoryPatchBody = z.object({
     .max(INT4_MAX)
     .optional(),
   active: z.boolean().optional(),
+  defaultAssigneeId: CategoryBody.shape.defaultAssigneeId.removeDefault().optional(),
 })
 
 export function registerAdminRoutes(api: Hono, deps: AppDeps): void {

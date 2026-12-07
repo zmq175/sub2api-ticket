@@ -23,6 +23,7 @@ import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
 import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
+import { assignedStampQuery, pickAssignee } from './automation'
 import { getLimits, verifyTurnstile } from './limits'
 import { eventInsertQueries, type NotifyInput, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
@@ -347,6 +348,8 @@ export async function createTicket(
   await checkRateLimit(db, deps.dialect, `create:${requester.id}`, limits.ticketsPerHour, HOUR, now)
 
   const dues = slaOnCreate(now, body.priority, await getSlaContext(deps))
+  // Category default assignee, else round robin when enabled; created `open` either way.
+  const assigneeId = await pickAssignee(deps, body.categoryId)
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db
     .updateTable('counters')
@@ -360,7 +363,7 @@ export async function createTicket(
   const messageId = uuidv7()
   const notify = await planNotifications(deps, {
     type: 'created',
-    ticket: { id, requesterId: requester.id, assigneeId: null, status: 'open' },
+    ticket: { id, requesterId: requester.id, assigneeId, status: 'open' },
     actor: requester,
     messageId,
     body: body.body,
@@ -376,7 +379,7 @@ export async function createTicket(
         categoryId: body.categoryId,
         priority: body.priority,
         status: 'open',
-        assigneeId: null,
+        assigneeId,
         contextJson: body.context ? JSON.stringify(body.context) : null,
         createdAt: now,
         updatedAt: now,
@@ -404,6 +407,7 @@ export async function createTicket(
       })
       .compile(),
     ...linkQueries(db, attachmentIds, requester.id, id, messageId, now),
+    ...(assigneeId ? [assignedStampQuery(db, assigneeId, now)] : []),
     ...eventInsertQueries(db, notify, { messageId }),
   ])
   const row = await db
@@ -481,7 +485,7 @@ export function ticketGuardSql(g: TicketGuard) {
 }
 
 /** Message insert that only takes effect if `guard` holds. Casts keep PG parameter typing happy. */
-function guardedMessageInsert(db: Db, m: MessageRow, guard: TicketGuard): CompiledQuery {
+export function guardedMessageInsert(db: Db, m: MessageRow, guard: TicketGuard): CompiledQuery {
   return sql`insert into messages (id, ticket_id, author_id, kind, body, event_json, created_at)
     select cast(${m.id} as text), cast(${m.ticketId} as text), cast(${m.authorId} as text),
       cast(${m.kind} as text), cast(${m.body} as text), cast(${m.eventJson} as text),
@@ -516,7 +520,7 @@ interface Change {
  * Status bookkeeping for a status change: `status_changed_at`, `resolved_at` / `closed_at`.
  * Leaving resolved for anything but closed reopens the ticket, so `resolved_at` is cleared.
  */
-function statusColumns(
+export function statusColumns(
   prev: TicketStatus,
   next: TicketStatus,
   now: number,
@@ -738,8 +742,9 @@ export async function closeTicket(
 
 /**
  * The requester reopens a resolved ticket: back to in_progress when assigned, else open, with
- * `resolved_at` cleared. Same write path as close (status bookkeeping, SLA columns, status event).
- * Returns the requester's detail view, like `getTicketFor`.
+ * `resolved_at` cleared. Same write path as close (status bookkeeping, SLA columns, status event),
+ * plus a `user_replied` notification for staff. Returns the requester's detail view, like
+ * `getTicketFor`.
  */
 export async function reopenTicket(
   deps: AppDeps,
@@ -770,8 +775,20 @@ export async function reopenTicket(
     },
     uuidv7(),
   )
+  // Ruling T4-1: staff hear about a reopen like a user reply (assignee, else newTicket staff).
+  const notify = await planNotifications(deps, {
+    type: 'reopen',
+    ticket: row,
+    actor: actor.user,
+    nextStatus: next,
+  })
   await hooks.afterRead?.()
-  await atomic(db, deps.dialect, queries)
+  await atomic(db, deps.dialect, [
+    ...queries,
+    ...eventInsertQueries(db, notify, {
+      where: ticketGuardSql({ ticketId: row.id, now, status: next }),
+    }),
+  ])
   const fresh = await db
     .selectFrom('tickets')
     .select(['status', 'statusChangedAt'])

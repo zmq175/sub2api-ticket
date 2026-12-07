@@ -90,6 +90,8 @@ export const CategoryBody = z.object({
     .max(INT4_MAX)
     .default(0),
   active: z.boolean().default(true),
+  /** New tickets in this category go to this active agent (beats round robin); null = none. */
+  defaultAssigneeId: z.string().max(64).nullable().default(null),
 })
 
 export const MAX_PAGE_SIZE = 50

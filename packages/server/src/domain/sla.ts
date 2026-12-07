@@ -333,8 +333,8 @@ export function slaNeedsContext(row: SlaRow, c: Pick<SlaChange, 'next' | 'priori
 /**
  * Column assignments that keep a ticket's SLA bookkeeping right through one change, for the same
  * UPDATE as the change itself. Tickets without deadlines (pre-P4, or created with SLA off) get none.
- * - entering waiting_user starts a pause; leaving it credits the paused business minutes and
- *   recomputes the resolve deadline from creation;
+ * - entering waiting_user starts a pause; leaving it credits the paused business minutes,
+ *   recomputes the resolve deadline from creation and re-arms the SLA warning;
  * - a priority change recomputes both deadlines from creation with the new targets (a first
  *   response already given keeps its deadline) and re-arms the SLA warning.
  * `ctx` is required whenever `slaNeedsContext` says so.
@@ -361,6 +361,8 @@ export function slaQueries(row: SlaRow, c: SlaChange, ctx: SlaContext | null): S
     const created = Number(row.createdAt)
     if (row.resolveDueAt !== null) {
       set.resolveDueAt = dueOrNull(created, target.resolveMinutes, paused, ctx)
+      // A new deadline may warn again (ruling T7-0).
+      set.slaWarnedAt = null
     }
     if (priorityChanged) {
       if (row.firstResponseDueAt !== null && row.firstResponseAt === null) {

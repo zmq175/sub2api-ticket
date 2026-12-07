@@ -18,7 +18,7 @@ import { listAssignees, type UserRow } from './users'
 export interface NotificationPayload {
   /** The public message that triggered the event; null for patch-only events. */
   messageId: string | null
-  /** Username of whoever acted. */
+  /** Username of whoever acted; '' when the system acted (automation, auto-assignment). */
   actorName: string
   /** Plain-text excerpt (Markdown removed, ≤ 500 chars + `…`) of the public message; null if none. */
   excerpt: string | null
@@ -26,13 +26,20 @@ export interface NotificationPayload {
   fromStatus: TicketStatus | null
   /** Ticket status after the change. */
   toStatus: TicketStatus
+  /** `user_replied` sent for a reopen: there is no message to quote. */
+  reopened?: true
+  /** `sla_warning`: which deadline is close (or past). */
+  sla?: { target: SlaTarget; overdue: boolean }
 }
+
+export type SlaTarget = 'first_response' | 'resolution'
 
 export interface PlannedEvent {
   ticketId: string
   recipientId: string
   kind: NotificationKind
-  actorId: string
+  /** null when the system acted. */
+  actorId: string | null
   messageId: string | null
   payload: NotificationPayload
   createdAt: number
@@ -47,6 +54,7 @@ export interface NotifyTicket {
 }
 
 export type NotifyInput =
+  /** `ticket.assigneeId`: the assignee picked automatically at creation, or null. */
   | { type: 'created'; ticket: NotifyTicket; actor: UserRow; messageId: string; body: string }
   | {
       type: 'reply'
@@ -67,6 +75,13 @@ export type NotifyInput =
       assigneeChanged: { to: string | null } | null
       nextStatus: TicketStatus
     }
+  /** The requester reopened a resolved ticket: staff hear about it like a user reply. */
+  | { type: 'reopen'; ticket: NotifyTicket; actor: UserRow; nextStatus: TicketStatus }
+  /** Automation resolved a ticket that waited on the user too long. */
+  | { type: 'auto_resolved'; ticket: NotifyTicket }
+  | { type: 'sla_warning'; ticket: NotifyTicket; target: SlaTarget; overdue: boolean }
+
+const actorOf = (i: NotifyInput): UserRow | null => ('actor' in i ? i.actor : null)
 
 // ---------------------------------------------------------------- excerpt
 
@@ -132,8 +147,15 @@ const isEmail = (s: string) => !/[\r\n]/.test(s) && z.email().safeParse(s).succe
 interface Want {
   recipientId: string
   kind: NotificationKind
-  /** The switch that must be on; null = always sent. */
-  pref: keyof AllPrefs | null
+  /** Switches that must all be on; empty = always sent. */
+  prefs: (keyof AllPrefs)[]
+}
+
+interface Draft {
+  candidates: Want[]
+  payload: NotificationPayload
+  /** Staff mail for the assignee: who hears instead if the assignee cannot be reached. */
+  fallback: { assigneeId: string; kind: NotificationKind; prefs: (keyof AllPrefs)[] } | null
 }
 
 /**
@@ -149,9 +171,11 @@ export async function planNotifications(
 }
 
 /**
- * `planNotifications` for many changes at once (bulk actions): the email switch, recipients and
- * their preferences are read once for all of them (≤ 3 queries plus one staff list if needed).
- * Returns one list per input, in input order.
+ * `planNotifications` for many changes at once (bulk actions, automation): the email switch,
+ * recipients and their preferences are read once for all of them (≤ 3 queries plus one staff
+ * list if needed). Staff mail meant for an assignee who cannot be reached (inactive, no usable
+ * address) goes to the staff who get new-ticket mail instead. Returns one list per input, in
+ * input order.
  */
 export async function planNotificationsMany(
   deps: AppDeps,
@@ -163,9 +187,8 @@ export async function planNotificationsMany(
   if (!(await emailEnabled(deps))) return none()
 
   let staff: Promise<Awaited<ReturnType<typeof listAssignees>>> | null = null
-  const drafts = await Promise.all(
-    inputs.map((i) => (relevant(i) ? draftFor(i, () => (staff ??= listAssignees(deps))) : null)),
-  )
+  const staffList = () => (staff ??= listAssignees(deps))
+  const drafts = await Promise.all(inputs.map((i) => (relevant(i) ? draftFor(i, staffList) : null)))
 
   const ids = [...new Set(drafts.flatMap((d) => d?.candidates.map((w) => w.recipientId) ?? []))]
   if (ids.length === 0) return none()
@@ -183,23 +206,47 @@ export async function planNotificationsMany(
   const reachable = new Set(
     users.filter((u) => u.status === 'active' && isEmail(u.email)).map((u) => u.id),
   )
+
+  const lost = drafts.filter(
+    (d): d is Draft & { fallback: NonNullable<Draft['fallback']> } =>
+      d?.fallback != null && !reachable.has(d.fallback.assigneeId),
+  )
+  if (lost.length > 0) {
+    // listAssignees returns active users only.
+    const list = await staffList()
+    for (const s of list) if (isEmail(s.email)) reachable.add(s.id)
+    for (const d of lost) {
+      const { kind, prefs } = d.fallback
+      d.candidates.push(...list.map((s) => ({ recipientId: s.id, kind, prefs })))
+    }
+  }
+
   const prefs = await prefsByUser(
     deps.db,
-    ids.filter((id) => reachable.has(id)),
+    [...new Set(drafts.flatMap((d) => d?.candidates.map((w) => w.recipientId) ?? []))].filter(
+      (id) => reachable.has(id),
+    ),
   )
 
   const now = deps.now()
   return drafts.map((d, i) => {
     if (!d) return []
-    const { ticket, actor } = inputs[i] as NotifyInput
+    const input = inputs[i] as NotifyInput
+    const actorId = actorOf(input)?.id ?? null
+    const seen = new Set<string>()
     return d.candidates
-      .filter((w) => reachable.has(w.recipientId))
-      .filter((w) => w.pref === null || prefs.get(w.recipientId)?.[w.pref] !== false)
+      .filter((w) => {
+        const key = `${w.recipientId}\u0000${w.kind}`
+        if (w.recipientId === actorId || seen.has(key)) return false
+        seen.add(key)
+        return reachable.has(w.recipientId)
+      })
+      .filter((w) => w.prefs.every((p) => prefs.get(w.recipientId)?.[p] !== false))
       .map((w) => ({
-        ticketId: ticket.id,
+        ticketId: input.ticket.id,
         recipientId: w.recipientId,
         kind: w.kind,
-        actorId: actor.id,
+        actorId,
         messageId: d.payload.messageId,
         payload: d.payload,
         createdAt: now,
@@ -211,16 +258,24 @@ export async function planNotificationsMany(
 async function draftFor(
   input: NotifyInput,
   staffList: () => Promise<{ id: string }[]>,
-): Promise<{ candidates: Want[]; payload: NotificationPayload }> {
-  const { ticket, actor } = input
+): Promise<Draft> {
+  const { ticket } = input
+  const actor = actorOf(input)
   const prev = ticket.status as TicketStatus
   const wants: Want[] = []
-  const toStaff = async (kind: NotificationKind, assigneePref: keyof AllPrefs) => {
+  let fallback: Draft['fallback'] = null
+  /** To the assignee (with `assigneePrefs`), else to all staff (with `staffPrefs`). */
+  const toStaff = async (
+    kind: NotificationKind,
+    assigneePrefs: (keyof AllPrefs)[],
+    staffPrefs: (keyof AllPrefs)[],
+  ) => {
     if (ticket.assigneeId) {
-      wants.push({ recipientId: ticket.assigneeId, kind, pref: assigneePref })
+      wants.push({ recipientId: ticket.assigneeId, kind, prefs: assigneePrefs })
+      fallback = { assigneeId: ticket.assigneeId, kind, prefs: staffPrefs }
     } else {
       for (const s of await staffList()) {
-        wants.push({ recipientId: s.id, kind, pref: 'newTicket' })
+        wants.push({ recipientId: s.id, kind, prefs: staffPrefs })
       }
     }
   }
@@ -228,50 +283,62 @@ async function draftFor(
     wants.push({
       recipientId: ticket.requesterId,
       kind,
-      pref: kind === 'ticket_resolved' ? null : 'replies',
+      prefs: kind === 'ticket_resolved' ? [] : ['replies'],
     })
 
-  let messageId: string | null = null
-  let excerpt: string | null = null
-  let fromStatus: TicketStatus | null = prev
-  let toStatus: TicketStatus = prev
+  const payload: NotificationPayload = {
+    messageId: null,
+    actorName: actor?.username ?? '',
+    excerpt: null,
+    fromStatus: prev,
+    toStatus: prev,
+  }
 
   if (input.type === 'created') {
-    messageId = input.messageId
-    excerpt = notificationExcerpt(input.body)
-    fromStatus = null
-    await toStaff('ticket_created', 'userReply')
+    payload.messageId = input.messageId
+    payload.excerpt = notificationExcerpt(input.body)
+    payload.fromStatus = null
+    if (ticket.assigneeId) {
+      // Assigned automatically at creation: the assignee hears about it as an assignment made by
+      // the system; nobody else is told about a ticket that already has an owner.
+      wants.push({ recipientId: ticket.assigneeId, kind: 'ticket_assigned', prefs: ['assigned'] })
+      payload.actorName = ''
+    } else {
+      await toStaff('ticket_created', ['userReply'], ['newTicket'])
+    }
   } else if (input.type === 'reply') {
-    messageId = input.messageId
-    excerpt = notificationExcerpt(input.body)
-    toStatus = input.nextStatus
+    payload.messageId = input.messageId
+    payload.excerpt = notificationExcerpt(input.body)
+    const toStatus = input.nextStatus
+    payload.toStatus = toStatus
     if (!input.actorIsStaff) {
-      await toStaff('user_replied', 'userReply')
+      await toStaff('user_replied', ['userReply'], ['newTicket'])
     } else if (toStatus === 'resolved' && prev !== 'resolved') {
       toRequester('ticket_resolved')
-    } else if (toStatus === 'waiting_user') {
+    } else if (toStatus === 'waiting_user' && prev !== 'waiting_user') {
       toRequester('info_requested')
     } else {
       toRequester('agent_replied')
     }
-  } else {
-    toStatus = input.nextStatus
+  } else if (input.type === 'patch') {
+    const toStatus = input.nextStatus
+    payload.toStatus = toStatus
     const to = input.assigneeChanged?.to
-    if (to) wants.push({ recipientId: to, kind: 'ticket_assigned', pref: 'assigned' })
+    if (to) wants.push({ recipientId: to, kind: 'ticket_assigned', prefs: ['assigned'] })
     if (toStatus === 'resolved' && prev !== 'resolved') toRequester('ticket_resolved')
+  } else if (input.type === 'reopen') {
+    payload.toStatus = input.nextStatus
+    payload.reopened = true
+    await toStaff('user_replied', ['userReply'], ['newTicket'])
+  } else if (input.type === 'auto_resolved') {
+    payload.toStatus = 'resolved'
+    toRequester('ticket_resolved')
+  } else {
+    payload.sla = { target: input.target, overdue: input.overdue }
+    await toStaff('sla_warning', ['slaWarning'], ['newTicket', 'slaWarning'])
   }
 
-  const seen = new Set<string>()
-  const candidates = wants.filter((w) => {
-    const key = `${w.recipientId}\u0000${w.kind}`
-    if (w.recipientId === actor.id || seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-  return {
-    candidates,
-    payload: { messageId, actorName: actor.username, excerpt, fromStatus, toStatus },
-  }
+  return { candidates: wants, payload, fallback }
 }
 
 // ---------------------------------------------------------------- writing

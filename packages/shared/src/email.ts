@@ -7,6 +7,7 @@ export const NOTIFICATION_KINDS = [
   'info_requested', // -> requester (replies): agent replied and set waiting_user
   'ticket_resolved', // -> requester (always sent)
   'ticket_assigned', // -> new assignee (assigned)
+  'sla_warning', // -> assignee (slaWarning); unassigned -> staff with newTicket and slaWarning
 ] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 export const TEMPLATE_KINDS = [...NOTIFICATION_KINDS, 'digest', 'test'] as const
@@ -116,6 +117,9 @@ export interface StaffPrefsDto {
   newTicket: boolean
   assigned: boolean
   userReply: boolean
+  /** Replies on tickets the staff member filed themselves. */
+  replies: boolean
+  slaWarning: boolean
 }
 export interface RequesterPrefsDto {
   replies: boolean

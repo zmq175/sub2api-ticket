@@ -14,7 +14,13 @@
 import { deriveKey } from './derive-key'
 
 export const LINK_TTL_MS = 14 * 24 * 60 * 60 * 1000
-export const UNSUBSCRIBE_PREFS = ['replies', 'newTicket', 'assigned', 'userReply'] as const
+export const UNSUBSCRIBE_PREFS = [
+  'replies',
+  'newTicket',
+  'assigned',
+  'userReply',
+  'slaWarning',
+] as const
 export type UnsubscribePref = (typeof UNSUBSCRIBE_PREFS)[number]
 
 /** Longest encoded token accepted by the verifiers (real ones are ~140 chars). */
