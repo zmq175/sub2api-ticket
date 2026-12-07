@@ -5,6 +5,7 @@ import { reactive } from 'vue'
 import { resetAttachmentConfigCache } from '../src/attachments'
 import { auth } from '../src/auth'
 import { fillCanned } from '../src/canned'
+import PresenceBanner from '../src/components/PresenceBanner.vue'
 import ReplyBox from '../src/components/ReplyBox.vue'
 import SlaBadge from '../src/components/SlaBadge.vue'
 import { i18n } from '../src/i18n'
@@ -531,6 +532,94 @@ describe('presence', () => {
     vi.advanceTimersByTime(60_000)
     await flushPromises()
     expect(posts()).toHaveLength(before)
+  })
+
+  describe('in a hidden tab', () => {
+    let visibility: DocumentVisibilityState = 'visible'
+    const setVisibility = (v: DocumentVisibilityState) => {
+      visibility = v
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    beforeEach(() => {
+      visibility = 'visible'
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => visibility,
+      })
+    })
+    afterEach(() => {
+      // Back to the prototype getter.
+      delete (document as { visibilityState?: unknown }).visibilityState
+    })
+    const presenceApi = () =>
+      stub((path, init) =>
+        path === '/api/agent/tickets/7/presence' && init.method === 'POST'
+          ? { others: [] }
+          : undefined,
+      )
+    const mountBanner = () =>
+      mount(PresenceBanner, { props: { ticketNumber: 7, mode: 'viewing' as const }, global })
+
+    it('stops reporting and clears the mark when hidden, reports at once when visible again', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const f = presenceApi()
+      const posts = () => calls(f, 'POST', '/api/agent/tickets/7/presence')
+      const deletes = () => calls(f, 'DELETE', '/api/agent/tickets/7/presence')
+      const w = mountBanner()
+      await flushPromises()
+      expect(posts()).toHaveLength(1)
+
+      setVisibility('hidden')
+      await flushPromises()
+      expect(deletes()).toHaveLength(1)
+      expect(deletes()[0]?.[1]).toMatchObject({ keepalive: true })
+      vi.advanceTimersByTime(60_000)
+      await flushPromises()
+      expect(posts()).toHaveLength(1)
+
+      setVisibility('visible')
+      await flushPromises()
+      expect(posts()).toHaveLength(2)
+      // Polling resumes on the 15 s contract, counted from the resume.
+      vi.advanceTimersByTime(14_999)
+      await flushPromises()
+      expect(posts()).toHaveLength(2)
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(posts()).toHaveLength(3)
+
+      w.unmount()
+      await flushPromises()
+      expect(deletes()).toHaveLength(2)
+      // The listener is gone: visibility changes after unmount send nothing.
+      setVisibility('hidden')
+      setVisibility('visible')
+      vi.advanceTimersByTime(60_000)
+      await flushPromises()
+      expect(posts()).toHaveLength(3)
+      expect(deletes()).toHaveLength(2)
+    })
+
+    it('does not report while mounted in a hidden tab', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      visibility = 'hidden'
+      const f = presenceApi()
+      const posts = () => calls(f, 'POST', '/api/agent/tickets/7/presence')
+      const w = mountBanner()
+      await flushPromises()
+      vi.advanceTimersByTime(45_000)
+      await flushPromises()
+      expect(posts()).toHaveLength(0)
+      await w.setProps({ mode: 'replying' })
+      await flushPromises()
+      expect(posts()).toHaveLength(0)
+
+      setVisibility('visible')
+      await flushPromises()
+      expect(posts()).toHaveLength(1)
+      expect(bodyOf(posts()[0])).toEqual({ mode: 'replying' })
+      w.unmount()
+    })
   })
 
   it('is not used by link sessions or on the user side', async () => {

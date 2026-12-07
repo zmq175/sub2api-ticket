@@ -3,7 +3,11 @@ import type { PresenceDto, PresenceMode } from '@sub2api-ticket/shared'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 
-/** Reported every 15 s; the server forgets a mark 45 s after its last report. */
+/**
+ * Reported every 15 s while the tab is visible; the server forgets a mark 45 s after its last
+ * report. A hidden tab does not poll (each report costs D1 queries and a row write): it clears its
+ * mark and reports again as soon as it is visible.
+ */
 const REPORT_INTERVAL_MS = 15_000
 
 const props = defineProps<{ ticketNumber: number; mode: PresenceMode }>()
@@ -24,24 +28,47 @@ async function report() {
   }
 }
 
+const hidden = () => document.visibilityState === 'hidden'
+
+function reportIfVisible() {
+  if (!hidden()) report()
+}
+
+/** Reports now and every REPORT_INTERVAL_MS from now on. */
+function start() {
+  clearInterval(timer)
+  reportIfVisible()
+  timer = setInterval(reportIfVisible, REPORT_INTERVAL_MS)
+}
+
 /** `keepalive`: the request may outlive a closing tab (pagehide). */
 function leave() {
   api(path(), { method: 'DELETE', keepalive: true }).catch(() => {})
 }
 
+function onVisibilityChange() {
+  if (hidden()) {
+    clearInterval(timer)
+    leave()
+  } else {
+    start()
+  }
+}
+
 onMounted(() => {
-  report()
-  timer = setInterval(report, REPORT_INTERVAL_MS)
+  start()
   window.addEventListener('pagehide', leave)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 watch(
   () => props.mode,
-  () => report(),
+  () => reportIfVisible(),
 )
 onBeforeUnmount(() => {
   active = false
   clearInterval(timer)
   window.removeEventListener('pagehide', leave)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   leave()
 })
 </script>
