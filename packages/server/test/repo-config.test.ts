@@ -1,0 +1,250 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, test } from 'vitest'
+import { parse } from 'yaml'
+
+// Repository-level release guarantees: GHCR is pushed only from tag builds of release.yml,
+// cross-line CI steps are gated per step (never continue-on-error), Renovate groups and the
+// image identity (compose image name = Dockerfile LABEL source).
+
+const root = join(import.meta.dirname, '..', '..', '..')
+const read = (rel: string) => readFileSync(join(root, rel), 'utf8')
+
+const IMAGE_REPO = 'ghcr.io/zmq175/sub2api-ticket'
+const SOURCE_URL = 'https://github.com/zmq175/sub2api-ticket'
+
+type Step = {
+  id?: string
+  name?: string
+  if?: string
+  uses?: string
+  run?: string
+  with?: Record<string, unknown>
+}
+type Job = { if?: string; permissions?: unknown; steps?: Step[] }
+type Workflow = { on?: unknown; permissions?: unknown; jobs: Record<string, Job> }
+
+const workflowDir = join(root, '.github', 'workflows')
+const workflowFiles = readdirSync(workflowDir).filter((f) => /\.ya?ml$/.test(f))
+const workflowText = (f: string) => readFileSync(join(workflowDir, f), 'utf8')
+const workflow = (f: string) => parse(workflowText(f)) as Workflow
+const steps = (wf: Workflow) => Object.values(wf.jobs).flatMap((j) => j.steps ?? [])
+const pushes = (s: Step) => s.with?.push === true || s.with?.push === 'true'
+
+const ci = workflow('ci.yml')
+
+describe('ci.yml', () => {
+  test('token is read-only: top-level permissions are exactly contents: read', () => {
+    expect(ci.permissions).toEqual({ contents: 'read' })
+    for (const job of Object.values(ci.jobs)) expect(job.permissions).toBeUndefined()
+  })
+
+  test('never pushes or logs in to a registry', () => {
+    for (const s of steps(ci)) {
+      expect(pushes(s)).toBe(false)
+      expect(s.uses ?? '').not.toMatch(/^docker\/login-action/)
+      expect(s.run ?? '').not.toMatch(/docker\s+(push|login)/)
+    }
+  })
+
+  test('has the docker, meta and roundtrip jobs', () => {
+    expect(Object.keys(ci.jobs)).toEqual(expect.arrayContaining(['docker', 'meta', 'roundtrip']))
+  })
+
+  test('docker job: multi-arch build without push, then an amd64 image loaded for smoke tests', () => {
+    const build = (ci.jobs.docker?.steps ?? []).filter((s) =>
+      s.uses?.startsWith('docker/build-push-action@'),
+    )
+    expect(build.map((s) => s.with)).toEqual([
+      expect.objectContaining({
+        platforms: 'linux/amd64,linux/arm64',
+        push: false,
+        'cache-from': 'type=gha',
+        'cache-to': 'type=gha,mode=max',
+      }),
+      expect.objectContaining({
+        platforms: 'linux/amd64',
+        load: true,
+        push: false,
+        tags: `${IMAGE_REPO}:ci`,
+        'cache-from': 'type=gha',
+      }),
+    ])
+  })
+
+  test('docker job: image --version check is gated on the CLI wrapper existing', () => {
+    const v = (ci.jobs.docker?.steps ?? []).find((s) => s.run?.includes('sub2api-ticket --version'))
+    expect(v?.if).toContain("hashFiles('packages/server/bin/sub2api-ticket')")
+    expect(v?.run).toContain(`${IMAGE_REPO}:ci`)
+  })
+
+  test('roundtrip job: a gate step right after checkout, every later step conditioned on it', () => {
+    const all = ci.jobs.roundtrip?.steps ?? []
+    const rest = all.filter((s) => !s.uses?.startsWith('actions/checkout@'))
+    expect(all[0]?.uses).toMatch(/^actions\/checkout@/)
+    const [gate, ...gated] = rest
+    expect(gate?.id).toBe('gate')
+    expect(gate?.if).toContain("hashFiles('packages/server/test/roundtrip.test.ts')")
+    expect(gate?.run).toContain('run=true')
+    expect(gate?.run).toContain('$GITHUB_OUTPUT')
+    expect(gated.length).toBeGreaterThan(0)
+    for (const s of gated) expect(s.if).toContain("steps.gate.outputs.run == 'true'")
+    const runs = gated.map((s) => s.run ?? '').join('\n')
+    expect(runs).toContain('pnpm --filter @sub2api-ticket/server build')
+    expect(runs).toContain('vitest run test/roundtrip.test.ts')
+    expect(runs).toContain('scripts/cloudflare/selftest-local.sh')
+  })
+
+  test('meta job: actionlint, shellcheck, renovate validator and the gated docs check', () => {
+    const meta = ci.jobs.meta?.steps ?? []
+    const runs = meta.map((s) => s.run ?? '').join('\n')
+    expect(runs).toMatch(/rhysd\/actionlint:\d+\.\d+\.\d+/)
+    expect(runs).toContain('xargs -0 -r shellcheck')
+    expect(runs).toMatch(
+      /renovate@\d+ -- renovate-config-validator --strict --no-global renovate\.json/,
+    )
+    const docs = meta.find((s) => s.run?.includes('scripts/check-docs.mjs'))
+    expect(docs?.if).toContain("hashFiles('scripts/check-docs.mjs')")
+  })
+})
+
+describe('all workflows', () => {
+  test.each(workflowFiles)('%s never uses continue-on-error', (f) => {
+    expect(workflowText(f)).not.toContain('continue-on-error')
+  })
+
+  test.each(workflowFiles)('%s has no job-level if using hashFiles (GitHub rejects it)', (f) => {
+    for (const job of Object.values(workflow(f).jobs))
+      expect(job.if ?? '').not.toContain('hashFiles')
+  })
+
+  test.each(workflowFiles.filter((f) => f !== 'release.yml'))(
+    '%s: no push: true and no packages: write outside release.yml',
+    (f) => {
+      for (const s of steps(workflow(f))) expect(pushes(s)).toBe(false)
+      expect(workflowText(f)).not.toMatch(/packages:\s*write/)
+    },
+  )
+})
+
+const hasRelease = existsSync(join(workflowDir, 'release.yml'))
+
+describe.skipIf(!hasRelease)('release.yml', () => {
+  const release = () => workflow('release.yml')
+
+  test("triggers only on push of tags ['v*']", () => {
+    expect(release().on).toEqual({ push: { tags: ['v*'] } })
+  })
+
+  test('every push: true step is guarded by a tag-ref condition', () => {
+    const pushing = steps(release()).filter(pushes)
+    expect(pushing.length).toBeGreaterThan(0)
+    for (const s of pushing) expect(s.if).toContain("startsWith(github.ref, 'refs/tags/v')")
+  })
+
+  test('docker/metadata-action uses the fixed flavor and semver tag rules', () => {
+    const meta = steps(release()).filter((s) => s.uses?.startsWith('docker/metadata-action@'))
+    expect(meta).toHaveLength(1)
+    expect(meta[0]?.with?.flavor).toBe('latest=auto')
+    const tags = String(meta[0]?.with?.tags)
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    expect(tags).toEqual([
+      'type=semver,pattern={{version}}',
+      'type=semver,pattern={{major}}.{{minor}}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not JS
+      "type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}",
+    ])
+  })
+})
+
+describe('renovate.json', () => {
+  type Rule = {
+    matchPackageNames?: string[]
+    matchDatasources?: string[]
+    groupName?: string
+    allowedVersions?: string
+  }
+  type Renovate = {
+    extends: string[]
+    minimumReleaseAge: string
+    packageRules: Rule[]
+    lockFileMaintenance: { enabled: boolean }
+  }
+  let cached: Renovate | undefined
+  const config = () => {
+    cached ??= JSON.parse(read('renovate.json')) as Renovate
+    return cached
+  }
+  const ruleIndex = (pred: (r: Rule) => boolean) => config().packageRules.findIndex(pred)
+  const names = (r: Rule) => r.matchPackageNames ?? []
+
+  test('extends recommended presets and pins action digests', () => {
+    expect(config().extends).toEqual(
+      expect.arrayContaining(['config:recommended', 'helpers:pinGitHubActionDigests']),
+    )
+  })
+
+  test('waits 3 days before proposing a release and maintains the lockfile', () => {
+    expect(config().minimumReleaseAge).toBe('3 days')
+    expect(config().lockFileMaintenance.enabled).toBe(true)
+  })
+
+  test('wrangler + @cloudflare/** grouped; the later vitest group wins for the vitest plugin', () => {
+    const cf = ruleIndex(
+      (r) => names(r).includes('wrangler') && names(r).includes('@cloudflare/**'),
+    )
+    const vt = ruleIndex(
+      (r) =>
+        names(r).includes('vitest') &&
+        names(r).includes('@vitest/**') &&
+        names(r).includes('@cloudflare/vitest-plugin'),
+    )
+    expect(cf).toBeGreaterThanOrEqual(0)
+    expect(vt).toBeGreaterThan(cf)
+    expect(config().packageRules[cf]?.groupName).toBeTruthy()
+    expect(config().packageRules[vt]?.groupName).toBeTruthy()
+    expect(config().packageRules[vt]?.groupName).not.toBe(config().packageRules[cf]?.groupName)
+  })
+
+  test('docker node image stays on Node 24 (< 25)', () => {
+    const node = config().packageRules.find(
+      (r) => r.matchDatasources?.includes('docker') && names(r).includes('node'),
+    )
+    expect(node?.allowedVersions).toBe('<25')
+  })
+})
+
+describe('image identity', () => {
+  const dockerfile = read('Dockerfile')
+
+  test('runtime stage starts with ARG VERSION=dev and the OCI labels', () => {
+    const lines = dockerfile.split('\n')
+    const from = lines.findIndex((l) => /^FROM node:24-slim AS runtime\s*$/.test(l))
+    expect(from).toBeGreaterThanOrEqual(0)
+    expect(lines[from + 1]).toBe('ARG VERSION=dev')
+    expect(lines[from + 2]).toMatch(/^LABEL /)
+    const label = (key: string) =>
+      dockerfile.match(new RegExp(`org\\.opencontainers\\.image\\.${key}="?([^"\\s]+)`))?.[1]
+    expect(label('source')).toBe(SOURCE_URL)
+    expect(label('version')).toBe('$VERSION')
+    expect(label('licenses')).toBe('MIT')
+    expect(label('title')).toBe('sub2api-ticket')
+    expect(dockerfile).toMatch(/org\.opencontainers\.image\.description="[^"]+"/)
+  })
+
+  test.each(['docker-compose.yml', 'docker-compose.postgres.yml'])(
+    '%s runs the GHCR image of the LABEL source repo and can still build',
+    (f) => {
+      const app = (parse(read(f)) as { services: { app: { image: string; build: string } } })
+        .services.app
+      expect(app.image).toBe(`${IMAGE_REPO}:\${TICKET_VERSION:-latest}`)
+      expect(app.build).toBe('.')
+      // Same repository on both sides: ghcr.io/<owner>/<name> <-> https://github.com/<owner>/<name>
+      expect(app.image.split(':')[0]?.replace(/^ghcr\.io\//, 'https://github.com/')).toBe(
+        SOURCE_URL,
+      )
+    },
+  )
+})

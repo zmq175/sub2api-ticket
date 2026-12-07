@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "minimumReleaseAge": "3 days",
+  "lockFileMaintenance": { "enabled": true },
+  "packageRules": [
+    {
+      "description": "Cloudflare toolchain moves together (wrangler, workers types, ...)",
+      "matchPackageNames": ["wrangler", "@cloudflare/**"],
+      "groupName": "cloudflare"
+    },
+    {
+      "description": "Vitest and its pool plugin must match; listed after the Cloudflare rule so it wins for @cloudflare/vitest-plugin",
+      "matchPackageNames": ["vitest", "@vitest/**", "@cloudflare/vitest-plugin"],
+      "groupName": "vitest"
+    },
+    {
+      "description": "The image stays on Node 24 LTS; a Node major bump is a deliberate change",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["node"],
+      "allowedVersions": "<25"
+    }
+  ]
+}
