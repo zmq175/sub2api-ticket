@@ -1,8 +1,175 @@
 # Upgrading
 
+- P4 → P5 (backups, retention and releases, version 0.1.0): [English](#p4--p5-backups-retention-and-releases) · [中文](#p4--p5备份数据保留与发布)
 - P3 → P4 (agent workspace): [English](#p3--p4-agent-workspace) · [中文](#p3--p4客服工作台)
 - P2 → P3 (email notifications): [English](#p2--p3-email-notifications) · [中文](#p2--p3邮件通知)
 - P1 → P2 (image attachments): [English](#p1--p2-image-attachments) · [中文](#p1--p2图片附件)
+
+## P4 → P5 (backups, retention and releases)
+
+P5 adds backups that work the same on every runtime, data retention, and the first numbered
+release, **0.1.0**: multi-arch images on GHCR, a Cloudflare Workers bundle on each GitHub release
+and a Deploy to Cloudflare button. Changes are listed in `CHANGELOG.md`.
+
+The database migration (`0006_backup`) runs automatically on start (Docker / Node) or as part of the
+deploy (Cloudflare). There are **no new environment variables** and **no new cron trigger** on
+Workers: backups and retention run on the existing `*/5 * * * *` trigger. Read these before you
+deploy:
+
+1. **The first cleanup deletes old delivery records** (below).
+2. **Scheduled backups start on their own**, daily at 03:00: keep your `APP_SECRET` (below).
+3. **Docker: the compose files now name the GHCR image.** Until v0.1.0 is published, keep building
+   with `docker compose up -d --build` (below).
+
+### The delivery log is now kept for 90 days
+
+New page **Data → Retention** (admins). Expired data is deleted a little at a time (up to 500 rows
+per table per run) every 5 minutes:
+
+| Data | Default | Allowed |
+| --- | --- | --- |
+| Email delivery log (sent and failed mail, and their notification records) | **90 days** | 0 (forever) or 7–3650 days |
+| Audit log | forever | 0 (forever) or 30–3650 days |
+| Attachments of closed tickets | kept (off) | 30–3650 days after closing |
+
+**The first cleanup after the upgrade deletes sent and failed mail records older than 90 days**,
+within minutes of the new version starting. Mail that is still waiting or being sent is never
+deleted. If you need those older records, copy the database before upgrading (P4 has no in-app
+backup): copy the Docker volume or run `pg_dump`, or on Cloudflare note the time and use D1 Time
+Travel (see [backup and restore](backup-restore.md#what-the-platforms-offer)). Right after the
+upgrade you can set the delivery log to 0 (forever) to stop further deletions.
+
+The audit log stays forever unless you change it.
+
+### Backups
+
+New page **Data → Backups** (admins) and a `sub2api-ticket` command line for restoring. Read the
+[backup and restore runbook](backup-restore.md); the essentials:
+
+- **Scheduled backups are on by default**, daily at 03:00 in the time zone of **Settings →
+  General**, keeping 30. They are stored in the attachment storage under `backups/` (the R2 bucket,
+  the S3 bucket or `/data/attachments/backups` in Docker). Change or turn this off on the Backups
+  page.
+- **Save your `APP_SECRET`** in a password manager now. A backup restores with its encrypted
+  secrets only under the same `APP_SECRET`; on Workers the dashboard cannot show it again.
+- Backups contain personal data and the encrypted secrets; only admins can see and download them.
+- **Restoring is done with the command line only** (`sub2api-ticket restore`, also inside the
+  Docker image); Cloudflare has `scripts/cloudflare/restore.sh`.
+- **On the Cloudflare Workers Free plan backups are best effort**: steps shrink when they run out of
+  CPU, and large sites should back up with `scripts/cloudflare/backup.sh`; see
+  [Cloudflare Free plan](backup-restore.md#cloudflare-free-plan). Leave attachments out of scheduled
+  backups there.
+
+### Docker: compose files use the GHCR image
+
+Both compose files now have `image: ghcr.io/zmq175/sub2api-ticket:${TICKET_VERSION:-latest}` next to
+`build: .`.
+
+- **Until v0.1.0 is published**, the image does not exist yet: keep using
+  `docker compose up -d --build`. A plain `docker compose up -d` would try to pull it.
+- **From v0.1.0 on**, set `TICKET_VERSION=0.1.0` (or later) in `.env` and upgrade with
+  `docker compose pull && docker compose up -d`. See [Docker](deploy/docker.md).
+
+### Deleted attachments and attachment links
+
+- An attachment deleted by the retention setting for closed tickets shows **"Attachment deleted
+  under the data retention policy"** instead of the image. In the API its `url` and `expiresAt`
+  are `null` and `purgedAt` holds the time; API clients must accept `url: null`.
+- **Image URLs now stop working together with email links.** They are signed for the current link
+  generation, so **Revoke all email links** invalidates image URLs handed out before it at once
+  (the gap of up to about 15 minutes described in P3 → P4 is closed). Image URLs issued before the
+  upgrade stop working too; open pages fetch new ones on their own, or after a reload.
+
+### Other changes
+
+- If the stored email-link setting cannot be read, email links and link sessions are refused
+  instead of accepted; **Revoke all email links** writes a fresh value and repairs it.
+- Docker / Node: on `SIGTERM` the server exits within 10 seconds even if a connection hangs.
+- New ways to deploy on Cloudflare: the Deploy button and the release bundle
+  ([Cloudflare](deploy/cloudflare.md)).
+- New documentation: [configuration](configuration.md), deployment guides for
+  [Cloudflare](deploy/cloudflare.md), [Docker](deploy/docker.md) and [Node](deploy/node.md),
+  [the sub2api menu](sub2api-menu.md) and [backup and restore](backup-restore.md), each also in
+  Chinese.
+
+---
+
+## P4 → P5：备份、数据保留与发布
+
+P5 新增了在所有运行环境上都一样的备份、数据保留，以及第一个带版本号的发布 **0.1.0**：GHCR 上的多架构
+镜像、每个 GitHub release 附带的 Cloudflare Workers 部署包，以及 Deploy to Cloudflare 按钮。变更列表见
+`CHANGELOG.md`。
+
+数据库迁移（`0006_backup`）在 Docker / Node 启动时自动执行，Cloudflare 上在部署时执行。**没有新增环境变量**，
+Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复用已有的 `*/5 * * * *`。部署前请先看这几条：
+
+1. **第一次清理会删除旧的投递记录**（见下文）。
+2. **定时备份会自动开始**，每天 03:00：请保存好 `APP_SECRET`（见下文）。
+3. **Docker：compose 文件现在写了 GHCR 镜像名。** 在 v0.1.0 发布之前，请继续用
+   `docker compose up -d --build` 构建（见下文）。
+
+### 投递记录现在保留 90 天
+
+新页面 **数据 → 数据保留**（仅管理员）。过期数据每 5 分钟删除一小批（每张表每轮最多 500 行）：
+
+| 数据 | 默认 | 可选范围 |
+| --- | --- | --- |
+| 邮件投递记录（已发送和已失败的邮件及对应的通知记录） | **90 天** | 0（永久）或 7–3650 天 |
+| 审计日志 | 永久 | 0（永久）或 30–3650 天 |
+| 已关闭工单的附件 | 保留（关闭） | 关闭后 30–3650 天 |
+
+**升级后的第一次清理会删除 90 天之前的已发送和已失败邮件记录**，在新版本启动后几分钟内就会执行。还在排队
+或正在发送的邮件永远不会被删除。如果需要保留这些旧记录，请在升级前复制数据库（P4 没有应用内备份）：复制
+Docker 卷或执行 `pg_dump`；Cloudflare 上记下时间，之后可用 D1 Time Travel（见
+[备份与恢复](zh-CN/backup-restore.md#平台自带的能力)）。升级后立即把投递记录设为 0（永久）可以阻止后续的删除。
+
+审计日志默认永久保留，除非你修改。
+
+### 备份
+
+新页面 **数据 → 备份**（仅管理员），以及用于恢复的 `sub2api-ticket` 命令行。请阅读
+[备份与恢复手册](zh-CN/backup-restore.md)，要点如下：
+
+- **定时备份默认开启**，每天 03:00（按 **设置 → 常规** 里的时区），保留 30 份。备份存放在附件存储的
+  `backups/` 下（R2 bucket、S3 bucket，Docker 中为 `/data/attachments/backups`）。可以在备份页面修改或关闭。
+- **现在就把 `APP_SECRET` 另存到密码管理器。** 只有用同一个 `APP_SECRET` 才能连同加密的密钥一起恢复备份；
+  Workers 控制台里无法再查看它。
+- 备份包含个人信息和加密后的密钥，只有管理员能查看和下载。
+- **恢复只能用命令行**（`sub2api-ticket restore`，Docker 镜像里也有）；Cloudflare 上用
+  `scripts/cloudflare/restore.sh`。
+- **在 Cloudflare Workers Free 计划上，备份是尽力而为的**：CPU 不够时每步会变小，大站点请用
+  `scripts/cloudflare/backup.sh` 备份，见 [Cloudflare Free 计划](zh-CN/backup-restore.md#cloudflare-free-plan)。
+  在 Free 上，定时备份不要包含附件。
+
+### Docker：compose 文件使用 GHCR 镜像
+
+两个 compose 文件现在都在 `build: .` 旁边写了
+`image: ghcr.io/zmq175/sub2api-ticket:${TICKET_VERSION:-latest}`。
+
+- **在 v0.1.0 发布之前**，这个镜像还不存在：请继续使用 `docker compose up -d --build`。直接
+  `docker compose up -d` 会尝试去拉取它。
+- **从 v0.1.0 起**，在 `.env` 里设置 `TICKET_VERSION=0.1.0`（或更新的版本），升级时执行
+  `docker compose pull && docker compose up -d`。见 [Docker](zh-CN/deploy/docker.md)。
+
+### 被删除的附件与附件链接
+
+- 按"已关闭工单的附件"保留设置删除的附件，不再显示图片，而是显示**"附件已按保留策略删除"**。在 API 中它的
+  `url` 和 `expiresAt` 为 `null`，`purgedAt` 为删除时间；API 客户端必须能处理 `url: null`。
+- **图片地址现在会随邮件链接一起失效。** 图片地址按当前的链接代际签名，所以 **吊销所有邮件链接** 会让之前
+  发出的图片地址立即失效（P3 → P4 中说明的"最多约 15 分钟"的缺口已经补上）。升级前签发的图片地址也会失效；
+  已打开的页面会自动获取新地址，或在刷新后恢复。
+
+### 其他变化
+
+- 保存的邮件链接设置无法读取时，邮件链接和受限会话一律拒绝，而不是放行；**吊销所有邮件链接** 会写入新值并
+  修复它。
+- Docker / Node：收到 `SIGTERM` 后，即使有连接卡住，服务也会在 10 秒内退出。
+- Cloudflare 新增两种部署方式：Deploy 按钮和 release 部署包（见 [Cloudflare](zh-CN/deploy/cloudflare.md)）。
+- 新文档：[配置](zh-CN/configuration.md)、[Cloudflare](zh-CN/deploy/cloudflare.md)、
+  [Docker](zh-CN/deploy/docker.md) 和 [Node](zh-CN/deploy/node.md) 的部署教程、
+  [sub2api 菜单](zh-CN/sub2api-menu.md)、[备份与恢复](zh-CN/backup-restore.md)，均有中英文两个版本。
+
+---
 
 ## P3 → P4 (agent workspace)
 
