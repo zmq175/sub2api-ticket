@@ -67,6 +67,24 @@ describe('parseEnv', () => {
     expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: '1' }).S3_FORCE_PATH_STYLE).toBe(true)
     expect(() => parseEnv({ ...s3, S3_FORCE_PATH_STYLE: 'maybe' })).toThrow(/S3_FORCE_PATH_STYLE/)
   })
+  test('boolean flags accept any letter case (TRUE, True, FALSE)', () => {
+    const s3 = {
+      ...base,
+      STORAGE_DRIVER: 's3',
+      S3_ENDPOINT: 'http://localhost:9000',
+      S3_BUCKET: 'b',
+      S3_ACCESS_KEY_ID: 'a',
+      S3_SECRET_ACCESS_KEY: 's',
+    }
+    for (const v of ['TRUE', 'True', 'tRuE']) {
+      expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: v }).S3_FORCE_PATH_STYLE).toBe(true)
+      expect(parseEnv({ ...base, TRUST_PROXY: v }).TRUST_PROXY).toBe(true)
+    }
+    for (const v of ['FALSE', 'False']) {
+      expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: v }).S3_FORCE_PATH_STYLE).toBe(false)
+    }
+    expect(() => parseEnv({ ...s3, S3_FORCE_PATH_STYLE: 'YES' })).toThrow(/S3_FORCE_PATH_STYLE/)
+  })
   test('TRUST_PROXY defaults to false; 1/true enable it', () => {
     expect(parseEnv(base).TRUST_PROXY).toBe(false)
     expect(parseEnv({ ...base, TRUST_PROXY: '' }).TRUST_PROXY).toBe(false)

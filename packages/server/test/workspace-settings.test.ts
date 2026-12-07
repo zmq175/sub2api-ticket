@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import { getGeneralSettings } from '../src/domain/general-settings'
 import { getLimits, verifyTurnstile } from '../src/domain/limits'
 import { getWorkspaceSettings } from '../src/domain/workspace-settings'
@@ -117,7 +117,7 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
       hasLogo: false,
       sub2apiBaseUrl: 'https://sub2api.test',
     })
-    expect(await getGeneralSettings(deps)).toEqual({ ...GENERAL, logo: null })
+    expect(await getGeneralSettings(deps)).toEqual({ ...GENERAL, logo: null, logoHash: null })
 
     // P3 endpoint: reads siteName/openInSiteUrl from general; values PUT there are ignored.
     const notif = await j(await call(admin, 'GET', '/api/admin/email/notifications'))
@@ -190,11 +190,18 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
       primaryColor: '#2563eb',
       defaultLocale: 'zh',
       timezone: 'UTC',
-      openInSiteUrl: 'https://sub2api.test',
+      // no explicit P3 address: '' ("the sub2api address"), never the literal SUB2API_BASE_URL
+      openInSiteUrl: '',
       logo: null,
+      logoHash: null,
     })
     await put(JSON.stringify({ ...GENERAL, timezone: 'Nowhere/Land', logo: 42 }))
-    expect(await getGeneralSettings(deps)).toEqual({ ...GENERAL, timezone: 'UTC', logo: null })
+    expect(await getGeneralSettings(deps)).toEqual({
+      ...GENERAL,
+      timezone: 'UTC',
+      logo: null,
+      logoHash: null,
+    })
   })
 
   test('logo rejects svg and oversize; served with etag', async () => {
@@ -259,6 +266,70 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
     expect((await j(await call(admin, 'GET', '/api/admin/settings/general'))).siteName).toBe(
       'New Name',
     )
+  })
+
+  test('a logo-only save freezes neither the site name nor the open-in-site address', async () => {
+    const { deps, call, admin, putLogo } = await setup()
+    const notif = (patch: Record<string, unknown>) =>
+      call(admin, 'PUT', '/api/admin/email/notifications', { ...NOTIFICATIONS, ...patch })
+    // the P3 page holds the default address (SUB2API_BASE_URL): general reads '' for it
+    expect((await notif({ openInSiteUrl: 'https://sub2api.test' })).status).toBe(200)
+    expect((await getGeneralSettings(deps)).openInSiteUrl).toBe('')
+    expect((await putLogo(makePng(10), 'image/png')).status).toBe(200)
+    const stored = await deps.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'general')
+      .executeTakeFirstOrThrow()
+    expect(Object.keys(JSON.parse(stored.valueJson)).sort()).toEqual(['logo', 'logoHash'])
+    // the P3 page still decides name and address until the general page is saved
+    expect(
+      (await notif({ siteName: 'Renamed', openInSiteUrl: 'https://p3-new.example/' })).status,
+    ).toBe(200)
+    expect(await j(await call(admin, 'GET', '/api/admin/settings/general'))).toMatchObject({
+      siteName: 'Renamed',
+      openInSiteUrl: 'https://p3-new.example/',
+      hasLogo: true,
+    })
+    expect(await j(await call(null, 'GET', '/api/public/site'))).toMatchObject({
+      siteName: 'Renamed',
+      openInSiteUrl: 'https://p3-new.example/',
+    })
+    // deleting the logo does not freeze them either
+    expect((await call(admin, 'DELETE', '/api/admin/settings/general/logo')).status).toBe(200)
+    expect((await notif({ siteName: 'Again' })).status).toBe(200)
+    expect((await getGeneralSettings(deps)).siteName).toBe('Again')
+    // the first full save of the general page stores '' for "the sub2api address", not the URL
+    expect((await notif({ openInSiteUrl: 'https://sub2api.test' })).status).toBe(200)
+    const dto = await j(await call(admin, 'GET', '/api/admin/settings/general'))
+    const { hasLogo: _h, sub2apiBaseUrl: _s, ...body } = dto
+    expect((await call(admin, 'PUT', '/api/admin/settings/general', body)).status).toBe(200)
+    const saved = await deps.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'general')
+      .executeTakeFirstOrThrow()
+    expect(JSON.parse(saved.valueJson).openInSiteUrl).toBe('')
+  })
+
+  test('/public/site decrypts nothing and does not hash the logo per request', async () => {
+    const { call, putLimits, putLogo } = await setup()
+    await putLimits({ turnstile: { enabled: true, siteKey: 'site-key', secretKey: SECRET } })
+    expect((await putLogo(makePng(10), 'image/png')).status).toBe(200)
+    const decrypt = vi.spyOn(crypto.subtle, 'decrypt')
+    const digest = vi.spyOn(crypto.subtle, 'digest')
+    try {
+      const site = await j(await call(null, 'GET', '/api/public/site'))
+      expect(site.turnstileSiteKey).toBe('site-key')
+      expect(site.logoUrl).toMatch(/^\/api\/public\/logo\?v=[0-9a-f]{8}$/)
+      const etag = (await call(null, 'GET', '/api/public/logo')).headers.get('etag')
+      expect(etag?.slice(1, 9)).toBe(site.logoUrl.slice(-8))
+      expect(decrypt).not.toHaveBeenCalled()
+      expect(digest).not.toHaveBeenCalled()
+    } finally {
+      decrypt.mockRestore()
+      digest.mockRestore()
+    }
   })
 
   test('limits are configurable and validation failures do not consume quota', async () => {

@@ -84,7 +84,8 @@ describe('workspace settings on D1', () => {
       primaryColor: '#0f766e',
       turnstileSiteKey: 'site-key',
     })
-    expect(counted.count() - before).toBe(2)
+    // one settings read: general, notifications and limits together (nothing decrypted)
+    expect(counted.count() - before).toBe(1)
 
     const mid = counted.count()
     const logo = await app.request('/api/public/logo')

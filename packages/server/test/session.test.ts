@@ -17,7 +17,7 @@ test('a failed key derivation is not cached; later calls retry', async () => {
 test('a scoped session carries its scope and may end before the normal TTL', async () => {
   const secret = 'scope-secret-scope-secret-scope-secret-01'
   const now = 1_700_000_000_000
-  const scope = { ticketId: '0190a000-0000-7000-8000-00000000000a', number: 7 }
+  const scope = { ticketId: '0190a000-0000-7000-8000-00000000000a', number: 7, generation: 3 }
   const s = await signSession(secret, 'u1', now, { scope, expiresAt: now + 1000 })
   expect(s.expiresAt).toBe(now + 1000)
   expect(await verifySession(secret, s.token, now)).toEqual({ userId: 'u1', scope })
@@ -40,6 +40,11 @@ test('a session with a malformed scope claim is rejected, not treated as unscope
     { t: 'a', n: 0 },
     { t: 'a', n: 1.5 },
     { t: 1, n: 1 },
+    // the link generation is required (a pre-P4 link session has none)
+    { t: 'a', n: 1 },
+    { t: 'a', n: 1, g: -1 },
+    { t: 'a', n: 1, g: 1.5 },
+    { t: 'a', n: 1, g: '0' },
   ]) {
     const token = await new SignJWT({ ems: now + 1000, scp })
       .setProtectedHeader({ alg: 'HS256' })

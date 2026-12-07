@@ -385,14 +385,34 @@ export function renderTemplate(
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .trim()
   const updatesMd = items.map(markdownListItem).join('\n')
-  const markdown = substitute(bodyTpl, vars, (n, v) =>
-    n === 'updates' ? updatesMd : RAW_VARS.has(n) ? v : escapeMarkdown(flattenValue(v)),
-  )
-  const bodyHtml = md.parse(markdown, { async: false })
+  // Links go through Markdown as opaque placeholders (an http URL of letters and digits only),
+  // so a bare `{{link}}` keeps its `_`, `*`, `~`… instead of turning them into emphasis; the real
+  // URLs are put back into the rendered text and HTML.
+  const nonce = crypto.randomUUID().replaceAll('-', '')
+  const placeholderOf = new Map<string, string>()
+  const markdown = substitute(bodyTpl, vars, (n, v) => {
+    if (n === 'updates') return updatesMd
+    if (!RAW_VARS.has(n)) return escapeMarkdown(flattenValue(v))
+    // One placeholder per variable, so `[{{link}}]({{link}})` still reads as label === url.
+    let placeholder = placeholderOf.get(n)
+    if (!placeholder) {
+      placeholder = `https://link.invalid/L${nonce}N${placeholderOf.size}E`
+      placeholderOf.set(n, placeholder)
+    }
+    return placeholder
+  })
+  const restore = (s: string, encode: (url: string) => string) => {
+    let out = s
+    for (const [n, placeholder] of placeholderOf) {
+      out = out.replaceAll(placeholder, encode(vars[n] ?? ''))
+    }
+    return out
+  }
+  const bodyHtml = restore(md.parse(markdown, { async: false }), escapeHtml)
   const footer = opts.footer ?? footerFor(opts.kind)
   return {
     subject,
-    text: markdownToText(markdown),
+    text: restore(markdownToText(markdown), (url) => url),
     html: layout(
       vars['site.name'] ?? '',
       bodyHtml,

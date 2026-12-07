@@ -2,9 +2,10 @@ import { z } from 'zod'
 
 const httpUrl = z.url({ protocol: /^https?$/ })
 
+/** `true`/`false`/`1`/`0`, any letter case (`TRUE`, `True`); empty means the default. */
 const boolFlag = (dflt: 'true' | 'false') =>
   z.preprocess(
-    (v) => (v === '' ? undefined : v),
+    (v) => (v === '' ? undefined : typeof v === 'string' ? v.toLowerCase() : v),
     z
       .enum(['true', 'false', '1', '0'])
       .default(dflt)

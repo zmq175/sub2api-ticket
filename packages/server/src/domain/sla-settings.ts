@@ -7,9 +7,9 @@ import {
 import { atomic } from '../db/atomic'
 import type { AppDeps } from '../deps'
 import { auditQuery } from './audit'
-import { GENERAL_KEY } from './email-settings'
 import { DEFAULT_TIMEZONE } from './general-settings'
 import { mergeFields, readSettingsJson, settingWriteQuery } from './settings'
+import { GENERAL_KEY } from './settings-keys'
 import { hoursOf, type SlaContext } from './sla'
 
 const SLA_KEY = 'sla'

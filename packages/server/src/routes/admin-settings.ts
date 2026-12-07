@@ -15,11 +15,13 @@ import {
   decodeLogo,
   deleteLogo,
   getGeneralSettings,
+  logoHashOf,
   putGeneralSettings,
   putLogo,
   toGeneralDto,
 } from '../domain/general-settings'
 import { getLimitsDto, putLimits } from '../domain/limits'
+import { revokeLinks } from '../domain/links'
 import {
   getAutomationSettings,
   getSlaSettings,
@@ -107,14 +109,20 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
     return c.json(await putUserContextSettings(deps, c.get('user').id, body))
   })
 
+  // Raises the link generation: every issued mail link and link session stops working at once.
+  a.post('/admin/links/revoke', auth, admin, async (c) =>
+    c.json(await revokeLinks(deps, c.get('user').id)),
+  )
+
   // Anonymous: the site logo (linked from /public/site as `logoUrl` with a `?v=` cache buster).
   api.get('/public/logo', async (c) => {
-    const { logo } = await getGeneralSettings(deps)
-    if (!logo) return c.json({ error: { code: 'NOT_FOUND', message: 'No logo' } }, 404)
-    const img = await decodeLogo(logo)
-    const etag = `"${img.hash}"`
+    const g = await getGeneralSettings(deps)
+    const hash = await logoHashOf(g)
+    if (!g.logo || !hash) return c.json({ error: { code: 'NOT_FOUND', message: 'No logo' } }, 404)
+    const etag = `"${hash}"`
     const headers = { ETag: etag, 'Cache-Control': 'public, max-age=3600' }
     if (etagMatches(c.req.header('if-none-match'), etag)) return c.body(null, 304, headers)
+    const img = decodeLogo(g.logo)
     return c.body(img.bytes as Uint8Array<ArrayBuffer>, 200, {
       ...headers,
       'Content-Type': img.mime,

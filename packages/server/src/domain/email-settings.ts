@@ -14,11 +14,8 @@ import { AppError } from '../errors'
 import { openSecret, SecretBoxError, sealSecret } from '../security/secret-box'
 import { auditQuery } from './audit'
 import { readSettingsJson } from './settings'
-
-const EMAIL_KEY = 'email'
-export const NOTIFICATIONS_KEY = 'email.notifications'
-/** Owned by general-settings.ts; read here only for the P3 compatibility overlay. */
-export const GENERAL_KEY = 'general'
+// `general` is owned by general-settings.ts; read here only for the P3 compatibility overlay.
+import { EMAIL_KEY, GENERAL_KEY, NOTIFICATIONS_KEY } from './settings-keys'
 
 /** As persisted: secrets are sealed (AES-GCM) and never leave this module unsealed except via `getDecryptedEmailConfig`. */
 export interface StoredEmailSettings {
@@ -271,16 +268,42 @@ function withGeneral(
   }
 }
 
-/** Effective settings: stored notification settings with the `general` overlay (one query). */
+/**
+ * Effective settings from rows read with `readSettingsJson` (which must include
+ * NOTIFICATIONS_KEY and GENERAL_KEY), for callers that combine more keys into the same query.
+ */
+export function notificationSettingsFrom(
+  rows: Map<string, unknown>,
+  env: Pick<Env, 'SUB2API_BASE_URL'>,
+): NotificationSettings {
+  return withGeneral(
+    parseNotificationSettings(rows.get(NOTIFICATIONS_KEY), env),
+    rows.get(GENERAL_KEY),
+    env,
+  )
+}
+
+/**
+ * Effective settings: stored notification settings with the `general` overlay (one query). The
+ * `general` row carries the logo (up to ~137 KB of JSON): hot paths that need only `linksEnabled`
+ * or `defaultLocale` use `getLinkAccess` (links.ts) or `getStoredNotificationSettings`.
+ */
 export async function getNotificationSettings(
   deps: Pick<AppDeps, 'db' | 'env'>,
 ): Promise<NotificationSettings> {
-  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY])
-  return withGeneral(
-    parseNotificationSettings(rows.get(NOTIFICATIONS_KEY), deps.env),
-    rows.get(GENERAL_KEY),
+  return notificationSettingsFrom(
+    await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY]),
     deps.env,
   )
+}
+
+/** Stored notification settings without the `general` overlay: the small row only (one query).
+ *  Right for `linksEnabled`, `coalesceSeconds` and `defaultLocale`, which `general` never overrides. */
+export async function getStoredNotificationSettings(
+  deps: Pick<AppDeps, 'db' | 'env'>,
+): Promise<NotificationSettings> {
+  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY])
+  return parseNotificationSettings(rows.get(NOTIFICATIONS_KEY), deps.env)
 }
 
 /** Stores the body as sent; the response shows the effective values (see `withGeneral`). */

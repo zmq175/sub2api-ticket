@@ -89,6 +89,7 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
       ticketId: MISSING_USER,
       userId: c.user.userId,
       exp: c.deps.now() + 60_000,
+      generation: 0,
     })
     expect((await apiUnsub(c, k)).status).toBe(403)
     // one-click form route: 403 plain text

@@ -20,15 +20,17 @@ import {
   putNotificationSettings,
   toEmailSettingsDto,
 } from '../domain/email-settings'
-import { decodeLogo, effectiveOpenInSiteUrl, getGeneralSettings } from '../domain/general-settings'
-import { getLimits } from '../domain/limits'
+import { effectiveOpenInSiteUrl, generalSettingsFrom, logoHashOf } from '../domain/general-settings'
+import { publicTurnstileSiteKey } from '../domain/limits'
 import { listOutbox, OutboxQuery, resendFailedOutbox, resendOutbox } from '../domain/outbox'
 import { getPrefs, putPrefs, setPref } from '../domain/prefs'
 import { checkRateLimit } from '../domain/rate-limit'
+import { readSettingsJson } from '../domain/settings'
+import { GENERAL_KEY, LIMITS_KEY, NOTIFICATIONS_KEY } from '../domain/settings-keys'
 import type { UserRow } from '../domain/users'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
-import { MailError, type MailMessage } from '../mail/message'
+import { LOGGED_ERROR_CHARS, MailError, type MailMessage } from '../mail/message'
 import {
   getTemplate,
   isLocale,
@@ -146,9 +148,14 @@ async function sendTestEmail(deps: AppDeps, actor: UserRow, to: string): Promise
       )
     }
     if (e instanceof MailError) {
-      // MailError messages are secret-free by construction (see smtp.ts / transports.ts).
-      deps.logger.warn('test email failed', { provider: cfg.provider, error: e.message })
-      throw new AppError(502, 'EMAIL_SEND_FAILED', e.message)
+      // MailError messages are secret-free by construction (see smtp.ts / transports.ts). The
+      // response carries no text chosen by the remote server (an SMTP reply shows only its code);
+      // the log keeps the first LOGGED_ERROR_CHARS characters of the full message.
+      deps.logger.warn('test email failed', {
+        provider: cfg.provider,
+        error: e.message.slice(0, LOGGED_ERROR_CHARS),
+      })
+      throw new AppError(502, 'EMAIL_SEND_FAILED', e.publicMessage)
     }
     throw e
   }
@@ -199,15 +206,19 @@ export function registerEmailRoutes(api: Hono, deps: AppDeps): void {
 
   // Anonymous: branding for every page (and the link error, banner and unsubscribe pages), plus
   // the Turnstile site key while it is enabled. Nothing else from the settings is exposed.
+  // One query; no secret is opened (the stored Turnstile settings are read as they are) and the
+  // logo hash is the one stored with the logo.
   api.get('/public/site', async (c) => {
-    const [g, limits] = await Promise.all([getGeneralSettings(deps), getLimits(deps)])
+    const rows = await readSettingsJson(deps.db, [GENERAL_KEY, NOTIFICATIONS_KEY, LIMITS_KEY])
+    const g = generalSettingsFrom(rows, deps.env)
+    const hash = await logoHashOf(g)
     const body: PublicSiteDto = {
       siteName: g.siteName,
       openInSiteUrl: effectiveOpenInSiteUrl(g, deps.env),
-      logoUrl: g.logo ? `/api/public/logo?v=${(await decodeLogo(g.logo)).hash.slice(0, 8)}` : null,
+      logoUrl: hash ? `/api/public/logo?v=${hash.slice(0, 8)}` : null,
       primaryColor: g.primaryColor,
       defaultLocale: g.defaultLocale,
-      turnstileSiteKey: limits.turnstile.enabled ? limits.turnstile.siteKey : null,
+      turnstileSiteKey: publicTurnstileSiteKey(rows.get(LIMITS_KEY)),
     }
     c.header('Cache-Control', 'public, max-age=60')
     return c.json(body)

@@ -296,6 +296,83 @@ describe.each(dialectsUnderTest())('transports (%s)', (d) => {
     expect(connect).toHaveBeenCalledWith({ host: 'smtp.x.com', port: 587, secure: 'starttls' })
   })
 
+  test('mail error classification: unknown Cloudflare codes retry, Resend 409 is permanent', async () => {
+    let fail: unknown = null
+    const cloudflareSend = vi.fn(async () => {
+      if (fail) throw fail
+      return { messageId: 'cf' }
+    })
+    const { deps } = await ctxWith({ cloudflareSend }, async () =>
+      Response.json({ name: 'conflict', message: 'Same idempotency key' }, { status: 409 }),
+    )
+    deps.mailCapabilities = { ...deps.mailCapabilities, cloudflare: true }
+    const cf = createTransport(deps, cloudflareCfg)
+    const codeErr = (code: string) => Object.assign(new Error(`failed: ${code}`), { code })
+    // codes Cloudflare may add later (even under a known prefix) are retried, not dropped
+    for (const code of [
+      'E_RECIPIENT_TEMPORARILY_BLOCKED',
+      'E_HEADER_SOMETHING_NEW',
+      'E_VALIDATION_PENDING',
+      'E_SOMETHING_NEW',
+      'E_DELIVERY_FAILED',
+      'E_DAILY_LIMIT_EXCEEDED',
+      'E_EMAIL_SENDING_NOT_READY',
+    ]) {
+      fail = codeErr(code)
+      const e = await mailFailure(cf.send(MSG))
+      expect([code, e.kind]).toEqual([code, 'transient'])
+    }
+    // documented per-message refusals fail the row
+    for (const code of [
+      'E_HEADERS_TOO_MANY',
+      'E_HEADERS_TOO_LARGE',
+      'E_CONTENT_TOO_LARGE',
+      'E_RECIPIENT_PLAN_RESTRICTED',
+      'E_FIELD_MISSING',
+    ]) {
+      fail = codeErr(code)
+      const e = await mailFailure(cf.send(MSG))
+      expect([code, e.kind]).toEqual([code, 'permanent'])
+    }
+
+    const e = await mailFailure(createTransport(deps, resendCfg).send(MSG))
+    expect(e.kind).toBe('permanent')
+    expect(e.message).toContain('409')
+  })
+
+  test('empty fromName sends a bare address everywhere consistently', async () => {
+    const resendBodies: { from: string }[] = []
+    const cfFrom: unknown[] = []
+    const { port, mails } = await startSmtp()
+    const { deps } = await ctxWith(
+      {
+        cloudflareSend: async (m: CloudflareEmailMessage) => {
+          cfFrom.push(m.from)
+          return { messageId: 'cf' }
+        },
+      },
+      async (_i, init) => {
+        resendBodies.push(JSON.parse(String(init?.body)))
+        return Response.json({ id: 'r' })
+      },
+    )
+    deps.mailCapabilities = { ...deps.mailCapabilities, cloudflare: true }
+    const smtp = smtpCfg({ host: '127.0.0.1', port, secure: 'none', username: '', password: null })
+    for (const name of ['', '   ']) {
+      const msg = { ...MSG, from: { name, address: 'noreply@x.com' } }
+      await createTransport(deps, resendCfg).send(msg)
+      await createTransport(deps, cloudflareCfg).send(msg)
+      await createTransport(deps, smtp).send(msg)
+    }
+    expect(resendBodies.map((b) => b.from)).toEqual(['noreply@x.com', 'noreply@x.com'])
+    expect(cfFrom).toEqual(['noreply@x.com', 'noreply@x.com'])
+    expect(mails.map((m) => /^From: (.*)\r$/m.exec(m.body)?.[1])).toEqual([
+      'noreply@x.com',
+      'noreply@x.com',
+    ])
+    for (const m of mails) expect(m.body).not.toMatch(/^From:.*(""|<)/m)
+  })
+
   test('resend: a fetch that never resolves is aborted at the deadline', async () => {
     let seen: AbortSignal | undefined
     const hang = ((_i: RequestInfo | URL, init?: RequestInit) =>
@@ -511,19 +588,25 @@ describe.each(dialectsUnderTest())('POST /api/admin/email/test (%s)', (d) => {
     expect((await j(r)).error.code).toBe('EMAIL_NOT_CONFIGURED')
   })
 
-  test('502 with the server reason on a rejected message', async () => {
+  test('502 with the reply code but not the server text; the log keeps 200 chars of it', async () => {
+    const reason = `No such user here ${'x'.repeat(300)}`
     const { port } = await startSmtp({
       onRcptTo(_a, _s, cb) {
-        cb(Object.assign(new Error('No such user here'), { responseCode: 550 }))
+        cb(Object.assign(new Error(reason), { responseCode: 550 }))
       },
     })
-    const { call, admin, configureSmtp } = await setup()
+    const { call, admin, configureSmtp, logs } = await setup()
     await configureSmtp(port)
     const r = await call('test', admin, 'POST', { to: 'dest@y.com' })
     expect(r.status).toBe(502)
     const b = await j(r)
     expect(b.error.code).toBe('EMAIL_SEND_FAILED')
-    expect(b.error.message).toContain('No such user here')
+    expect(b.error.message).toBe('recipient rejected (550)')
+    expect(JSON.stringify(b)).not.toContain('No such user')
+    const line = logs.find((l) => l.includes('test email failed')) as string
+    const logged = JSON.parse(line).data.error as string
+    expect(logged).toContain('No such user here')
+    expect(logged.length).toBe(200)
   })
 
   test('502 from resend never leaks the API key', async () => {

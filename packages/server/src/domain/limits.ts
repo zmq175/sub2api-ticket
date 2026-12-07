@@ -7,8 +7,7 @@ import { openSecret, SecretBoxError } from '../security/secret-box'
 import { auditQuery } from './audit'
 import { mergeSecret } from './email-settings'
 import { mergeFields, readSettingsJson, settingWriteQuery } from './settings'
-
-const KEY = 'limits'
+import { LIMITS_KEY as KEY } from './settings-keys'
 
 export const SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
 const SITEVERIFY_TIMEOUT_MS = 5_000
@@ -38,9 +37,20 @@ const storedTurnstile = z.object({
 })
 const storedShape = { ...LimitsSettings.shape, turnstile: storedTurnstile }
 
+const parseStored = (stored: unknown): StoredLimits => mergeFields(storedShape, DEFAULTS, stored)
+
 async function readStored(deps: Pick<AppDeps, 'db'>): Promise<StoredLimits> {
   const rows = await readSettingsJson(deps.db, [KEY])
-  return mergeFields(storedShape, DEFAULTS, rows.get(KEY))
+  return parseStored(rows.get(KEY))
+}
+
+/**
+ * The Turnstile site key for anonymous pages (null while Turnstile is off), from the raw stored
+ * `limits` value: nothing is decrypted.
+ */
+export function publicTurnstileSiteKey(stored: unknown): string | null {
+  const { turnstile } = parseStored(stored)
+  return turnstile.enabled ? turnstile.siteKey : null
 }
 
 /**

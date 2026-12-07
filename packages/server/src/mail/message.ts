@@ -14,13 +14,24 @@ export type MailErrorKind = 'config' | 'permanent' | 'transient'
 export class MailError extends Error {
   readonly permanent: boolean
   readonly kind: MailErrorKind
-  constructor(message: string, permanent: boolean, opts: { config?: boolean } = {}) {
+  /** The message without text the remote server chose (e.g. an SMTP reply): safe to return in
+   *  an API response. `message` keeps the full text for the logs and the delivery record. */
+  readonly publicMessage: string
+  constructor(
+    message: string,
+    permanent: boolean,
+    opts: { config?: boolean; publicMessage?: string } = {},
+  ) {
     super(message)
     this.name = 'MailError'
     this.permanent = permanent
     this.kind = opts.config ? 'config' : permanent ? 'permanent' : 'transient'
+    this.publicMessage = opts.publicMessage ?? message
   }
 }
+
+/** Longest failure text written to the log (the full text may quote the remote server). */
+export const LOGGED_ERROR_CHARS = 200
 
 /** Message of the transient error thrown when a send's overall deadline fires. */
 export function deadlineText(ms: number): string {
@@ -203,7 +214,8 @@ export function buildMime(msg: MailMessage, date: Date): string {
   const add = (name: string, value: string) => head.push(`${name}: ${value}`)
   add('Date', rfc5322Date(date))
   const name = msg.from.name.trim()
-  add('From', name ? `${encodePhrase(name)} <${msg.from.address}>` : `<${msg.from.address}>`)
+  // No display name: the bare address, as the Resend and Cloudflare transports send it.
+  add('From', name ? `${encodePhrase(name)} <${msg.from.address}>` : msg.from.address)
   add('To', msg.to)
   if (msg.replyTo) add('Reply-To', msg.replyTo)
   add('Subject', encodeText(msg.subject))

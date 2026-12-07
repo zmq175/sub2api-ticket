@@ -1,19 +1,29 @@
 import type { AddressInfo, Server } from 'node:net'
+import type { KyselyPlugin } from 'kysely'
 import { SMTPServer } from 'smtp-server'
 import { afterAll, describe, expect, test } from 'vitest'
 import { NODE_MAIL_CAPABILITIES } from '../src/deps'
 import { autoResolve, slaWarnings } from '../src/domain/automation'
+import { revokeLinks } from '../src/domain/links'
 import {
   coalesceNotifications,
   deliverOutbox,
   MAX_ATTEMPTS,
+  resendFailedOutbox,
   SKIPPED_OUTBOX_ID,
 } from '../src/domain/outbox'
 import { uuidv7 } from '../src/ids'
 import { MAIL_FOOTERS } from '../src/mail/templates'
 import { sealSecret } from '../src/security/secret-box'
 import { LINK_TTL_MS, verifyTicketLink, verifyUnsubscribe } from '../src/security/ticket-link'
-import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
+import {
+  closeAll,
+  createTestContext,
+  dialectsUnderTest,
+  exchangeLink,
+  loginAs,
+  seedCategory,
+} from './helpers'
 
 const smtpServers: { close: () => Promise<void> }[] = []
 afterAll(async () => {
@@ -561,17 +571,20 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
 
     const link = toUser.textBody.match(/https:\/\/tickets\.test\/t\/(\d+)\?k=([A-Za-z0-9_-]+)/)
     expect(link?.[1]).toBe(String(t.number))
-    expect(await verifyTicketLink(c.deps.env.APP_SECRET, must(link?.[2]), c.deps.now())).toEqual({
-      ticketId: t.id,
-      userId: c.user.userId,
-      exp: expect.any(Number),
-    })
+    expect(await verifyTicketLink(c.deps.env.APP_SECRET, must(link?.[2]), c.deps.now(), 0)).toEqual(
+      {
+        ticketId: t.id,
+        userId: c.user.userId,
+        exp: expect.any(Number),
+      },
+    )
     // valid for 14 days, not longer
     expect(
       await verifyTicketLink(
         c.deps.env.APP_SECRET,
         must(link?.[2]),
         c.deps.now() + 14 * 24 * 3600_000 + 1,
+        0,
       ),
     ).toBe('expired')
     const unsub = toUser.headers['List-Unsubscribe']?.match(
@@ -630,6 +643,27 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
     })
     expect(call.from).toBe('Support <support@x.com>')
+  })
+
+  test('after links are revoked, new mails carry codes of the new generation that work', async () => {
+    const c = await setup({ coalesceSeconds: 0 })
+    const t = await c.create()
+    await c.reply(c.agent, t.number, 'before')
+    await coalesceNotifications(c.deps)
+    const codeOf = (body: string) => must(body.match(/\/t\/\d+\?k=([A-Za-z0-9_-]+)/)?.[1])
+    const oldK = codeOf(must((await c.mailsTo(c.user.userId)).at(-1)).textBody)
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    expect(await revokeLinks(c.deps, admin.userId)).toEqual({ generation: 1 })
+    await c.reply(c.agent, t.number, 'after')
+    await coalesceNotifications(c.deps)
+    const newK = codeOf(must((await c.mailsTo(c.user.userId)).at(-1)).textBody)
+    const secret = c.deps.env.APP_SECRET
+    expect(await verifyTicketLink(secret, newK, c.deps.now(), 0)).toBeNull()
+    expect(await verifyTicketLink(secret, newK, c.deps.now(), 1)).toMatchObject({ ticketId: t.id })
+    const ex = await exchangeLink(c, t.number, newK)
+    expect(ex.status).toBe(200)
+    const old = await exchangeLink(c, t.number, oldK)
+    expect([old.status, (await j(old)).error.code]).toEqual([403, 'LINK_INVALID'])
   })
 
   test('the resolved mail quotes the resolving reply; a PATCH resolve has no quote', async () => {
@@ -988,6 +1022,55 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     ).toHaveLength(1)
   })
 
+  test('resend-failed audit count equals rows actually reset', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
+    const ids: string[] = []
+    for (let i = 0; i < 3; i++) {
+      ids.push(await pendingRow(c, { status: 'failed', attempts: 6, nextAttemptAt: null }))
+    }
+    // While the request runs, another admin re-queues one of the rows and it is sent: after any
+    // read of the failed rows, before the re-queue.
+    let raced = false
+    const reads = new Set<unknown>()
+    const racer: KyselyPlugin = {
+      transformQuery(a) {
+        const node = JSON.stringify(a.node)
+        if (a.node.kind === 'SelectQueryNode' && node.includes('email_outbox')) reads.add(a.queryId)
+        return a.node
+      },
+      async transformResult(a) {
+        if (!raced && reads.has(a.queryId)) {
+          raced = true
+          await c.db
+            .updateTable('emailOutbox')
+            .set({ status: 'sent', sentAt: c.now() })
+            .where('id', '=', must(ids[0]))
+            .execute()
+        }
+        return a.result
+      },
+    }
+    c.advance(1000)
+    const { count } = await resendFailedOutbox(
+      { ...c.deps, db: c.db.withPlugin(racer) },
+      admin.userId,
+    )
+    const requeued = (await c.outbox()).filter(
+      (r) => ids.includes(r.id) && r.status === 'pending' && Number(r.updatedAt) === c.now(),
+    )
+    const audit = await c.db
+      .selectFrom('auditLogs')
+      .select('dataJson')
+      .where('action', '=', 'email.outbox.resend_failed')
+      .execute()
+    expect(audit).toHaveLength(1)
+    expect(count).toBe(requeued.length)
+    expect(JSON.parse(must(audit[0]).dataJson ?? '{}')).toEqual({ count: requeued.length })
+    expect(requeued.length).toBe(raced ? 2 : 3)
+    // the oldest RESEND_FAILED_LIMIT rows only, in order: covered by 'resend all failed …'
+  })
+
   test('mail not delivered within 14 days expires instead of being sent; resend restarts it', async () => {
     const c = await setup()
     const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
@@ -1105,6 +1188,20 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     await c.setEmail({ enabled: false })
     await pendingRow(c, { nextAttemptAt: c.now() - 60 * MIN })
     expect(await healthEmail(c)).toBe('disabled')
+  })
+
+  test('healthz does not report failing while a backlog drains if a send succeeded in the last 10 minutes', async () => {
+    const c = await setup()
+    // a backlog: more due mail than a run sends (D1 sends 10 a minute)
+    for (let i = 0; i < 3; i++) await pendingRow(c)
+    c.advance(9 * MIN)
+    expect(await deliverOutbox(c.deps, { limit: 1 })).toMatchObject({ sent: 1 })
+    c.advance(2 * MIN)
+    // the oldest due row has waited 11 minutes, but mail went out 2 minutes ago: draining
+    expect(await healthEmail(c)).toBe('ok')
+    c.advance(8 * MIN + 1)
+    // nothing sent for more than 10 minutes while mail is overdue: stalled
+    expect(await healthEmail(c)).toBe('failing')
   })
 
   test('healthz: enabled with a secret that cannot be opened means failing', async () => {

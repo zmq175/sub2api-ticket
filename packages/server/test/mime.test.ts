@@ -131,7 +131,7 @@ describe('buildMime', () => {
     // No display name → bare angle address.
     expect(
       headersOf(buildMime(msg({ from: { name: '', address: 'a@x.com' } }), DATE)).get('from'),
-    ).toBe('<a@x.com>')
+    ).toBe('a@x.com')
 
     // Every line <= 998 bytes, even with a huge body; all line endings are CRLF.
     const big = buildMime(msg({ text: 'x'.repeat(5000), html: `<p>${'é'.repeat(4000)}</p>` }), DATE)

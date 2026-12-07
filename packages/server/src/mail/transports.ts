@@ -105,10 +105,28 @@ function resendTransport(deps: AppDeps, apiKey: string, deadlineMs: number): Mai
   }
 }
 
-// Cloudflare Email error codes that retrying cannot fix. Everything else (rate limits, internal
-// errors, network failures, unknown shapes) is transient.
-const CLOUDFLARE_PERMANENT =
-  /^E_(?:SENDER_NOT_VERIFIED|RECIPIENT_[A-Z0-9_]+|HEADER_[A-Z0-9_]+|VALIDATION[A-Z0-9_]*)$/
+// Documented Cloudflare Email error codes that retrying this message cannot fix (the message, its
+// sender or its recipient is refused). Everything else (rate limits, internal errors, setup in
+// progress, network failures, unknown shapes, and any code not listed here, including codes
+// Cloudflare adds later) is transient.
+const CLOUDFLARE_PERMANENT = new Set([
+  'E_VALIDATION_ERROR',
+  'E_FIELD_MISSING',
+  'E_TOO_MANY_RECIPIENTS',
+  'E_TOO_MANY_ATTACHMENTS',
+  'E_CONTENT_TOO_LARGE',
+  'E_SENDER_NOT_VERIFIED',
+  'E_RECIPIENT_NOT_ALLOWED',
+  'E_RECIPIENT_PLAN_RESTRICTED',
+  'E_RECIPIENT_SUPPRESSED',
+  'E_HEADER_NOT_ALLOWED',
+  'E_HEADER_USE_API_FIELD',
+  'E_HEADER_VALUE_INVALID',
+  'E_HEADER_VALUE_TOO_LONG',
+  'E_HEADER_NAME_INVALID',
+  'E_HEADERS_TOO_LARGE',
+  'E_HEADERS_TOO_MANY',
+])
 
 function cloudflareTransport(
   send: (m: CloudflareEmailMessage) => Promise<{ messageId: string }>,
@@ -144,7 +162,7 @@ function cloudflareTransport(
         const c = typeof code === 'string' ? cleanReason(code) : ''
         throw new MailError(
           `cloudflare email failed${c ? ` (${c})` : ''}: ${cleanReason(errorText(e))}`,
-          CLOUDFLARE_PERMANENT.test(c),
+          CLOUDFLARE_PERMANENT.has(c),
         )
       } finally {
         clearTimeout(timer)

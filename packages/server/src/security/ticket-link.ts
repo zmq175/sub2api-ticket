@@ -2,8 +2,11 @@
 //
 // Ticket link code `k` (14-day deep-link access code, exchanged by POST /api/auth/link):
 //   k   = base64url(UTF-8 "{exp36}.{ticketId}.{userId}.{mac}")
-//   mac = base64url(first 16 bytes of HMAC-SHA256(HKDF(secret, 'ticket-link'), "{exp36}.{ticketId}.{userId}"))
+//   mac = base64url(first 16 bytes of HMAC-SHA256(HKDF(secret, 'ticket-link:' + generation),
+//                                                  "{exp36}.{ticketId}.{userId}"))
 //   exp = epoch milliseconds, lower-case base36; valid while now <= exp.
+//   generation = the current link generation (settings `links`, see domain/links.ts): revoking
+//   links raises it, so every code issued before no longer verifies.
 //
 // Unsubscribe token `t` (never expires; List-Unsubscribe URLs and POST /api/unsubscribe):
 //   t   = base64url(UTF-8 "{userId}.{pref}.{mac}")
@@ -33,7 +36,16 @@ const B64U_RE = /^[A-Za-z0-9_-]+$/
 
 const keyCache = new Map<string, Promise<CryptoKey>>()
 
-function hmacKey(secret: string, info: 'ticket-link' | 'unsubscribe'): Promise<CryptoKey> {
+/** HKDF info of the link-code key for a generation. */
+const linkInfo = (generation: number) => `ticket-link:${generation}`
+
+function assertGeneration(generation: number): void {
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw new TypeError('generation must be a non-negative integer')
+  }
+}
+
+function hmacKey(secret: string, info: string): Promise<CryptoKey> {
   const cacheKey = `${info}\0${secret}`
   let k = keyCache.get(cacheKey)
   if (!k) {
@@ -91,12 +103,7 @@ function decodeSegments(token: unknown, n: number): string[] | null {
 
 const encodeText = (s: string) => toB64u(new TextEncoder().encode(s))
 
-async function mac(
-  secret: string,
-  info: 'ticket-link' | 'unsubscribe',
-  data: string,
-  bytes: number,
-): Promise<string> {
+async function mac(secret: string, info: string, data: string, bytes: number): Promise<string> {
   const sig = await crypto.subtle.sign(
     'HMAC',
     await hmacKey(secret, info),
@@ -129,7 +136,7 @@ function getCompareKey(): Promise<CryptoKey> {
  */
 async function macMatches(
   secret: string,
-  info: 'ticket-link' | 'unsubscribe',
+  info: string,
   data: string,
   encodedMac: string,
   bytes: number,
@@ -152,21 +159,32 @@ function assertId(name: string, v: string): void {
 
 export async function signTicketLink(
   secret: string,
-  { ticketId, userId, exp }: { ticketId: string; userId: string; exp: number },
+  {
+    ticketId,
+    userId,
+    exp,
+    generation,
+  }: { ticketId: string; userId: string; exp: number; generation: number },
 ): Promise<string> {
   assertId('ticketId', ticketId)
   assertId('userId', userId)
   if (!Number.isSafeInteger(exp) || exp < 0) throw new TypeError('exp must be epoch milliseconds')
+  assertGeneration(generation)
   const head = `${exp.toString(36)}.${ticketId}.${userId}`
-  return encodeText(`${head}.${await mac(secret, 'ticket-link', head, LINK_MAC_BYTES)}`)
+  return encodeText(`${head}.${await mac(secret, linkInfo(generation), head, LINK_MAC_BYTES)}`)
 }
 
-/** `{ ticketId, userId, exp }` when valid, `'expired'` when authentic but past `exp`, else null. */
+/**
+ * `{ ticketId, userId, exp }` when valid for the current `generation`, `'expired'` when authentic
+ * but past `exp`, else null (a code of an earlier generation is simply invalid).
+ */
 export async function verifyTicketLink(
   secret: string,
   k: string,
   now: number,
+  generation: number,
 ): Promise<{ ticketId: string; userId: string; exp: number } | 'expired' | null> {
+  assertGeneration(generation)
   const parts = decodeSegments(k, 4)
   if (!parts) return null
   const [exp36, ticketId, userId, m] = parts as [string, string, string, string]
@@ -174,7 +192,7 @@ export async function verifyTicketLink(
   const exp = Number.parseInt(exp36, 36)
   if (!Number.isSafeInteger(exp)) return null
   const head = `${exp36}.${ticketId}.${userId}`
-  if (!(await macMatches(secret, 'ticket-link', head, m, LINK_MAC_BYTES))) return null
+  if (!(await macMatches(secret, linkInfo(generation), head, m, LINK_MAC_BYTES))) return null
   return now > exp ? 'expired' : { ticketId, userId, exp }
 }
 
