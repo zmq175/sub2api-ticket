@@ -8,8 +8,9 @@
 // 4. staging SQLite in --tmp-dir: migrate up to the backup's schema, import (orphan repair,
 //    --drop-secrets), migrate the rest of the way, fix the ticket counter, raise the email-link
 //    generation (revokes links issued after the backup);
-// 5. target, in one transaction: empty every exported table (seed rows included), copy staging
-//    over page by page; or write a D1 SQL file instead;
+// 5. target, in one transaction: fail the queued and running backup jobs ("superseded by
+//    restore"), empty every exported table (seed rows included), copy staging over page by page;
+//    or write a D1 SQL file instead (which does the same);
 // 6. attachment objects to storage; 7. the staging directory is always removed.
 import { timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -29,6 +30,7 @@ import {
 } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { CamelCasePlugin, type CompiledQuery, Kysely, SqliteDialect, sql } from 'kysely'
+import { SUPERSEDED_BY_RESTORE } from '../backup/job'
 import { readTablePage } from '../backup/rows'
 import { secretCheck } from '../backup/secret-check'
 import { BACKUP_TABLES, type TableSpec } from '../backup/tables'
@@ -621,10 +623,27 @@ async function replaceTarget(
   staging: Db,
   target: { db: Db; dialect: 'sqlite' | 'postgres' },
   log: (m: string) => void,
+  now: number,
 ): Promise<void> {
   // Seed rows of the target's migrations (ticket counter, default category) go as well.
   const clear = [...EXTRA_CLEARED, ...[...BACKUP_TABLES].reverse().map((s) => s.name)]
   await target.db.transaction().execute(async (trx) => {
+    // A backup still under way would mix pre- and post-restore rows: it fails instead.
+    const superseded = await trx
+      .updateTable('backups')
+      .set({
+        status: 'failed',
+        errorCode: 'STEP_FAILED',
+        error: SUPERSEDED_BY_RESTORE,
+        finishedAt: now,
+        stepStartedAt: null,
+        leaseUntil: null,
+        updatedAt: now,
+      })
+      .where('status', 'in', ['queued', 'running'])
+      .executeTakeFirst()
+    const n = Number(superseded.numUpdatedRows ?? 0)
+    if (n > 0) log(`a backup under way was stopped (${SUPERSEDED_BY_RESTORE})`)
     for (const t of clear) await sql`DELETE FROM ${sql.table(t)}`.execute(trx)
     for (const spec of BACKUP_TABLES) {
       let after: unknown[] | null = null
@@ -757,16 +776,17 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
     const applied = await migrateNode(staging, 'sqlite', dir)
     if (applied.length > 0) log(`migrated the backup forward: ${applied.join(', ')}`)
     await fixTicketCounter(staging)
-    const generation = await bumpLinkGeneration(staging, Date.now())
+    const now = Date.now()
+    const generation = await bumpLinkGeneration(staging, now)
     if (!o.check)
       log(`email links issued before the restore are revoked (generation ${generation})`)
 
     // 5. target data
     if (target) {
       log('replacing the data of the target database')
-      await replaceTarget(staging, target, log)
+      await replaceTarget(staging, target, log, now)
     } else if (o.toD1Sql !== undefined) {
-      const { statements } = await writeD1Sql(staging, o.toD1Sql)
+      const { statements } = await writeD1Sql(staging, o.toD1Sql, now)
       log(`wrote ${statements} statements to ${o.toD1Sql}`)
     }
 

@@ -1,6 +1,7 @@
 // Workers-safe. A restore as SQL statements for `wrangler d1 execute --file`, and a statement
 // splitter; the file itself is written by src/cli/d1-sql.ts.
 import type { Db } from '../db/schema'
+import { SUPERSEDED_BY_RESTORE } from './job'
 import { readTablePage } from './rows'
 import { BACKUP_TABLES, type TableSpec } from './tables'
 
@@ -91,9 +92,10 @@ export function rowStatements(spec: TableSpec, row: Record<string, unknown>): st
 /**
  * Every statement of a D1 restore of `staging` (no trailing semicolons): defer foreign keys, empty
  * the exported tables (and rate_limits, ticket_presence) in reverse order, insert every row in write
- * order, then raise the ticket counter to the highest ticket number.
+ * order, raise the ticket counter to the highest ticket number, then fail the backup jobs still
+ * queued or running at `now` (SUPERSEDED_BY_RESTORE).
  */
-export async function* d1SqlStatements(staging: Db): AsyncGenerator<string> {
+export async function* d1SqlStatements(staging: Db, now: number): AsyncGenerator<string> {
   yield 'PRAGMA defer_foreign_keys = true'
   for (const t of D1_EXTRA_DELETES) yield `DELETE FROM ${ident(t)}`
   for (const spec of [...BACKUP_TABLES].reverse()) yield `DELETE FROM ${ident(spec.name)}`
@@ -106,6 +108,8 @@ export async function* d1SqlStatements(staging: Db): AsyncGenerator<string> {
     } while (after !== null)
   }
   yield `UPDATE "counters" SET "value" = MAX("value", COALESCE((SELECT MAX("number") FROM "tickets"), 0)) WHERE "name" = 'ticket_number'`
+  if (!Number.isSafeInteger(now)) throw new Error('d1 sql: bad time')
+  yield `UPDATE "backups" SET "status" = 'failed', "error_code" = 'STEP_FAILED', "error" = ${quote(SUPERSEDED_BY_RESTORE)}, "finished_at" = ${now}, "step_started_at" = NULL, "lease_until" = NULL, "updated_at" = ${now} WHERE "status" IN ('queued', 'running')`
 }
 
 /**

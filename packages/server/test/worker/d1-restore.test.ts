@@ -50,7 +50,18 @@ describe('seed archive → D1 → Workers backup', () => {
     for (const s of statements) {
       expect(enc.encode(s).byteLength).toBeLessThanOrEqual(D1_STATEMENT_MAX_BYTES)
     }
+    // a Workers backup under way when the restore runs: the import fails it
+    await env.DB.prepare(
+      `INSERT INTO backups (id, status, trigger, created_at, app_version, state_json, slice_rows,
+        lease_until, updated_at) VALUES ('0190f000-0000-7000-8000-0000000000a1', 'running',
+        'manual', 1, '0.0.0', 'null', 2000, 2, 1)`,
+    ).run()
     await env.DB.batch(statements.map((s) => env.DB.prepare(s)))
+    expect(
+      await env.DB.prepare(
+        "SELECT status, error, lease_until FROM backups WHERE id = '0190f000-0000-7000-8000-0000000000a1'",
+      ).first(),
+    ).toEqual({ status: 'failed', error: 'superseded by restore', lease_until: null })
 
     const seed = inject('seedCanonical')
     expect(seed.tickets?.length).toBeGreaterThan(1)

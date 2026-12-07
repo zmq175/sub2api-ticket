@@ -49,11 +49,13 @@ async function source(): Promise<Db> {
   return db
 }
 
+const NOW = 1_700_000_123_456
+
 describe('writeD1Sql', () => {
   test('statement layout, size limit, appends, and an exact replay', async () => {
     const db = await source()
     const out = join(mkdtempSync(join(tmpdir(), 'st-d1sql-')), 'restore.sql')
-    const { statements } = await writeD1Sql(db, out)
+    const { statements } = await writeD1Sql(db, out, NOW)
     const text = readFileSync(out, 'utf8')
     const stmts = splitSqlStatements(text)
     expect(stmts).toHaveLength(statements)
@@ -69,7 +71,11 @@ describe('writeD1Sql', () => {
       'rate_limits',
       ...BACKUP_TABLES.map((t) => t.name).reverse(),
     ])
-    expect(stmts.at(-1)).toMatch(/^UPDATE "counters"/)
+    expect(stmts.at(-2)).toMatch(/^UPDATE "counters"/)
+    // the backup jobs under way at the restore fail (a later step would mix both states)
+    expect(stmts.at(-1)).toBe(
+      `UPDATE "backups" SET "status" = 'failed', "error_code" = 'STEP_FAILED', "error" = 'superseded by restore', "finished_at" = ${NOW}, "step_started_at" = NULL, "lease_until" = NULL, "updated_at" = ${NOW} WHERE "status" IN ('queued', 'running')`,
+    )
 
     // the 150 KB value: one INSERT with '' plus at least two appends
     const big = stmts.filter((s) => s.includes(`"id" = 'big-m'`) && s.includes('||'))
@@ -86,11 +92,20 @@ describe('writeD1Sql', () => {
     })
     try {
       await migrateNode(replay, 'sqlite', migrationsDir('sqlite'))
+      raw.exec(`INSERT INTO backups (id, status, trigger, created_at, app_version, state_json,
+        slice_rows, lease_until, updated_at) VALUES ('j-run', 'running', 'manual', 1, '0.0.0',
+        'null', 2000, 2, 1), ('j-done', 'done', 'manual', 1, '0.0.0', 'null', 2000, NULL, 1)`)
       raw.pragma('foreign_keys = ON')
       raw.exec('BEGIN')
       for (const s of stmts) raw.exec(s)
       raw.exec('COMMIT')
       expect(await canonicalDump(replay)).toEqual(await canonicalDump(db))
+      expect(
+        raw.prepare('SELECT id, status, error, finished_at AS f FROM backups ORDER BY id').all(),
+      ).toEqual([
+        { id: 'j-done', status: 'done', error: null, f: null },
+        { id: 'j-run', status: 'failed', error: 'superseded by restore', f: NOW },
+      ])
       const m = raw.prepare(`SELECT body FROM messages WHERE id = 'big-m'`).get() as {
         body: string
       }

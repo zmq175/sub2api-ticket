@@ -718,6 +718,50 @@ describe('restore (sqlite)', () => {
     ])
   })
 
+  test('a backup queued or running in the target fails as "superseded by restore", in the same transaction', async () => {
+    const file = await base()
+    const { db } = await occupiedTarget()
+    const job = (id: string, status: string) =>
+      sql`INSERT INTO backups (id, status, trigger, created_at, app_version, state_json,
+        slice_rows, lease_until, step_started_at, updated_at) VALUES (${id}, ${status}, 'manual',
+        ${T}, '0.0.0', 'null', 2000, ${T + 1}, ${T + 1}, ${T})`.execute(db)
+    await job('0190b000-0000-7000-8000-0000000000a1', 'running')
+    await job('0190b000-0000-7000-8000-0000000000a2', 'done')
+    // a failing copy rolls the whole transaction back: the job is untouched
+    const failing = restoreWith(file, {
+      target: { db: db.withPlugin(failingInsert('messages', 1)), dialect: 'sqlite' },
+      force: true,
+    })
+    await expect(failing.run).rejects.toThrow()
+    const rows = () =>
+      db
+        .selectFrom('backups')
+        .select(['id', 'status', 'errorCode', 'error', 'leaseUntil'])
+        .orderBy('id')
+        .execute()
+    expect((await rows()).map((r) => r.status)).toEqual(['running', 'done'])
+
+    const { run, logs } = restoreWith(file, { target: { db, dialect: 'sqlite' }, force: true })
+    expect((await run).ok).toBe(true)
+    expect(await rows()).toEqual([
+      {
+        id: '0190b000-0000-7000-8000-0000000000a1',
+        status: 'failed',
+        errorCode: 'STEP_FAILED',
+        error: 'superseded by restore',
+        leaseUntil: null,
+      },
+      {
+        id: '0190b000-0000-7000-8000-0000000000a2',
+        status: 'done',
+        errorCode: null,
+        error: null,
+        leaseUntil: T + 1,
+      },
+    ])
+    expect(logs.join('\n')).toMatch(/superseded by restore/)
+  })
+
   test('different APP_SECRET → exit 4; --drop-secrets clears every sealed value', async () => {
     const file = await base()
     const env = { APP_SECRET: OTHER_SECRET }

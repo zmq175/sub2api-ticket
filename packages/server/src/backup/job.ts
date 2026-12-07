@@ -75,6 +75,11 @@ export const BACKUP_DELETE_SEGMENTS_PER_TICK = 200
  * active job, and when a later job finishes.
  */
 export const FAILED_BACKUP_TTL_MS = 7 * 86_400_000
+/**
+ * A restore fails the queued and running jobs (STEP_FAILED with this error): a job that went on
+ * after it would mix rows from before and after the restore into one archive.
+ */
+export const SUPERSEDED_BY_RESTORE = 'superseded by restore'
 /** A scheduled backup starts only this long after its time; a missed window waits a day. */
 export const BACKUP_SCHEDULE_WINDOW_MS = 2 * 3_600_000
 
