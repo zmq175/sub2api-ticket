@@ -1,10 +1,11 @@
 // Workers-safe test fixture (Kysely + WebCrypto only). The data set of the cross-platform round trip
 // (test/roundtrip.test.ts, test/worker/d1-restore.test.ts, scripts/cloudflare/selftest-local.sh):
 // deterministic, the same on SQLite, PostgreSQL and D1, and shaped to hit the awkward parts of every
-// path: Chinese and emoji text, quotes, `;` + newline inside strings (statement splitters), NULLs,
-// sealed secrets, the `links` row (restore raises its generation), one value far above the D1
-// statement limit (split into UPDATE appends at code point boundaries) and one row whose values are
-// each below the limit but together above it.
+// path, with a non-trivial row in every table: Chinese and emoji text (attachment file name,
+// category, template, JSON columns), quotes, `;` + newline inside strings (statement splitters),
+// NULLs, sealed secrets, the `links` row (restore raises its generation), one value far above the
+// D1 statement limit (split into UPDATE appends at code point boundaries) and one row whose values
+// are each below the limit but together above it.
 import { TICKET_STATUSES } from '@sub2api-ticket/shared'
 import type { Db } from '../../src/db/schema'
 import { sealSecret } from '../../src/security/secret-box'
@@ -179,6 +180,75 @@ export async function seedDataset(db: Db, secret: string): Promise<void> {
       targetId: 'rt-t-open',
       dataJson: '{"note":"it\'s ;\\n done"}',
       createdAt: t + 2,
+    })
+    .execute()
+
+  await db
+    .insertInto('categories')
+    .values({
+      id: 'rt-cat',
+      nameZh: '账单 💳',
+      nameEn: "Billing & 'refunds'",
+      descriptionZh: '充值、退款；\n发票',
+      descriptionEn: null,
+      sort: 7,
+      active: 0,
+      createdAt: t,
+      updatedAt: t + 1,
+      defaultAssigneeId: 'rt-u0',
+    })
+    .execute()
+  await db
+    .insertInto('attachments')
+    .values({
+      id: 'rt-a',
+      uploaderId: 'rt-u1',
+      ticketId: 'rt-t-open',
+      messageId: 'rt-m-odd',
+      storageKey: 'att/2023/11/00000000-0000-7000-8000-00000000000b',
+      mime: 'application/pdf',
+      size: 123_456,
+      width: null,
+      height: null,
+      filename: "报告 📎 it's; final.pdf",
+      createdAt: t,
+      linkedAt: t + 1,
+    })
+    .execute()
+  await db
+    .insertInto('notificationPrefs')
+    .values({
+      userId: 'rt-u0',
+      prefsJson: JSON.stringify({
+        email: { reply: true, status: false, assigned: true },
+        digest: 'daily',
+        note: '通知 🔔 "quiet"',
+      }),
+      updatedAt: t,
+    })
+    .execute()
+  await db
+    .insertInto('notificationEvents')
+    .values({
+      id: 'rt-ne',
+      ticketId: 'rt-t-open',
+      recipientId: 'rt-u1',
+      kind: 'reply',
+      actorId: 'rt-u0',
+      messageId: 'rt-m-odd',
+      payloadJson: JSON.stringify({ subject: '工单 🎫', excerpt: ODD_TEXT, n: 3 }),
+      createdAt: t + 3,
+      outboxId: 'rt-eo-big',
+    })
+    .execute()
+  await db
+    .insertInto('emailTemplates')
+    .values({
+      kind: 'reply',
+      locale: 'zh',
+      subject: '回复：{{subject}} 🎫',
+      body: '{{name}}，你好：\n\n> {{excerpt}}\n\n"客服" it\'s; done',
+      updatedAt: t,
     })
     .execute()
 

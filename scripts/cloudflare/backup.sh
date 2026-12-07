@@ -67,6 +67,11 @@ trap 'rm -rf "$work"' EXIT
 
 echo "== exporting $db ($target); D1 blocks other requests to it until the export ends" >&2
 "${wrangler[@]}" d1 export "$db" "$target" --config "$config" --output "$work/export.sql"
+# wrangler exits 0 when its confirmation prompt is declined: no export, no backup.
+if [ ! -s "$work/export.sql" ]; then
+  echo "error: wrangler d1 export wrote no data (was the export declined?); no backup was written." >&2
+  exit 1
+fi
 
 echo "== writing $out" >&2
 "${cli[@]}" backup --out "$out" --from-d1-export "$work/export.sql" ${with[@]+"${with[@]}"}

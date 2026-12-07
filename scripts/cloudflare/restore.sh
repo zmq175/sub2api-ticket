@@ -17,17 +17,20 @@
 #                       STORAGE_DRIVER the attachments are skipped (with a warning)
 # Relative paths are relative to the current directory (defaults: the repository root).
 #
-# Order of work:
-#   0. the command line checks the whole backup and APP_SECRET (`restore --check`); D1 is untouched
-#      when this fails (exit 3: damaged or too new, exit 4: other APP_SECRET);
-#   1. `wrangler d1 migrations apply`;
-#   2. the database's newest migration must be the command line's: otherwise exit 1 (deploy the
-#      same version first);
-#   3. a database with users or tickets is refused without --force (exit 2);
+# Order of work (nothing in D1 changes before step 4):
+#   0. the command line checks the whole backup and APP_SECRET (`restore --check`); exit 3: damaged
+#      or too new, exit 4: other APP_SECRET;
+#   1. schema: a D1 whose newest migration is newer than the command line's is refused (exit 1:
+#      use the command line of the deployed version); a D1 without migrations is new;
+#   2. a database with users or tickets is refused without --force (exit 2); missing tables: empty;
+#   3. `wrangler d1 migrations apply` (read-only above this line), then the newest migration must
+#      be the command line's: otherwise exit 1 (deploy the same version first);
 #   4. --remote: the current D1 Time Travel bookmark is printed and saved to
 #      restore-bookmark-<time>.txt (--local has no Time Travel: skipped with a notice);
 #   5. `restore --to-d1-sql` (which also restores attachments when STORAGE_DRIVER is set), then
-#      `wrangler d1 execute --file`.
+#      `wrangler d1 execute --file`;
+#   6. the import must have landed: users and tickets as counted by step 0, and a new `links`
+#      generation (wrangler exits 0 when its "Ok to proceed?" prompt is declined).
 # There is no automatic rollback: a failed import can leave the database half imported. The script
 # then exits non-zero and prints the `wrangler d1 time-travel restore` command that returns the
 # database to the bookmark of step 4. It never runs that command itself.
@@ -94,11 +97,48 @@ json_field() {
     })' "$1"
 }
 
-# d1_value <sql> <column>: one value of the first row of a query.
+# d1_value <sql> <column>: one value of the first row of a query (exit 1 if there is none).
 d1_value() {
   local out
   out=$("${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --json --command "$1")
   json_field "0.results.0.$2" <<<"$out"
+}
+
+# has_tables <name>...: whether all these tables exist (a new D1 has none of them). A failed
+# query exits the script: it must never pass for a new database.
+has_tables() {
+  local list n
+  list=$(printf "'%s'," "$@")
+  if ! n=$(d1_value "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${list%,})" n); then
+    echo "error: could not read the D1 database $db ($target)" >&2
+    exit 1
+  fi
+  [ "$n" = "$#" ]
+}
+
+# users + tickets, as stored now (0 when the tables do not exist yet).
+row_count() {
+  if has_tables users tickets; then
+    d1_value "SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM tickets) AS n" n
+  else
+    echo 0
+  fi
+}
+
+# newest_migration: the newest applied migration ('' for a new database).
+newest_migration() {
+  if has_tables d1_migrations; then
+    d1_value "SELECT COALESCE(MAX(name), '') AS name FROM d1_migrations" name
+  fi
+}
+
+# links_generation: the stored email-link generation ('' when there is none).
+links_generation() {
+  local v
+  if has_tables settings; then
+    v=$(d1_value "SELECT COALESCE((SELECT value_json FROM settings WHERE key = 'links'), '{}') AS v" v)
+    json_field generation <<<"$v" || true
+  fi
 }
 
 work=$(mktemp -d)
@@ -107,31 +147,42 @@ trap 'rm -rf "$work"' EXIT
 echo "== 0. checking the backup and APP_SECRET" >&2
 report=$("${cli[@]}" restore "$archive" --check ${drop[@]+"${drop[@]}"})
 expected=$(json_field targetMigration <<<"$report")
+want_rows=$(($(json_field tables.users.rows <<<"$report") + $(json_field tables.tickets.rows <<<"$report")))
 
-echo "== 1. applying the D1 migrations ($db $target)" >&2
+echo "== 1. checking the D1 schema ($db $target)" >&2
+latest=$(newest_migration)
+# Migration names start with their 4-digit number. Behind is fine (step 3 migrates); ahead, or the
+# same number under another name, is a schema this command line does not know.
+if [ -n "$latest" ] && { [ "$((10#${latest:0:4}))" -gt "$((10#${expected:0:4}))" ] ||
+  { [ "${latest:0:4}" = "${expected:0:4}" ] && [ "$latest" != "$expected" ]; }; }; then
+  echo "error: the D1 database is at migration '$latest', this command line at '$expected'." >&2
+  echo "Use the command line of the deployed version. Nothing was changed." >&2
+  exit 1
+fi
+
+echo "== 2. checking that the database is empty" >&2
+rows=$(row_count)
+if [ "$rows" != 0 ] && [ "$force" != 1 ]; then
+  echo "error: the D1 database already has $rows users and tickets; add --force to replace everything in it. Nothing was changed." >&2
+  exit 2
+fi
+
+echo "== 3. applying the D1 migrations" >&2
 "${wrangler[@]}" d1 migrations apply "$db" "$target" --config "$config"
-
-echo "== 2. checking the D1 schema" >&2
-latest=$(d1_value "SELECT name FROM d1_migrations ORDER BY name DESC LIMIT 1" name || true)
+latest=$(newest_migration)
 if [ "$latest" != "$expected" ]; then
-  echo "error: the D1 database is at migration '${latest:-none}', this command line at '$expected'." >&2
+  echo "error: after its migrations the D1 database is at '${latest:-none}', this command line at '$expected'." >&2
   echo "Deploy the same version as this command line first (or use the command line of the deployed version)." >&2
   exit 1
 fi
 
-echo "== 3. checking that the database is empty" >&2
-rows=$(d1_value "SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM tickets) AS n" n)
-if [ "$rows" != 0 ] && [ "$force" != 1 ]; then
-  echo "error: the D1 database already has $rows users and tickets; add --force to replace everything in it." >&2
-  exit 2
-fi
-
 bookmark=''
+rollback=''
 if [ "$target" = --remote ]; then
   echo "== 4. recording a D1 Time Travel bookmark" >&2
   info=$("${wrangler[@]}" d1 time-travel info "$db" --config "$config" --json)
   bookmark=$(json_field bookmark <<<"$info")
-  rollback="wrangler d1 time-travel restore $db --bookmark=$bookmark --config $config"
+  rollback=$(printf 'wrangler d1 time-travel restore %q --bookmark=%q --config %q' "$db" "$bookmark" "$config")
   file="restore-bookmark-$(date -u +%Y%m%d-%H%M%S).txt"
   printf '%s\n# before restoring %s; to return to it:\n# %s\n' "$bookmark" "$archive" "$rollback" >"$file"
   echo "bookmark before the import: $bookmark (saved to $file)" >&2
@@ -139,12 +190,10 @@ else
   echo "== 4. D1_TARGET=--local has no Time Travel: no bookmark is recorded" >&2
 fi
 
-echo "== 5. importing" >&2
-sql="$work/restore.sql"
-"${cli[@]}" restore "$archive" --to-d1-sql "$sql" ${drop[@]+"${drop[@]}"}
-if ! "${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --file "$sql"; then
-  echo "error: the import failed; the D1 database may be left half imported." >&2
-  if [ -n "$bookmark" ]; then
+# import_failed <reason>: the database may be half imported (or untouched); never rolls back itself.
+import_failed() {
+  echo "error: $1; the D1 database may be left half imported." >&2
+  if [ -n "$rollback" ]; then
     echo "Check the situation; to return the database to the moment before the import, run:" >&2
     echo "  $rollback" >&2
     echo "(this script never runs it for you)" >&2
@@ -152,5 +201,23 @@ if ! "${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --file "$sql
     echo "Fix the cause and run this script again with --force." >&2
   fi
   exit 1
+}
+
+echo "== 5. importing" >&2
+sql="$work/restore.sql"
+"${cli[@]}" restore "$archive" --to-d1-sql "$sql" ${drop[@]+"${drop[@]}"}
+generation_before=$(links_generation)
+if ! "${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --file "$sql"; then
+  import_failed "the import failed"
+fi
+
+echo "== 6. checking the import" >&2
+rows=$(row_count) || import_failed "the database could not be read after the import"
+generation_after=$(links_generation)
+if [ "$rows" != "$want_rows" ]; then
+  import_failed "after the import the database has $rows users and tickets, the backup $want_rows (was the import declined?)"
+fi
+if [ -z "$generation_after" ] || [ "$generation_after" = "$generation_before" ]; then
+  import_failed "the email-link generation did not change (${generation_before:-none} -> ${generation_after:-none}; was the import declined?)"
 fi
 echo "restored $archive into $db ($target)" >&2

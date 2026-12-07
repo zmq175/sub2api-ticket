@@ -4,11 +4,15 @@
 # `pnpm install`; it builds the command line and its test helper itself (no web build needed).
 #
 #   seed data set (test/fixtures/seed-dataset.ts) → SQLite → `sub2api-ticket backup`
-#   → restore.sh into the local D1 (wrong APP_SECRET: exit 4 before D1 is touched; again without
-#     --force: exit 2; with --force: replaced) → backup.sh (d1 export + backup --from-d1-export)
+#   → restore.sh into the local D1: wrong APP_SECRET: exit 4 before D1 is touched; empty D1: ok;
+#     again without --force: exit 2, D1 unchanged; with --force: replaced
+#   → a declined import (a wrapper wrangler that exits 0 doing nothing) is caught: exit 1
+#   → backup.sh (d1 export + backup --from-d1-export); a declined export is caught: exit 1
 #   → `restore --check`: exit 0 and the report's row counts equal the seed's
 #   → restore into SQLite: the same data as the seed (links row aside, its generation raised)
-#   and restore.sh refuses a D1 whose schema is older than the command line (exit 1).
+#   → restore.sh refusals that leave D1 unchanged (d1_migrations compared before and after):
+#     a non-empty D1 behind the command line without --force (exit 2, nothing migrated) and a D1
+#     ahead of it (exit 1); and a deployment whose migrations end before the command line's (exit 1).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -59,10 +63,54 @@ DB_DRIVER=sqlite SQLITE_PATH="$work/seed.db" "${cli[@]}" backup --out "$work/see
 wrangler_dir "$work/d1" "$server/migrations"
 export WRANGLER_CONFIG="$work/d1/wrangler.jsonc"
 
+real_wrangler="$server/node_modules/.bin/wrangler"
+# d1 <config> <sql>: one query on a local D1 (JSON on stdout).
+d1() { "$real_wrangler" d1 execute DB --local --config "$1" --json --command "$2" 2>/dev/null; }
+# rows_of <config> <sql>: the result rows as one JSON line.
+rows_of() {
+  d1 "$1" "$2" |
+    node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.stdout.write(JSON.stringify(JSON.parse(s)[0].results)))'
+}
+migrations_of() { rows_of "$1" "SELECT name FROM d1_migrations ORDER BY id"; }
+users_of() { rows_of "$1" "SELECT id FROM users ORDER BY id"; }
+
+# Copies of the scripts outside the checkout, so they take `wrangler` from PATH: a wrapper that
+# behaves like a declined "Ok to proceed?" prompt (wrangler 4.171 then exits 0 having done nothing)
+# for `d1 export` and `d1 execute --file`, and runs the real wrangler otherwise.
+mkdir -p "$work/declined/scripts" "$work/declined/bin"
+cp -R "$scripts" "$work/declined/scripts/cloudflare"
+cat >"$work/declined/bin/wrangler" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-} ${2:-}" = "d1 export" ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --output ]; then : >"$2"; fi
+    shift
+  done
+  echo "(test wrangler: export declined)" >&2
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = "d1 execute" ]; then
+  for a in "$@"; do
+    if [ "$a" = --file ]; then
+      echo "(test wrangler: import declined)" >&2
+      exit 0
+    fi
+  done
+fi
+exec "$REAL_WRANGLER" "$@"
+EOF
+chmod +x "$work/declined/bin/wrangler"
+declined() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" "$@"; }
+
 step "restore.sh with another APP_SECRET: exit 4, D1 untouched"
 APP_SECRET=another-secret-another-secret-0123456789 \
   expect_exit 4 bash "$scripts/restore.sh" "$work/seed.tar.gz"
 if [ -e "$work/d1/.wrangler" ]; then fail "restore.sh touched D1 before checking APP_SECRET"; fi
+
+step "restore.sh with a declined import into an empty D1: exit 1"
+expect_exit 1 declined bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" 2>"$work/err"
+grep -q 'has 0 users and tickets, the backup' "$work/err" || fail "no row-count error: $(cat "$work/err")"
 
 step "restore.sh into an empty local D1"
 bookmarks() { find . -maxdepth 1 -name 'restore-bookmark-*.txt' | wc -l; }
@@ -76,11 +124,20 @@ expect_exit 2 bash "$scripts/restore.sh" "$work/seed.tar.gz"
 step "restore.sh --force"
 expect_exit 0 bash "$scripts/restore.sh" "$work/seed.tar.gz" --force >/dev/null
 
+step "restore.sh --force with a declined import over the same data: exit 1 (links generation)"
+expect_exit 1 declined bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force 2>"$work/err"
+grep -q 'email-link generation did not change' "$work/err" || fail "no generation error: $(cat "$work/err")"
+
 step "backup.sh"
 expect_exit 0 bash "$scripts/backup.sh" "$work/d1.tar.gz" >/dev/null
 dialect=$(tar -xzf "$work/d1.tar.gz" -O manifest.json |
   node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.stdout.write(JSON.parse(s).source.dialect))')
 if [ "$dialect" != d1 ]; then fail "backup.sh wrote source.dialect '$dialect', not d1"; fi
+
+step "backup.sh with a declined export: exit 1, no backup"
+expect_exit 1 declined bash "$work/declined/scripts/cloudflare/backup.sh" "$work/declined.tar.gz" 2>"$work/err"
+grep -q 'wrote no data' "$work/err" || fail "no export error: $(cat "$work/err")"
+if [ -e "$work/declined.tar.gz" ]; then fail "backup.sh wrote a backup from an empty export"; fi
 
 step "restore --check of the D1 backup; row counts equal the seed's"
 "${cli[@]}" restore "$work/d1.tar.gz" --check >"$work/report.json"
@@ -90,15 +147,34 @@ step "restore of the D1 backup into SQLite equals the seed"
 DB_DRIVER=sqlite SQLITE_PATH="$work/restored.db" "${cli[@]}" restore "$work/d1.tar.gz" >/dev/null
 node "$tool" compare "$work/seed.db" "$work/restored.db"
 
-step "restore.sh refuses a D1 at an older schema than the command line: exit 1"
-mkdir "$work/old-migrations"
-for f in "$server"/migrations/sqlite/*.sql; do cp "$f" "$work/old-migrations/"; done
-newest=$(find "$work/old-migrations" -name '*.sql' | sort | tail -n 1)
+step "restore.sh with a deployment whose migrations end before the command line's: exit 1"
+mkdir -p "$work/old-migrations/sqlite"
+for f in "$server"/migrations/sqlite/*.sql; do cp "$f" "$work/old-migrations/sqlite/"; done
+newest=$(find "$work/old-migrations/sqlite" -name '*.sql' | sort | tail -n 1)
 rm "$newest"
-mkdir "$work/old-migrations-root"
-ln -s "$work/old-migrations" "$work/old-migrations-root/sqlite"
-wrangler_dir "$work/d1-old" "$work/old-migrations-root"
-WRANGLER_CONFIG="$work/d1-old/wrangler.jsonc" \
-  expect_exit 1 bash "$scripts/restore.sh" "$work/seed.tar.gz"
+wrangler_dir "$work/d1-old" "$work/old-migrations"
+old="$work/d1-old/wrangler.jsonc"
+WRANGLER_CONFIG="$old" expect_exit 1 bash "$scripts/restore.sh" "$work/seed.tar.gz" 2>"$work/err"
+grep -q 'after its migrations the D1 database is at' "$work/err" || fail "no schema error: $(cat "$work/err")"
+
+step "restore.sh on a non-empty D1 behind the command line, without --force: exit 2, nothing migrated"
+d1 "$old" "INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status,
+  created_at, updated_at) VALUES ('old-u', 1, 'old@x.com', 'old', 'user', 'active', 1, 1)" >/dev/null
+# the deployment is now the command line's version: its migrations directory has them all
+rm "$work/d1-old/migrations"
+ln -s "$server/migrations" "$work/d1-old/migrations"
+before=$(migrations_of "$old")
+WRANGLER_CONFIG="$old" expect_exit 2 bash "$scripts/restore.sh" "$work/seed.tar.gz"
+if [ "$(migrations_of "$old")" != "$before" ]; then fail "restore.sh migrated D1 before refusing it"; fi
+if [ "$(users_of "$old")" != '[{"id":"old-u"}]' ]; then fail "restore.sh changed the refused D1"; fi
+
+step "restore.sh --force on a D1 ahead of the command line: exit 1, D1 unchanged"
+d1 "$WRANGLER_CONFIG" "INSERT INTO d1_migrations (name) VALUES ('9999_future.sql')" >/dev/null
+before="$(migrations_of "$WRANGLER_CONFIG") $(users_of "$WRANGLER_CONFIG")"
+expect_exit 1 bash "$scripts/restore.sh" "$work/seed.tar.gz" --force 2>"$work/err"
+grep -q "at migration '9999_future.sql'" "$work/err" || fail "no ahead error: $(cat "$work/err")"
+if [ "$(migrations_of "$WRANGLER_CONFIG") $(users_of "$WRANGLER_CONFIG")" != "$before" ]; then
+  fail "restore.sh changed a D1 that is ahead of it"
+fi
 
 step "passed"
