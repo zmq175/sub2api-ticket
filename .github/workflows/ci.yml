@@ -151,6 +151,8 @@ jobs:
           retention-days: 7
   docker:
     runs-on: ubuntu-latest
+    # arm64 is built under QEMU; never let a hung build hold a runner for the 6 h default.
+    timeout-minutes: 45
     env:
       SUB2API_BASE_URL: https://sub2api.example.com
       PUBLIC_URL: http://localhost:8080

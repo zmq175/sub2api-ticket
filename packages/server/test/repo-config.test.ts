@@ -29,7 +29,12 @@ const workflowFiles = readdirSync(workflowDir).filter((f) => /\.ya?ml$/.test(f))
 const workflowText = (f: string) => readFileSync(join(workflowDir, f), 'utf8')
 const workflow = (f: string) => parse(workflowText(f)) as Workflow
 const steps = (wf: Workflow) => Object.values(wf.jobs).flatMap((j) => j.steps ?? [])
-const pushes = (s: Step) => s.with?.push === true || s.with?.push === 'true'
+/** A step that would publish an image: push input, registry/push outputs, or a CLI --push. */
+const pushes = (s: Step) =>
+  s.with?.push === true ||
+  s.with?.push === 'true' ||
+  /push=true|type=registry/.test(String(s.with?.outputs ?? '')) ||
+  /(^|\s)--push(\s|=|$)/m.test(s.run ?? '')
 
 const ci = workflow('ci.yml')
 
@@ -72,9 +77,13 @@ describe('ci.yml', () => {
     ])
   })
 
+  test('docker job: bounded runtime (arm64 builds run under QEMU)', () => {
+    expect((ci.jobs.docker as Job & { 'timeout-minutes'?: number })['timeout-minutes']).toBe(45)
+  })
+
   test('docker job: image --version check is gated on the CLI wrapper existing', () => {
     const v = (ci.jobs.docker?.steps ?? []).find((s) => s.run?.includes('sub2api-ticket --version'))
-    expect(v?.if).toContain("hashFiles('packages/server/bin/sub2api-ticket')")
+    expect(v?.if).toBe("hashFiles('packages/server/bin/sub2api-ticket') != ''")
     expect(v?.run).toContain(`${IMAGE_REPO}:ci`)
   })
 
@@ -84,11 +93,11 @@ describe('ci.yml', () => {
     expect(all[0]?.uses).toMatch(/^actions\/checkout@/)
     const [gate, ...gated] = rest
     expect(gate?.id).toBe('gate')
-    expect(gate?.if).toContain("hashFiles('packages/server/test/roundtrip.test.ts')")
+    expect(gate?.if).toBe("hashFiles('packages/server/test/roundtrip.test.ts') != ''")
     expect(gate?.run).toContain('run=true')
     expect(gate?.run).toContain('$GITHUB_OUTPUT')
     expect(gated.length).toBeGreaterThan(0)
-    for (const s of gated) expect(s.if).toContain("steps.gate.outputs.run == 'true'")
+    for (const s of gated) expect(s.if).toBe("steps.gate.outputs.run == 'true'")
     const runs = gated.map((s) => s.run ?? '').join('\n')
     expect(runs).toContain('pnpm --filter @sub2api-ticket/server build')
     expect(runs).toContain('vitest run test/roundtrip.test.ts')
@@ -104,7 +113,7 @@ describe('ci.yml', () => {
       /renovate@\d+ -- renovate-config-validator --strict --no-global renovate\.json/,
     )
     const docs = meta.find((s) => s.run?.includes('scripts/check-docs.mjs'))
-    expect(docs?.if).toContain("hashFiles('scripts/check-docs.mjs')")
+    expect(docs?.if).toBe("hashFiles('scripts/check-docs.mjs') != ''")
   })
 })
 
@@ -119,7 +128,7 @@ describe('all workflows', () => {
   })
 
   test.each(workflowFiles.filter((f) => f !== 'release.yml'))(
-    '%s: no push: true and no packages: write outside release.yml',
+    '%s: no pushing step and no packages: write outside release.yml',
     (f) => {
       for (const s of steps(workflow(f))) expect(pushes(s)).toBe(false)
       expect(workflowText(f)).not.toMatch(/packages:\s*write/)
@@ -136,7 +145,7 @@ describe.skipIf(!hasRelease)('release.yml', () => {
     expect(release().on).toEqual({ push: { tags: ['v*'] } })
   })
 
-  test('every push: true step is guarded by a tag-ref condition', () => {
+  test('every pushing step (push: true, registry outputs, --push) is guarded by a tag-ref condition', () => {
     const pushing = steps(release()).filter(pushes)
     expect(pushing.length).toBeGreaterThan(0)
     for (const s of pushing) expect(s.if).toContain("startsWith(github.ref, 'refs/tags/v')")
@@ -206,6 +215,28 @@ describe('renovate.json', () => {
     expect(config().packageRules[cf]?.groupName).toBeTruthy()
     expect(config().packageRules[vt]?.groupName).toBeTruthy()
     expect(config().packageRules[vt]?.groupName).not.toBe(config().packageRules[cf]?.groupName)
+  })
+
+  test('custom managers track the actionlint image and renovate CLI pins in ci.yml', () => {
+    const managers = (
+      config() as Renovate & {
+        customManagers?: { matchStrings: string[]; datasourceTemplate: string }[]
+      }
+    ).customManagers
+    const ciText = workflowText('ci.yml')
+    const found = (managers ?? []).flatMap((m) =>
+      m.matchStrings.flatMap((re) =>
+        [...ciText.matchAll(new RegExp(re, 'g'))].map(
+          (x) => `${m.datasourceTemplate}:${x.groups?.depName}@${x.groups?.currentValue}`,
+        ),
+      ),
+    )
+    expect(found).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^docker:rhysd\/actionlint@\d+\.\d+\.\d+$/),
+        expect.stringMatching(/^npm:renovate@\d+$/),
+      ]),
+    )
   })
 
   test('docker node image stays on Node 24 (< 25)', () => {

@@ -2,7 +2,9 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "minimumReleaseAge": "3 days",
-  "lockFileMaintenance": { "enabled": true },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "description": "Cloudflare toolchain moves together (wrangler, workers types, ...)",
@@ -19,6 +21,22 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["node"],
       "allowedVersions": "<25"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "actionlint image run with `docker run` in the CI meta job",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["(?<depName>rhysd/actionlint):(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "renovate CLI (config validator) run with npx in the CI meta job",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["--package (?<depName>renovate)@(?<currentValue>\\d+)\\b"],
+      "datasourceTemplate": "npm"
     }
   ]
 }
