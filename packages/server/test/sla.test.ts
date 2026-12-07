@@ -236,26 +236,40 @@ describe('DST gaps east of UTC', () => {
 })
 
 describe('long targets stay cheap', () => {
-  test('1,000,000 minutes on weekday 09:00-18:00 is exact and fast', () => {
+  test('1,000,000 minutes on weekday 09:00-18:00 is exact', () => {
     const sh = weekdays('Asia/Shanghai')
     const ny = weekdays('America/New_York')
-    // Warm-up (formatter construction), then time both zones.
-    addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 60, sh)
-    addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 60, ny)
     // 1,000,000 = 1851 full days of 540 + 460: 370 weeks and a day after Monday, then 16:40.
     const due = addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 1_000_000, sh)
     const nyDue = addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 1_000_000, ny)
     expect(due).toBe(at('2034-01-10T16:40:00+08:00'))
     expect(businessMinutesBetween(at('2026-12-07T09:00:00-05:00'), nyDue, ny)).toBe(1_000_000)
-    // Fastest of five runs of both zones: noise (GC, a busy CI runner) only ever adds time, so the
-    // minimum is stable. Today a run takes ~2 ms; the per-day Intl lookups this replaced took
-    // 35-71 ms per call (70+ ms a run). 20 ms leaves ~10x headroom yet still catches that.
+  })
+
+  test('1,000,000 minutes is fast in cold zones (a fresh Workers isolate)', () => {
+    // Ruling T3-3: what counts is the cost a fresh isolate pays, with the per-zone formatter and
+    // offset table still empty. Each run walks two DST zones that nothing else in this file
+    // touches, so both start cold. Noise (GC, a busy CI runner) only ever adds time, so the
+    // fastest of five runs is stable. A run takes ~6 ms here; without the offset table it takes
+    // ~40 ms, and the per-day formatToParts lookups this replaced took 35-71 ms per zone.
+    const runs = [
+      ['Europe/London', 'America/Chicago'],
+      ['Australia/Sydney', 'America/Halifax'],
+      ['Pacific/Auckland', 'Europe/Madrid'],
+      ['America/Denver', 'Australia/Adelaide'],
+      ['America/Los_Angeles', 'Europe/Athens'],
+    ]
+    const start = at('2026-12-07T12:00:00Z')
+    const dues: [string, number][] = []
     let fastest = Number.POSITIVE_INFINITY
-    for (let run = 0; run < 5; run++) {
+    for (const zones of runs) {
       const t0 = performance.now()
-      addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 1_000_000, sh)
-      addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 1_000_000, ny)
+      const out = zones.map((z) => addBusinessMinutes(start, 1_000_000, weekdays(z)))
       fastest = Math.min(fastest, performance.now() - t0)
+      for (const [i, z] of zones.entries()) dues.push([z, out[i] as number])
+    }
+    for (const [zone, due] of dues) {
+      expect(businessMinutesBetween(start, due, weekdays(zone))).toBe(1_000_000)
     }
     expect(fastest).toBeLessThan(20)
   })
