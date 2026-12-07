@@ -1,14 +1,14 @@
 # sub2api-ticket 工单中心 — 设计文档
 
 > 状态：草案，待确认 · 日期：2026-12-07
-> 首个使用方：hooxi.co（sub2api v0.2.27）
+> 首个使用方：站长自己的 sub2api 站点（v0.2.27）
 
 ## 1. 为什么做
 
 sub2api 没有工单系统。上游 issue #1583、#5783 一直开着，维护者明确表示"自定义页面挂一个，这个需求很难统一"，即官方不会内置。站长目前只能靠群聊、私信处理用户问题，信息分散、无法追踪、用户不知道进度。
 
 本项目做一个**独立运行、通过 sub2api「自定义菜单」iframe 嵌入**的工单中心：
-- 先满足 hooxi.co 的商用客服需求；
+- 先满足首个站点的商用客服需求；
 - 同时作为**开源项目**（MIT），让任何 sub2api 站长用自己习惯的方式部署（Cloudflare / Docker / 裸 Node）。
 
 ## 2. 目标 / 非目标 / 反目标
@@ -39,7 +39,7 @@ sub2api 没有工单系统。上游 issue #1583、#5783 一直开着，维护者
 | iframe 页面路由为 `/custom/:id`，**父页面的查询参数不会传进 iframe**；页面有「新标签页打开」链接（同样带 token） | `CustomPageView.vue`、router | 邮件深链接不能指向 sub2api 内嵌页的某张工单 → 见 §6.3 |
 | 菜单项支持可见性（所有用户 / 仅管理员） | `page_handler.go` | 只需一个面向所有用户的菜单项；客服不是 sub2api 管理员，故不能依赖"仅管理员"菜单 |
 | `GET /api/v1/user/profile`（Bearer JWT）返回 `{code,message,data:{id,email,username,role,status,...}}` | `routes/user.go`、`dto/types.go`、`response.go` | 用于校验 token、取身份；`role=admin` → 工单管理员；`status` 非 active → 拒绝 |
-| hooxi.co 开启了注册邮箱验证 | 公开设置接口 | 通知邮箱可信 |
+| 首个站点开启了注册邮箱验证 | 公开设置接口 | 通知邮箱可信 |
 | Cloudflare Workers 禁止出站 25 端口；465/587 可通过 `cloudflare:sockets` 连接 | Cloudflare 文档 | SMTP 在 Workers 上仅支持 465/587 |
 | sub2api 许可证 LGPL-3.0；本项目只通过 HTTP 调用它，不链接其代码 | GitHub | 本项目可用 MIT |
 | sub2apipay（413★）用同样的 iframe+token 模式接入 | 其 README | 该接入契约在社区有依赖，相对稳定 |
@@ -49,8 +49,8 @@ sub2api 没有工单系统。上游 issue #1583、#5783 一直开着，维护者
 | 方案 | 取舍 |
 |---|---|
 | 只做 Cloudflare | 最省事，但不用 Cloudflare 的站长无法部署 |
-| 只做 Docker | 贴合 sub2api 社区习惯，但 hooxi 要占 VPS 资源并另开访问通道 |
-| **✅ 一套代码多种部署** | 工作量约多 30–40%，需测多套组合；覆盖面最大，hooxi 用 Cloudflare、其他人可选 Docker/Node |
+| 只做 Docker | 贴合 sub2api 社区习惯，但首个站点要占 VPS 资源并另开访问通道 |
+| **✅ 一套代码多种部署** | 工作量约多 30–40%，需测多套组合；覆盖面最大，首个站点用 Cloudflare、其他人可选 Docker/Node |
 
 用户选择第三种，并要求"多种部署方式，做成完善的开源项目"。
 
@@ -219,11 +219,11 @@ token 不落地（§6.1）；`frame-ancestors` 白名单；所有接口按角色
 - sub2api 对接代码集中在 `server/src/integrations/sub2api.ts` 一个模块里，sub2api 有变化时只改这里。
 - 仓库文档：README（中/英，含截图）、每种部署方式的分步教程、sub2api 菜单配置教程、备份恢复手册、`CONTRIBUTING.md`、`SECURITY.md`、MIT `LICENSE`，并注明"非 sub2api 官方项目"。
 
-## 15. hooxi.co 落地
-- 部署方式：Cloudflare Workers，自定义域名 `tickets.hooxi.co`。D1 库 `hooxi-tickets`；新建私有 R2 桶 `hooxi-tickets`，与 sub2api 的备份桶分开。
-- 邮件：站长在后台填写 SMTP（可用 sub2api 正在用的同一个邮箱账号），发件地址如 `support@hooxi.co`。
-- 在 sub2api 中添加菜单项「工单中心」，对所有用户可见，URL 为 `https://tickets.hooxi.co/`。
-- 在文档站 docs.hooxi.co 增加"如何提交工单"页面；在 sub2api 的联系方式里写上工单入口。
+## 15. 首个站点落地
+- 部署方式：Cloudflare Workers，自定义子域名 `tickets.<站点域名>`。新建 D1 库和私有 R2 桶（名称部署时确定），与 sub2api 的备份桶分开。
+- 邮件：站长在后台填写 SMTP（可用 sub2api 正在用的同一个邮箱账号），发件地址如 `support@<站点域名>`。
+- 在 sub2api 中添加菜单项「工单中心」，对所有用户可见，URL 为 `https://tickets.<站点域名>/`。
+- 在站点的文档站增加"如何提交工单"页面；在 sub2api 的联系方式里写上工单入口。
 
 ## 16. 留给开发者自行决定
 UI 细节（参照 sub2api 视觉风格）、具体表结构和索引、限流算法、邮件模板文案、轮流分配的具体实现、"正在处理"标记的轮询间隔、前端压缩参数、统计页图表形式。
