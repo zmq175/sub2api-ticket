@@ -143,15 +143,18 @@ function offsetAt(ms: number, timeZone: string): number {
 }
 
 /**
- * Local wall time (as a UTC-like number) to the UTC instant: guess with the offset there, correct
- * once. A local time skipped by a DST jump resolves past the jump (NY 02:30 -> 03:30 EDT); a
- * repeated one resolves to either occurrence.
+ * Local wall time (as a UTC-like number) to the UTC instant. The offsets a day either side bracket
+ * any nearby transition: if the local time is consistent with the earlier one, it is that instant
+ * (so a repeated fall-back time resolves to its first occurrence); else with the later one. A time
+ * skipped by a jump matches neither and resolves with the pre-jump offset, i.e. just past the
+ * jump (NY 02:30 -> 03:30 EDT, Berlin 02:30 -> 03:30 CEST). Works the same east and west of UTC.
  */
 function localToUtc(local: number, timeZone: string): number {
-  const guess = local - offsetAt(local, timeZone)
-  const r = local - offsetAt(guess, timeZone)
-  const before = offsetAt(r, timeZone)
-  return local - before === r ? r : local - before
+  const early = offsetAt(local - DAY, timeZone)
+  if (offsetAt(local - early, timeZone) === early) return local - early
+  const late = offsetAt(local + DAY, timeZone)
+  if (offsetAt(local - late, timeZone) === late) return local - late
+  return local - early
 }
 
 const hhmmToMinutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5))

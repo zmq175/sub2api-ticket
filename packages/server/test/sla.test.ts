@@ -199,6 +199,42 @@ describe('DST gaps at window boundaries', () => {
   })
 })
 
+describe('DST gaps east of UTC', () => {
+  test('Berlin 2026-03-29: 02:30 does not exist, the 02:30-04:00 window is 03:30-04:00 CEST', () => {
+    const sunday = onlyDay(6, { start: '02:30', end: '04:00' }, 'Europe/Berlin')
+    const from = at('2026-03-28T12:00:00Z')
+    expect(businessMinutesBetween(from, at('2026-03-29T12:00:00Z'), sunday)).toBe(30)
+    expect(addBusinessMinutes(from, 1, sunday)).toBe(at('2026-03-29T01:31:00Z'))
+  })
+
+  test('Cairo, DST starts at 00:00 on Friday 2026-04-24 (22:00Z Thursday)', () => {
+    const thursday = onlyDay(3, { start: '09:00', end: '24:00' }, 'Africa/Cairo')
+    const friday = onlyDay(4, { start: '00:00', end: '09:00' }, 'Africa/Cairo')
+    const from = at('2026-04-23T00:00:00Z')
+    // 09:00 EET (07:00Z) to "24:00" = 01:00 EEST (22:00Z).
+    expect(businessMinutesBetween(from, at('2026-04-24T12:00:00Z'), thursday)).toBe(900)
+    // "00:00" = 01:00 EEST (22:00Z Thursday) to 09:00 EEST (06:00Z).
+    expect(businessMinutesBetween(from, at('2026-04-25T12:00:00Z'), friday)).toBe(480)
+    expect(addBusinessMinutes(from, 1, friday)).toBe(at('2026-04-23T22:01:00Z'))
+  })
+
+  test('Lord Howe 2026-10-04: 30-minute jump from 02:00 to 02:30', () => {
+    const from = at('2026-10-03T00:00:00Z')
+    const to = at('2026-10-05T00:00:00Z')
+    const two = onlyDay(6, { start: '02:00', end: '03:00' }, 'Australia/Lord_Howe')
+    const twoFifteen = onlyDay(6, { start: '02:15', end: '03:00' }, 'Australia/Lord_Howe')
+    expect(businessMinutesBetween(from, to, two)).toBe(30)
+    expect(businessMinutesBetween(from, to, twoFifteen)).toBe(15)
+  })
+
+  test('Chatham 2026-09-27: 02:45 +12:45 jumps to 03:45 +13:45', () => {
+    const sunday = onlyDay(6, { start: '03:00', end: '05:00' }, 'Pacific/Chatham')
+    expect(
+      businessMinutesBetween(at('2026-09-25T00:00:00Z'), at('2026-09-28T00:00:00Z'), sunday),
+    ).toBe(60)
+  })
+})
+
 describe('long targets stay cheap', () => {
   test('1,000,000 minutes on weekday 09:00-18:00 is exact and fast', () => {
     const sh = weekdays('Asia/Shanghai')
