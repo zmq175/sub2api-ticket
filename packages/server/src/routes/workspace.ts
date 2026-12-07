@@ -7,8 +7,12 @@ import { createCanned, deleteCanned, listCanned, updateCanned } from '../domain/
 import { clearPresence, touchPresence } from '../domain/presence'
 import { listTags, setTicketTags } from '../domain/tags'
 import { parseTicketNumber, type Viewer } from '../domain/tickets'
+import { fetchRequesterContext } from '../domain/user-context'
 
-/** P4 agent workspace additions under /agent/*: tags and bulk actions. No link sessions. */
+/**
+ * P4 agent workspace additions under /agent/*: tags, bulk actions, canned replies, presence and
+ * the optional sub2api requester context. No link sessions.
+ */
 export function registerWorkspaceRoutes(api: Hono, deps: AppDeps): void {
   const a = api as unknown as Hono<AuthEnv>
   const guards = [requireAuth(deps), requireRole('agent', 'admin')] as const
@@ -60,4 +64,8 @@ export function registerWorkspaceRoutes(api: Hono, deps: AppDeps): void {
     await clearPresence(deps, viewer(c), parseTicketNumber(c.req.param('number')))
     return c.body(null, 204)
   })
+
+  a.get('/agent/tickets/:number/requester-context', ...guards, async (c) =>
+    c.json(await fetchRequesterContext(deps, viewer(c), parseTicketNumber(c.req.param('number')))),
+  )
 }

@@ -364,6 +364,7 @@ export default {
     TEMPLATE_INVALID: '模板无效：包含未知变量，或主题含有换行',
     TAG_INVALID: '标签名称需要 1 到 32 个字符',
     TAG_EXISTS: '已有同名标签',
+    USER_CONTEXT_DISABLED: '用户上下文未开启',
     TOO_MANY_TAGS: '每张工单最多 10 个标签',
     TAG_NOT_FOUND: '未找到该标签',
     ALREADY_RATED: '这张工单已经评过分了',

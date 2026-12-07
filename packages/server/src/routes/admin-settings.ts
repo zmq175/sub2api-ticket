@@ -4,6 +4,7 @@ import {
   LimitsSettings,
   LOGO_MAX_BYTES,
   SlaSettings,
+  UserContextSettings,
   WorkspaceSettings,
 } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
@@ -25,8 +26,10 @@ import {
   putAutomationSettings,
   putSlaSettings,
 } from '../domain/sla-settings'
+import { getUserContextSettings, putUserContextSettings } from '../domain/user-context'
 import { getWorkspaceSettings, putWorkspaceSettings } from '../domain/workspace-settings'
 import { AppError } from '../errors'
+import { checkSub2api } from '../integrations/sub2api'
 
 /** Does an `If-None-Match` header match `etag` (weak comparison, `*` included)? */
 function etagMatches(header: string | undefined, etag: string): boolean {
@@ -64,6 +67,9 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
   a.delete('/admin/settings/general/logo', auth, admin, async (c) =>
     c.json(await deleteLogo(deps, c.get('user').id)),
   )
+  a.post('/admin/settings/general/check-sub2api', auth, admin, async (c) =>
+    c.json(await checkSub2api(deps)),
+  )
 
   a.get('/admin/settings/limits', auth, admin, async (c) => c.json(await getLimitsDto(deps)))
   a.put('/admin/settings/limits', auth, admin, async (c) => {
@@ -91,6 +97,14 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
   a.put('/admin/settings/workspace', auth, admin, async (c) => {
     const body = WorkspaceSettings.parse(await c.req.json())
     return c.json(await putWorkspaceSettings(deps, c.get('user').id, body))
+  })
+
+  a.get('/admin/settings/user-context', auth, admin, async (c) =>
+    c.json(await getUserContextSettings(deps)),
+  )
+  a.put('/admin/settings/user-context', auth, admin, async (c) => {
+    const body = UserContextSettings.parse(await c.req.json())
+    return c.json(await putUserContextSettings(deps, c.get('user').id, body))
   })
 
   // Anonymous: the site logo (linked from /public/site as `logoUrl` with a `?v=` cache buster).

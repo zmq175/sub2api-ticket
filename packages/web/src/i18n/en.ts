@@ -369,6 +369,7 @@ export default {
     TEMPLATE_INVALID: 'Invalid template: unknown variable, or the subject contains a line break',
     TAG_INVALID: 'Tag names must be 1 to 32 characters',
     TAG_EXISTS: 'A tag with that name already exists',
+    USER_CONTEXT_DISABLED: 'User context is turned off',
     TOO_MANY_TAGS: 'A ticket can have at most 10 tags',
     TAG_NOT_FOUND: 'Tag not found',
     ALREADY_RATED: 'This ticket has already been rated',
