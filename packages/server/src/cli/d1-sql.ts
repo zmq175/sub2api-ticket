@@ -1,11 +1,17 @@
 // Node only (node:fs). Writes the D1 restore statements of src/backup/d1-sql.ts to a file.
-import { open } from 'node:fs/promises'
+import { rename, unlink } from 'node:fs/promises'
 import { d1SqlStatements } from '../backup/d1-sql'
 import type { Db } from '../db/schema'
+import { openPartial } from './files'
 
-/** Writes `d1SqlStatements(staging)` to `outFile`, one `;`-terminated statement per line. */
+/**
+ * Writes `d1SqlStatements(staging)` to `outFile`, one `;`-terminated statement per line. The file
+ * (mode 0600: it holds every row, sealed secrets included) appears only when complete: it is
+ * written next to `outFile` and renamed; a failure leaves nothing behind.
+ */
 export async function writeD1Sql(staging: Db, outFile: string): Promise<{ statements: number }> {
-  const fh = await open(outFile, 'w')
+  const { partial, fh } = await openPartial(outFile)
+  let done = false
   try {
     let statements = 0
     let buf: string[] = []
@@ -21,8 +27,14 @@ export async function writeD1Sql(staging: Db, outFile: string): Promise<{ statem
       }
     }
     await fh.write(buf.join(''))
+    await fh.close()
+    await rename(partial, outFile)
+    done = true
     return { statements }
   } finally {
-    await fh.close()
+    if (!done) {
+      await fh.close().catch(() => {})
+      await unlink(partial).catch(() => {})
+    }
   }
 }

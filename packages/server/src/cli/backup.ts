@@ -1,10 +1,9 @@
 // Node only. `sub2api-ticket backup`: the same archive the server writes, from a database (or a
 // `wrangler d1 export` dump) into one local file.
-import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdtemp, open, rename, rm, unlink } from 'node:fs/promises'
+import { mkdtemp, rename, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { join } from 'node:path'
 import {
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
@@ -28,6 +27,7 @@ import { createMemoryStore } from '../storage/memory'
 import type { BlobStore } from '../storage/types'
 import { APP_VERSION } from '../version'
 import { type CliEnv, openCliDb, openCliStorage, UsageError } from './env'
+import { openPartial } from './files'
 
 export interface BackupToFileOptions {
   env: CliEnv
@@ -131,11 +131,8 @@ export async function backupToFile(o: BackupToFileOptions): Promise<BackupSummar
       note: BACKUP_MANIFEST_NOTE,
     }
 
-    const partial = join(
-      dirname(o.out),
-      `.${basename(o.out)}.${randomBytes(6).toString('hex')}.partial`,
-    )
-    const fh = await open(partial, 'wx')
+    // Owner-only (0600): the archive holds every row, sealed secrets included.
+    const { partial, fh } = await openPartial(o.out)
     let done = false
     try {
       const sink = {

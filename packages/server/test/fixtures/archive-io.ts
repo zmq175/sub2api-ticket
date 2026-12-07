@@ -2,7 +2,9 @@
 // (to build valid, crafted or damaged archives).
 import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
+import { canonicalDump } from '../../src/backup/canonical'
 import { parseTar, TAR_EOF, tarEntry } from '../../src/backup/tar'
+import type { Db } from '../../src/db/schema'
 
 export interface Entry {
   name: string
@@ -24,7 +26,10 @@ export async function readArchiveFile(file: string): Promise<Entry[]> {
 
 /** One gzip member: entries in order, then the end-of-archive blocks. */
 export function writeArchiveFile(file: string, entries: Entry[]): void {
-  const parts = entries.map((e) => tarEntry(e.name, e.data, 1_700_000_000))
+  // A name starting with "\0raw:" carries a ready-made tar entry (crafted headers in tests).
+  const parts = entries.map((e) =>
+    e.name.startsWith('\u0000raw:') ? e.data : tarEntry(e.name, e.data, 1_700_000_000),
+  )
   writeFileSync(file, gzipSync(Buffer.concat([...parts, TAR_EOF])))
 }
 
@@ -59,4 +64,24 @@ export async function rewriteArchive(
 ): Promise<string> {
   writeArchiveFile(out, edit(await readArchiveFile(src)))
   return out
+}
+
+/**
+ * `canonicalDump` without the `links` settings row: every restore rewrites it (ruling T6-3), so
+ * restored data equals its source everywhere else.
+ */
+export async function dumpWithoutLinks(db: Db): Promise<Record<string, string[]>> {
+  const d = await canonicalDump(db)
+  d.settings = (d.settings ?? []).filter((l) => !l.startsWith('{"key":"links",'))
+  return d
+}
+
+/** The `links` generation stored in `db` (null when there is no row). */
+export async function linkGeneration(db: Db): Promise<number | null> {
+  const row = await db
+    .selectFrom('settings')
+    .select('valueJson')
+    .where('key', '=', 'links')
+    .executeTakeFirst()
+  return row ? (JSON.parse(row.valueJson) as { generation: number }).generation : null
 }

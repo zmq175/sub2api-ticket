@@ -1,13 +1,17 @@
 // Node only (node:fs, node:zlib, better-sqlite3). `sub2api-ticket restore`:
 // 1. read the manifest alone: format, version, tables, APP_SECRET check;
 // 2. read the whole archive once more, writing nothing: entry-name whitelist, every row's columns
-//    and value types, row counts against summary.json, gzip CRCs (zlib);
+//    and value types, row counts against summary.json, gzip CRCs (zlib). Every later pass (import,
+//    attachments) re-opens the file and runs the same checks again, so a file swapped between
+//    passes cannot slip anything past them;
 // 3. target: migrate, refuse a non-empty one without --force;
 // 4. staging SQLite in --tmp-dir: migrate up to the backup's schema, import (orphan repair,
-//    --drop-secrets), migrate the rest of the way, fix the ticket counter;
+//    --drop-secrets), migrate the rest of the way, fix the ticket counter, raise the email-link
+//    generation (revokes links issued after the backup);
 // 5. target, in one transaction: empty every exported table (seed rows included), copy staging
 //    over page by page; or write a D1 SQL file instead;
 // 6. attachment objects to storage; 7. the staging directory is always removed.
+import { timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -25,17 +29,19 @@ import {
 } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { CamelCasePlugin, type CompiledQuery, Kysely, SqliteDialect, sql } from 'kysely'
-import { writeD1Sql } from '../cli/d1-sql'
-import { type CliEnv, openCliDb, openCliStorage } from '../cli/env'
+import { readTablePage } from '../backup/rows'
+import { secretCheck } from '../backup/secret-check'
+import { BACKUP_TABLES, type TableSpec } from '../backup/tables'
+import { parseTar } from '../backup/tar'
 import { atomic } from '../db/atomic'
 import { migrateNode, migrationFiles } from '../db/migrate'
 import { migrationsDir } from '../db/migrations-dir'
 import type { Database, Db } from '../db/schema'
+import { linkGenerationOf } from '../domain/links'
+import { LINKS_KEY } from '../domain/settings-keys'
 import { type BlobStore, isAttachmentKey } from '../storage/types'
-import { readTablePage } from './rows'
-import { secretCheck } from './secret-check'
-import { BACKUP_TABLES, type TableSpec } from './tables'
-import { parseTar } from './tar'
+import { writeD1Sql } from './d1-sql'
+import { type CliEnv, openCliDb, openCliStorage } from './env'
 
 export type RestoreErrorCode =
   | 'TARGET_NOT_EMPTY'
@@ -218,7 +224,10 @@ function checkManifest(raw: unknown, latest: LatestSchema): BackupManifest {
   return m
 }
 
-async function readManifest(file: string, latest: LatestSchema): Promise<BackupManifest> {
+async function readManifest(
+  file: string,
+  latest: LatestSchema,
+): Promise<{ manifest: BackupManifest; bytes: Uint8Array }> {
   let first: Entry | undefined
   try {
     for await (const e of archiveEntries(file)) {
@@ -229,7 +238,7 @@ async function readManifest(file: string, latest: LatestSchema): Promise<BackupM
     throw corrupt(errMessage(e), e)
   }
   if (first?.name !== 'manifest.json') throw corrupt('manifest.json is not the first entry')
-  return checkManifest(parseJson(first), latest)
+  return { manifest: checkManifest(parseJson(first), latest), bytes: first.data }
 }
 
 /** Whether the secrets sealed in settings can be kept; throws SECRET_MISMATCH when not allowed. */
@@ -241,7 +250,9 @@ async function checkSecret(m: BackupManifest, appSecret: string, dropSecrets: bo
       'The backup cannot confirm which APP_SECRET it was made with (secretCheck is null). Restore with --drop-secrets and enter the email, Turnstile and user-context secrets again.',
     )
   }
-  if ((await secretCheck(appSecret, m.backupId)) !== m.secretCheck) {
+  const expected = Buffer.from(await secretCheck(appSecret, m.backupId), 'base64url')
+  const got = Buffer.from(m.secretCheck, 'base64url')
+  if (got.byteLength !== expected.byteLength || !timingSafeEqual(got, expected)) {
     throw new RestoreError(
       'SECRET_MISMATCH',
       'APP_SECRET differs from the one the backup was made with. Set the APP_SECRET of the backed-up installation, or restore with --drop-secrets and enter the email, Turnstile and user-context secrets again.',
@@ -282,11 +293,34 @@ interface Validated {
   attachmentKeys: Set<string>
 }
 
-async function validateArchive(
+/** What a pass does with the entries once they passed every check. */
+interface WalkHandlers {
+  rows?: (spec: TableSpec, rows: Row[]) => Promise<void>
+  attachment?: (key: string, data: Uint8Array) => Promise<void>
+}
+
+/** The checked-once facts every pass compares against. */
+interface ArchiveRules {
+  manifest: BackupManifest
+  /** manifest.json as read in step 1: a later pass must see the same bytes. */
+  manifestBytes: Uint8Array
+  columns: Map<string, Map<string, ColumnKind>>
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.byteLength === b.byteLength && Buffer.from(a).equals(Buffer.from(b))
+
+/**
+ * One full read of the archive with every check (whitelist, order, columns, value types, primary
+ * keys, attachment keys, counts against summary.json). Handlers only ever see entries that passed;
+ * every pass runs this, so a file replaced between passes is held to the same rules.
+ */
+async function walkArchive(
   file: string,
-  m: BackupManifest,
-  columns: Map<string, Map<string, ColumnKind>>,
+  r: ArchiveRules,
+  h: WalkHandlers = {},
 ): Promise<Validated> {
+  const { manifest: m, columns } = r
   const counts = new Map<string, number>(m.tables.map((t) => [t, 0]))
   for (const t of m.tables) {
     if (!columns.has(t)) throw corrupt(`table ${t} does not exist in schema ${m.schemaMigration}`)
@@ -297,10 +331,11 @@ async function validateArchive(
   let table = -1
   let part = 0
 
-  await eachEntry(file, (e, i) => {
+  await eachEntry(file, async (e, i) => {
     if (summary) throw corrupt(`${e.name} follows summary.json`)
     if (i === 0) {
       if (e.name !== 'manifest.json') throw corrupt('manifest.json is not the first entry')
+      if (!sameBytes(e.data, r.manifestBytes)) throw corrupt('the file changed while restoring')
       return
     }
     if (e.name === 'summary.json') {
@@ -324,7 +359,8 @@ async function validateArchive(
       }
       part = n
       const cols = columns.get(name) as Map<string, ColumnKind>
-      for (const row of parseRows(e)) {
+      const rows = parseRows(e)
+      for (const row of rows) {
         for (const [k, v] of Object.entries(row)) {
           const kind = cols.get(k)
           if (!kind) throw corrupt(`${e.name} has a column ${k} that ${name} does not have`)
@@ -348,6 +384,7 @@ async function validateArchive(
         }
         counts.set(name, (counts.get(name) ?? 0) + 1)
       }
+      if (h.rows) await h.rows(SPECS.get(name) as TableSpec, rows)
       return
     }
     if (e.name.startsWith(ATTACHMENT_PREFIX)) {
@@ -357,6 +394,7 @@ async function validateArchive(
       if (!rowKeys.has(key)) throw corrupt(`${e.name} has no attachment row`)
       if (attachmentKeys.has(key)) throw corrupt(`${e.name} appears twice`)
       attachmentKeys.add(key)
+      if (h.attachment) await h.attachment(key, e.data)
       return
     }
     throw corrupt(`unexpected entry ${e.name}`)
@@ -462,10 +500,11 @@ const isSqliteError = (e: unknown) =>
 /** Second read of the archive: rows into staging with orphan repair, in batches of BATCH_ROWS. */
 async function importRows(
   file: string,
+  rules: ArchiveRules,
   staging: Db,
-  m: BackupManifest,
   dropSecrets: boolean,
 ): Promise<Map<string, TableTally>> {
+  const m = rules.manifest
   const tally = new Map<string, TableTally>(
     m.tables.map((t) => [t, { rows: 0, dropped: 0, nulled: 0 }]),
   )
@@ -511,14 +550,12 @@ async function importRows(
   }
 
   try {
-    await eachEntry(file, async (e) => {
-      const t = TABLE_ENTRY.exec(e.name)
-      if (!t) return
-      const spec = SPECS.get(t[1] as string) as TableSpec
-      const rows = parseRows(e)
-      for (let i = 0; i < rows.length; i += BATCH_ROWS) {
-        await insert(spec, rows.slice(i, i + BATCH_ROWS))
-      }
+    await walkArchive(file, rules, {
+      rows: async (spec, rows) => {
+        for (let i = 0; i < rows.length; i += BATCH_ROWS) {
+          await insert(spec, rows.slice(i, i + BATCH_ROWS))
+        }
+      },
     })
   } catch (e) {
     if (isSqliteError(e)) throw corrupt(`rows do not fit the schema: ${errMessage(e)}`, e)
@@ -533,6 +570,39 @@ async function fixTicketCounter(db: Db): Promise<void> {
     ON CONFLICT (name) DO NOTHING`.execute(db)
   await sql`UPDATE counters SET value = MAX(value, COALESCE((SELECT MAX(number) FROM tickets), 0))
     WHERE name = 'ticket_number'`.execute(db)
+}
+
+/**
+ * Ruling T6-3: a restored `links` row is older than links issued (and maybe revoked) since the
+ * backup, which would verify again. Raise the generation to max(restored + 1, now) so every
+ * outstanding mail code, link session and link-signed URL stops verifying. Runs on staging, so
+ * both the target copy and the D1 SQL file (computed at export time) carry the new value.
+ */
+async function bumpLinkGeneration(db: Db, now: number): Promise<number> {
+  const row = await db
+    .selectFrom('settings')
+    .select('valueJson')
+    .where('key', '=', LINKS_KEY)
+    .executeTakeFirst()
+  let stored: unknown
+  try {
+    stored = row ? JSON.parse(row.valueJson) : undefined
+  } catch {
+    stored = undefined
+  }
+  const generation = Math.max(linkGenerationOf(stored) + 1, now)
+  // T6-3: this branch stores `links = { generation }`. Task 6 (main) changes the row to
+  // `{ generation, nonce }` with a fresh nonce; on merge, write that shape here (new random nonce).
+  const valueJson = JSON.stringify({
+    ...(stored && typeof stored === 'object' ? stored : {}),
+    generation,
+  })
+  await db
+    .insertInto('settings')
+    .values({ key: LINKS_KEY, valueJson, updatedAt: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ valueJson, updatedAt: now }))
+    .execute()
+  return generation
 }
 
 // ---------------------------------------------------------------- target
@@ -575,32 +645,33 @@ async function replaceTarget(
 
 async function restoreAttachments(
   file: string,
+  rules: ArchiveRules,
   staging: Db,
   storage: BlobStore,
   log: (m: string) => void,
 ): Promise<number> {
   let restored = 0
-  await eachEntry(file, async (e) => {
-    if (!e.name.startsWith(ATTACHMENT_PREFIX)) return
-    const key = e.name.slice(ATTACHMENT_PREFIX.length)
-    const row = await staging
-      .selectFrom('attachments')
-      .select('mime')
-      .where('storageKey', '=', key)
-      .executeTakeFirst()
-    // Its row was dropped by the orphan repair: the object would be unreachable.
-    if (!row) return
-    try {
-      await storage.put(key, e.data, row.mime)
-    } catch (err) {
-      throw new RestoreError(
-        'STORAGE_FAILED',
-        `Could not write attachment ${key}: ${errMessage(err)}`,
-        { cause: err },
-      )
-    }
-    restored++
-    if (restored % 100 === 0) log(`restored ${restored} attachments`)
+  await walkArchive(file, rules, {
+    attachment: async (key, data) => {
+      const row = await staging
+        .selectFrom('attachments')
+        .select('mime')
+        .where('storageKey', '=', key)
+        .executeTakeFirst()
+      // Its row was dropped by the orphan repair: the object would be unreachable.
+      if (!row) return
+      try {
+        await storage.put(key, data, row.mime)
+      } catch (err) {
+        throw new RestoreError(
+          'STORAGE_FAILED',
+          `Could not write attachment ${key}: ${errMessage(err)}`,
+          { cause: err },
+        )
+      }
+      restored++
+      if (restored % 100 === 0) log(`restored ${restored} attachments`)
+    },
   })
   return restored
 }
@@ -619,13 +690,17 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
 
   // 1. manifest and secret
   log('checking the manifest')
-  const manifest = await readManifest(o.file, latest)
+  const { manifest, bytes: manifestBytes } = await readManifest(o.file, latest)
   await checkSecret(manifest, o.env.APP_SECRET, o.dropSecrets)
 
   // 2. the whole archive, before anything is written
   log('checking every entry of the archive')
-  const columns = await columnsAt(manifest.schemaMigration)
-  const { attachmentKeys } = await validateArchive(o.file, manifest, columns)
+  const rules: ArchiveRules = {
+    manifest,
+    manifestBytes,
+    columns: await columnsAt(manifest.schemaMigration),
+  }
+  const { attachmentKeys } = await walkArchive(o.file, rules)
 
   const writesDb = !o.check && o.toD1Sql === undefined
   const storage =
@@ -679,10 +754,13 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
       await sql`DELETE FROM ${sql.table(t)}`.execute(staging)
     }
     log('importing rows into the staging database')
-    const tally = await importRows(o.file, staging, manifest, o.dropSecrets)
+    const tally = await importRows(o.file, rules, staging, o.dropSecrets)
     const applied = await migrateNode(staging, 'sqlite', dir)
     if (applied.length > 0) log(`migrated the backup forward: ${applied.join(', ')}`)
     await fixTicketCounter(staging)
+    const generation = await bumpLinkGeneration(staging, Date.now())
+    if (!o.check)
+      log(`email links issued before the restore are revoked (generation ${generation})`)
 
     // 5. target data
     if (target) {
@@ -703,7 +781,7 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
     let restored = 0
     if (storage && !o.check && wanted > 0) {
       log('restoring attachments')
-      restored = await restoreAttachments(o.file, staging, storage, log)
+      restored = await restoreAttachments(o.file, rules, staging, storage, log)
     }
 
     const tables: RestoreReport['tables'] = {}

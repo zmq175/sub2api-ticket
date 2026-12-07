@@ -2,10 +2,10 @@
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { RestoreError, restoreArchive } from '../backup/restore'
 import { APP_VERSION } from '../version'
 import { backupToFile } from './backup'
 import { type CliEnvNeed, parseCliEnv, UsageError } from './env'
+import { RestoreError, restoreArchive } from './restore'
 
 export interface CliIo {
   env: Record<string, string | undefined>
@@ -66,7 +66,8 @@ export async function main(argv: string[], io: CliIo = processIo()): Promise<num
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true })
   } catch (e) {
-    return fail('USAGE', `${(e as Error).message}\n\n${HELP}`, 1)
+    io.stderr(HELP)
+    return fail('USAGE', (e as Error).message, 1)
   }
   const { values: v, positionals } = parsed
   if (v.help) {
@@ -80,6 +81,7 @@ export async function main(argv: string[], io: CliIo = processIo()): Promise<num
   const [command, ...rest] = positionals
   try {
     if (!command || !(command in ALLOWED)) {
+      io.stderr(HELP)
       throw new UsageError(command ? `unknown command: ${command}` : 'no command given')
     }
     const allowed = ALLOWED[command] as readonly string[]

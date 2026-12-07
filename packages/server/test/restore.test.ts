@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TICKET_STATUSES } from '@sub2api-ticket/shared'
@@ -11,19 +11,23 @@ import {
 } from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { canonicalDump } from '../src/backup/canonical'
-import { RestoreError, type RestoreOptions, restoreArchive } from '../src/backup/restore'
+import { splitSqlStatements } from '../src/backup/d1-sql'
+import { tarEntry } from '../src/backup/tar'
 import { backupToFile } from '../src/cli/backup'
+import { RestoreError, type RestoreOptions, restoreArchive } from '../src/cli/restore'
 import type { Db, Dialect } from '../src/db/schema'
 import { emailHealthState } from '../src/domain/outbox'
 import { openSecret, sealSecret } from '../src/security/secret-box'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import {
+  dumpWithoutLinks,
   type Entry,
   entryJson,
   jsonEntry,
   jsonlEntry,
   jsonlRows,
+  linkGeneration,
   readArchiveFile,
   rewriteArchive,
   writeArchiveFile,
@@ -255,7 +259,7 @@ describe.each(dialectsUnderTest())('restore (%s)', (dialect) => {
     expect(report.secrets).toBe('kept')
     expect(report.attachments).toEqual({ restored: 1, missing: 0 })
     expect(report.tables.messages).toEqual({ rows: 3, dropped: 0, nulled: 0 })
-    expect(await canonicalDump(target)).toEqual(await canonicalDump(source.db))
+    expect(await dumpWithoutLinks(target)).toEqual(await dumpWithoutLinks(source.db))
     expect(await bytesOf(store, ATT_KEY)).toEqual(ATT_BYTES)
     const long = await target
       .selectFrom('messages')
@@ -313,7 +317,7 @@ describe.each(dialectsUnderTest())('restore (%s)', (dialect) => {
     expect((await target.selectFrom('categories').select('id').execute()).map((r) => r.id)).toEqual(
       ['cat-x'],
     )
-    expect(await canonicalDump(target)).toEqual(await canonicalDump(src))
+    expect(await dumpWithoutLinks(target)).toEqual(await dumpWithoutLinks(src))
   })
 
   test('restores the Task 2 "mutations between steps" archive', async () => {
@@ -477,6 +481,16 @@ describe('restore (sqlite)', () => {
       if (!e) throw new Error(`no ${name}`)
       return replace(es, name, jsonlEntry(name, f(jsonlRows(e))))
     }
+    /** A tar entry of another type ('1' hard link, '2' symlink), checksum recomputed. */
+    const linkEntry = (name: string, type: '1' | '2'): Entry => {
+      const raw = tarEntry(name, new Uint8Array(0), 1_700_000_000)
+      raw[156] = type.charCodeAt(0)
+      raw.fill(0x20, 148, 156)
+      let sum = 0
+      for (let i = 0; i < 512; i++) sum += raw[i] as number
+      raw.set(new TextEncoder().encode(`${sum.toString(8).padStart(6, '0')}\0 `), 148)
+      return { name: `\u0000raw:${name}`, data: raw }
+    }
     const cases: [string, Edit][] = [
       ['entry ../evil', (es) => beforeSummary(es, { name: '../evil', data: new Uint8Array(1) })],
       [
@@ -510,6 +524,44 @@ describe('restore (sqlite)', () => {
           }),
       ],
       ['unknown file', (es) => beforeSummary(es, { name: 'notes.txt', data: new Uint8Array(1) })],
+      [
+        'symlink entry',
+        (es) =>
+          beforeSummary(
+            es,
+            linkEntry('attachments/att/2023/11/00000000-0000-7000-8000-00000000000b', '2'),
+          ),
+      ],
+      ['hard link entry', (es) => beforeSummary(es, linkEntry('tables/users/00002.jsonl', '1'))],
+      [
+        'duplicate table part',
+        (es) => {
+          const users = es.find((e) => e.name === 'tables/users/00001.jsonl') as Entry
+          const i = es.indexOf(users)
+          return [...es.slice(0, i + 1), users, ...es.slice(i + 1)]
+        },
+      ],
+      [
+        'duplicate attachment entry',
+        (es) => {
+          const att = es.find((e) => e.name.startsWith('attachments/')) as Entry
+          return beforeSummary(es, att)
+        },
+      ],
+      [
+        '__proto__ key in a row',
+        (es) =>
+          es.map((e) =>
+            e.name === 'tables/users/00001.jsonl'
+              ? {
+                  name: e.name,
+                  data: new TextEncoder().encode(
+                    new TextDecoder().decode(e.data).replace('{', '{"__proto__":{"x":1},'),
+                  ),
+                }
+              : e,
+          ),
+      ],
       [
         'row with an unknown column',
         (es) =>
@@ -657,7 +709,7 @@ describe('restore (sqlite)', () => {
     const report = await restoreWith(file, { target: { db, dialect: 'sqlite' }, force: true }).run
     expect(report.ok).toBe(true)
     const { source } = await baseWithSource()
-    expect(await canonicalDump(db)).toEqual(await canonicalDump(source))
+    expect(await dumpWithoutLinks(db)).toEqual(await dumpWithoutLinks(source))
     expect(await db.selectFrom('rateLimits').selectAll().execute()).toEqual([])
     expect(await db.selectFrom('ticketPresence').selectAll().execute()).toEqual([])
     expect((await db.selectFrom('backups').select('id').execute()).map((r) => r.id)).toEqual([
@@ -705,6 +757,17 @@ describe('restore (sqlite)', () => {
     ).toBe('disabled')
     // everything else came back
     expect((await canonicalDump(target)).messages).toHaveLength(3)
+  })
+
+  test('a secretCheck of another length is a mismatch, not a crash', async () => {
+    const file = await rewriteArchive(await base(), join(newDir(), 'short.tar.gz'), (es) =>
+      es.map((e) =>
+        e.name === 'manifest.json'
+          ? jsonEntry('manifest.json', { ...entryJson(e), secretCheck: 'abc' })
+          : e,
+      ),
+    )
+    await expectRestoreError(restoreWith(file, { check: true }).run, 'SECRET_MISMATCH')
   })
 
   test('manifest with secretCheck null → exit 4 unless --drop-secrets', async () => {
@@ -820,5 +883,194 @@ describe('restore (sqlite)', () => {
     )
     expect(await target.selectFrom('tickets').selectAll().execute()).toEqual([])
     expect(await target.selectFrom('users').select('id').execute()).toEqual([{ id: 'seed-u' }])
+  })
+})
+
+describe('fix round 1', () => {
+  /** The base archive with `links = { generation }` set in its settings. */
+  async function withLinks(generation: number): Promise<string> {
+    return rewriteArchive(await base(), join(newDir(), 'links.tar.gz'), (es) => {
+      const name = 'tables/settings/00001.jsonl'
+      const rows = jsonlRows(es.find((e) => e.name === name) as Entry)
+      const links = { key: 'links', updated_at: T, value_json: JSON.stringify({ generation }) }
+      const next = [...rows, links].sort((a, b) => String(a.key).localeCompare(String(b.key)))
+      return es.map((e) => {
+        if (e.name === name) return jsonlEntry(name, next)
+        if (e.name !== 'summary.json') return e
+        const sm = entryJson(e)
+        const tables = sm.tables as Record<string, number>
+        return jsonEntry('summary.json', {
+          ...sm,
+          tables: { ...tables, settings: (tables.settings ?? 0) + 1 },
+        })
+      })
+    })
+  }
+
+  test('T6-3: restore raises the link generation to max(restored + 1, now)', async () => {
+    const start = Date.now()
+    const target = await freshDb('sqlite')
+    await restoreWith(await withLinks(3), { target: { db: target, dialect: 'sqlite' } }).run
+    const g = (await linkGeneration(target)) as number
+    expect(g).toBeGreaterThanOrEqual(start)
+    expect(g).toBeLessThanOrEqual(Date.now())
+
+    // a stored generation already above the clock goes up by one
+    const ahead = Date.now() + 1e9
+    const target2 = await freshDb('sqlite')
+    await restoreWith(await withLinks(ahead), { target: { db: target2, dialect: 'sqlite' } }).run
+    expect(await linkGeneration(target2)).toBe(ahead + 1)
+
+    // a backup without a links row gets one
+    const target3 = await freshDb('sqlite')
+    await restoreWith(await base(), { target: { db: target3, dialect: 'sqlite' } }).run
+    expect(await linkGeneration(target3)).toBeGreaterThanOrEqual(start)
+  })
+
+  test('T6-3: the D1 SQL file carries a generation computed at export time', async () => {
+    const start = Date.now()
+    const out = join(newDir(), 'restore.sql')
+    await restoreWith(await withLinks(3), { toD1Sql: out }).run
+    const links = splitSqlStatements(readFileSync(out, 'utf8')).find(
+      (s) => s.startsWith('INSERT INTO "settings"') && s.includes(`'links'`),
+    )
+    const g = Number(
+      /\\"generation\\":(\d+)|"generation":(\d+)/
+        .exec(links ?? '')
+        ?.slice(1)
+        .find(Boolean),
+    )
+    expect(g).toBeGreaterThanOrEqual(start)
+    expect(g).toBeLessThanOrEqual(Date.now())
+  })
+
+  test('a file swapped before the import pass is held to the same rules', async () => {
+    const good = await base()
+    const bad = await rewriteArchive(good, join(newDir(), 'swap.tar.gz'), (es) => {
+      const name = 'tables/attachments/00001.jsonl'
+      const rows = jsonlRows(es.find((e) => e.name === name) as Entry).map((r) => ({
+        ...r,
+        storage_key: 'backups/0190b000-0000-7000-8000-000000000001/00000.part',
+      }))
+      return es.map((e) => (e.name === name ? jsonlEntry(name, rows) : e))
+    })
+    const file = join(newDir(), 'live.tar.gz')
+    copyFileSync(good, file)
+    const { db, before } = await occupiedTarget()
+    const { store, puts } = countingStore()
+    const run = restoreArchive({
+      file,
+      env: { APP_SECRET: SECRET },
+      force: true,
+      dropSecrets: false,
+      skipAttachments: false,
+      check: false,
+      tmpDir: newDir('st-staging-'),
+      storage: store,
+      target: { db, dialect: 'sqlite' },
+      log: (m) => {
+        if (m.startsWith('importing rows')) copyFileSync(bad, file)
+      },
+    })
+    const err = await expectRestoreError(run, 'BACKUP_CORRUPT')
+    expect(err.message).toContain('invalid storage key')
+    expect(await canonicalDump(db)).toEqual(before)
+    expect(puts).toEqual([])
+  })
+
+  test('a different backup swapped in between passes is rejected', async () => {
+    const other = await buildSchema4Archive(newDir(), SECRET)
+    const file = join(newDir(), 'live.tar.gz')
+    copyFileSync(await base(), file)
+    const { db, before } = await occupiedTarget()
+    const { run } = restoreWith(file, {
+      target: { db, dialect: 'sqlite' },
+      force: true,
+      log: (m) => {
+        if (m.startsWith('importing rows')) copyFileSync(other.file, file)
+      },
+    })
+    const err = await expectRestoreError(run, 'BACKUP_CORRUPT')
+    expect(err.message).toContain('the file changed')
+    expect(await canonicalDump(db)).toEqual(before)
+  })
+
+  test('a file swapped before the attachment pass cannot write a non-attachment key', async () => {
+    const good = await base()
+    const bad = await rewriteArchive(good, join(newDir(), 'swap2.tar.gz'), (es) => {
+      const i = es.findIndex((e) => e.name === 'summary.json')
+      const probe = { name: 'attachments/healthz/probe', data: new Uint8Array([1]) }
+      return [...es.slice(0, i), probe, ...es.slice(i)]
+    })
+    const file = join(newDir(), 'live.tar.gz')
+    copyFileSync(good, file)
+    const target = await freshDb('sqlite')
+    const { store, puts } = countingStore()
+    const { run } = restoreWith(file, {
+      target: { db: target, dialect: 'sqlite' },
+      storage: store,
+      log: (m) => {
+        if (m === 'restoring attachments') copyFileSync(bad, file)
+      },
+    })
+    await expectRestoreError(run, 'BACKUP_CORRUPT')
+    expect(puts).not.toContain('healthz/probe')
+  })
+
+  test('exit 5 after the commit; a --force re-run completes and the attachments land', async () => {
+    const inner = createMemoryStore()
+    let failNext = true
+    const flaky: BlobStore = {
+      kind: 'memory',
+      put: async (k, d, t) => {
+        if (failNext) {
+          failNext = false
+          throw new Error('bucket unavailable')
+        }
+        await inner.put(k, d, t)
+      },
+      get: (k) => inner.get(k),
+      delete: (k) => inner.delete(k),
+      check: async () => {},
+    }
+    const target = await freshDb('sqlite')
+    const err = await expectRestoreError(
+      restoreWith(await base(), { target: { db: target, dialect: 'sqlite' }, storage: flaky }).run,
+      'STORAGE_FAILED',
+    )
+    expect(err.exitCode).toBe(5)
+    // the database was committed before the attachment pass
+    expect(await target.selectFrom('users').select('id').execute()).toEqual([{ id: 'seed-u' }])
+    const report = await restoreWith(await base(), {
+      target: { db: target, dialect: 'sqlite' },
+      storage: flaky,
+      force: true,
+    }).run
+    expect(report.attachments).toEqual({ restored: 1, missing: 0 })
+    expect(await bytesOf(inner, ATT_KEY)).toEqual(ATT_BYTES)
+  })
+
+  test('a primary key repeated across parts is BACKUP_CORRUPT (exit 3)', async () => {
+    const file = await rewriteArchive(await base(), join(newDir(), 'dup.tar.gz'), (es) => {
+      const users = es.find((e) => e.name === 'tables/users/00001.jsonl') as Entry
+      const i = es.indexOf(users)
+      const again = { name: 'tables/users/00002.jsonl', data: users.data }
+      return [...es.slice(0, i + 1), again, ...es.slice(i + 1)].map((e) => {
+        if (e.name !== 'summary.json') return e
+        const sm = entryJson(e)
+        const tables = sm.tables as Record<string, number>
+        return jsonEntry('summary.json', {
+          ...sm,
+          tables: { ...tables, users: (tables.users ?? 0) * 2 },
+        })
+      })
+    })
+    const { db, before } = await occupiedTarget()
+    const { run, tmpDir } = restoreWith(file, { target: { db, dialect: 'sqlite' }, force: true })
+    const err = await expectRestoreError(run, 'BACKUP_CORRUPT')
+    expect(err.exitCode).toBe(3)
+    expect(err.message).toContain('rows do not fit the schema')
+    expect(await canonicalDump(db)).toEqual(before)
+    expect(readdirSync(tmpDir)).toEqual([])
   })
 })

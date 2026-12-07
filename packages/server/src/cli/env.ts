@@ -48,6 +48,7 @@ const HINTS: Record<string, string> = {
   APP_SECRET: 'APP_SECRET (at least 32 characters: the secret the server runs with)',
   DB_DRIVER: 'DB_DRIVER (sqlite or postgres)',
   DATABASE_URL: 'DATABASE_URL (required with DB_DRIVER=postgres)',
+  SQLITE_PATH: 'SQLITE_PATH (required with DB_DRIVER=sqlite)',
   STORAGE_DRIVER: 'STORAGE_DRIVER (local or s3; for Cloudflare R2 use s3 with its S3 endpoint)',
 }
 const S3_REQUIRED = [
@@ -84,6 +85,8 @@ export function parseCliEnv(raw: Record<string, string | undefined>, need: CliEn
     // d1 is a Workers binding: the command line reads a D1 database through --from-d1-export.
     if (raw.DB_DRIVER === 'd1') add('DB_DRIVER')
     if (raw.DB_DRIVER === 'postgres' && !raw.DATABASE_URL) add('DATABASE_URL')
+    // No silent default: restoring into (or backing up) the wrong file is worse than an error.
+    if (raw.DB_DRIVER === 'sqlite' && !raw.SQLITE_PATH) add('SQLITE_PATH')
     if (db && db.DB_DRIVER !== 'd1') {
       out.DB_DRIVER = db.DB_DRIVER
       if (db.DB_DRIVER === 'sqlite') out.SQLITE_PATH = db.SQLITE_PATH

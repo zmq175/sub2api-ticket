@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RESTORE_EXIT_CODES } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test } from 'vitest'
-import { canonicalDump } from '../src/backup/canonical'
+import { writeD1Sql } from '../src/cli/d1-sql'
 import { parseCliEnv, UsageError } from '../src/cli/env'
 import { main } from '../src/cli/main'
 import { createSqliteDb } from '../src/db/dialects'
@@ -12,6 +12,7 @@ import { migrateNode } from '../src/db/migrate'
 import { migrationsDir } from '../src/db/migrations-dir'
 import type { Db } from '../src/db/schema'
 import { APP_VERSION } from '../src/version'
+import { dumpWithoutLinks } from './fixtures/archive-io'
 import { seedOneRowPerTable } from './fixtures/backup-seed'
 
 const SECRET = 'cli-secret-cli-secret-cli-secret-0123456'
@@ -72,6 +73,9 @@ async function cliBackup() {
   })
   expect(r.code, r.stderr).toBe(0)
   expect(report(r)).toMatchObject({ ok: true, file: out })
+  // owner-only: the archive holds every row and the sealed secrets
+  expect(statSync(out).mode & 0o777).toBe(0o600)
+  expect(readdirSync(dir).filter((f) => f.endsWith('.partial'))).toEqual([])
   return { dir, src, out }
 }
 
@@ -86,7 +90,12 @@ describe('cli', () => {
     const help = await run(['--help'])
     expect(help.code).toBe(0)
     expect(help.stdout).toContain('sub2api-ticket restore <file>')
-    expect((await run(['--bogus'])).code).toBe(1)
+    const bogus = await run(['--bogus'])
+    expect(bogus.code).toBe(1)
+    // help goes to stderr; the JSON error stays one short line
+    expect(bogus.stderr).toContain('sub2api-ticket restore <file>')
+    expect(report(bogus)).toMatchObject({ ok: false, error: { code: 'USAGE' } })
+    expect(bogus.stdout).not.toContain('Usage:')
     expect((await run([])).code).toBe(1)
     expect((await run(['restore', 'x.tar.gz', '--bogus'], { APP_SECRET: SECRET })).code).toBe(1)
     expect((await run(['backup'], { APP_SECRET: SECRET })).code).toBe(1)
@@ -112,7 +121,7 @@ describe('cli', () => {
     const a = createSqliteDb(src)
     const b = createSqliteDb(target)
     dbs.push(a, b)
-    expect(await canonicalDump(b)).toEqual(await canonicalDump(a))
+    expect(await dumpWithoutLinks(b)).toEqual(await dumpWithoutLinks(a))
     expect(readFileSync(join(storageDir, ...ATT_KEY.split('/')))).toEqual(Buffer.from([9, 8, 7]))
   })
 
@@ -181,6 +190,7 @@ describe('cli', () => {
     })
     expect(d1.code, d1.stderr).toBe(0)
     expect(readFileSync(sqlFile, 'utf8')).toMatch(/^PRAGMA defer_foreign_keys = true;/)
+    expect(statSync(sqlFile).mode & 0o777).toBe(0o600)
   })
 
   test('STORAGE_DRIVER unset: restore succeeds and warns that attachments are skipped', async () => {
@@ -258,7 +268,7 @@ describe('cli', () => {
     const a = createSqliteDb(src)
     const b = createSqliteDb(target)
     dbs.push(a, b)
-    expect(await canonicalDump(b)).toEqual(await canonicalDump(a))
+    expect(await dumpWithoutLinks(b)).toEqual(await dumpWithoutLinks(a))
   })
 })
 
@@ -280,6 +290,13 @@ describe('parseCliEnv', () => {
     expect(() =>
       parseCliEnv({ APP_SECRET: SECRET, DB_DRIVER: 'd1' }, { db: true, storage: 'none' }),
     ).toThrow(/DB_DRIVER/)
+    // no silent ./data/tickets.db default for a database the command writes or reads
+    expect(() =>
+      parseCliEnv({ APP_SECRET: SECRET, DB_DRIVER: 'sqlite' }, { db: true, storage: 'none' }),
+    ).toThrow(/SQLITE_PATH/)
+    expect(
+      parseCliEnv({ APP_SECRET: SECRET, DB_DRIVER: 'sqlite' }, { db: false, storage: 'none' }),
+    ).toEqual({ APP_SECRET: SECRET })
     expect(
       parseCliEnv(
         { APP_SECRET: SECRET, DB_DRIVER: 'sqlite', SQLITE_PATH: '/x.db' },
@@ -307,5 +324,15 @@ describe('parseCliEnv', () => {
         },
       ),
     ).toMatchObject({ STORAGE_DRIVER: 'local', STORAGE_DIR: './data/attachments' })
+  })
+})
+
+describe('writeD1Sql', () => {
+  test('a failure leaves neither the output nor a partial file', async () => {
+    const dir = newDir()
+    const db = createSqliteDb(join(dir, 'gone.db'))
+    await db.destroy()
+    await expect(writeD1Sql(db, join(dir, 'out.sql'))).rejects.toThrow()
+    expect(readdirSync(dir).filter((f) => f.includes('out.sql'))).toEqual([])
   })
 })
