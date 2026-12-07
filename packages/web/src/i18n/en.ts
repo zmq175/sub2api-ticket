@@ -570,6 +570,9 @@ export default {
     remove: 'Remove tag {name}',
   },
   bulk: {
+    chooseAction: 'Choose an action…',
+    chooseAssignee: 'Choose an assignee…',
+    unassign: 'Unassign',
     title: 'Bulk actions',
     selected: '{n} selected',
     limit: 'At most {n} at a time',

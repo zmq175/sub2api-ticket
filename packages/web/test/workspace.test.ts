@@ -204,7 +204,7 @@ describe('AgentQueue', () => {
       return bodyOf(calls(f, 'POST', '/api/agent/tickets/bulk').at(-1)).action
     }
     await w.get('[data-test="bulk-kind"]').setValue('assign')
-    await w.get('[data-test="bulk-assignee"]').setValue('')
+    await w.get('[data-test="bulk-assignee"]').setValue('__unassign__')
     expect(await apply()).toEqual({ assigneeId: null })
     await w.get('[data-test="bulk-kind"]').setValue('status')
     await w.get('[data-test="bulk-status"]').setValue('resolved')
@@ -215,6 +215,39 @@ describe('AgentQueue', () => {
     await w.get('[data-test="bulk-kind"]').setValue('removeTag')
     await w.get('[data-test="bulk-tag"]').setValue('billing')
     expect(await apply()).toEqual({ removeTags: ['billing'] })
+  })
+
+  it('nothing is applied until an action (and an assignee) is chosen', async () => {
+    const f = queueApi(undefined, { results: [{ number: 1, ok: true }] })
+    const w = mount(AgentQueue, { global })
+    await flushPromises()
+    await w.findAll('[data-test="select-row"]')[0]?.setValue(true)
+    const apply = () => w.get('[data-test="bulk-apply"]')
+    expect((w.get('[data-test="bulk-kind"]').element as HTMLSelectElement).value).toBe('')
+    expect(apply().attributes('disabled')).toBeDefined()
+    await apply().trigger('click')
+    await w.get('[data-test="bulk-kind"]').setValue('assign')
+    expect((w.get('[data-test="bulk-assignee"]').element as HTMLSelectElement).value).toBe('')
+    expect(apply().attributes('disabled')).toBeDefined()
+    await apply().trigger('click')
+    await flushPromises()
+    expect(calls(f, 'POST', '/api/agent/tickets/bulk')).toHaveLength(0)
+  })
+
+  it('bulk tag names follow the 32-character rule', async () => {
+    const f = queueApi(undefined, { results: [{ number: 1, ok: true }] })
+    const w = mount(AgentQueue, { global })
+    await flushPromises()
+    await w.findAll('[data-test="select-row"]')[0]?.setValue(true)
+    await w.get('[data-test="bulk-kind"]').setValue('addTag')
+    expect(w.get('[data-test="bulk-tag"]').attributes('maxlength')).toBe('32')
+    await w.get('[data-test="bulk-tag"]').setValue('x'.repeat(33))
+    await w.get('[data-test="bulk-apply"]').trigger('click')
+    await flushPromises()
+    expect(calls(f, 'POST', '/api/agent/tickets/bulk')).toHaveLength(0)
+    expect(w.get('[data-test="bulk-bar"]').text()).toContain(
+      String(i18n.global.t('errors.TAG_INVALID')),
+    )
   })
 
   it('allows at most 20 selected tickets', async () => {
@@ -305,6 +338,28 @@ describe('TicketDetail staff sidebar', () => {
     expect(badge.text()).toBe(String(i18n.global.t(`slaBadge.state.${state}`)))
   })
 
+  it('paused: the first-response countdown keeps running until the first response', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    const sla = {
+      firstResponseDueAt: NOW + 20 * 60_000,
+      resolveDueAt: NOW + 60 * 60_000,
+      pausedAt: NOW - 1,
+      state: 'paused' as const,
+    }
+    let w = mount(SlaBadge, { props: { sla, firstResponseAt: null, countdown: true }, global })
+    expect(w.text()).toContain(String(i18n.global.t('slaBadge.target.first_response')))
+    expect(w.text()).toContain('20 分钟')
+    expect(w.find('[data-test="sla-paused"]').exists()).toBe(true)
+    w.unmount()
+    // after the first response only the (paused) resolution clock is left: no countdown
+    w = mount(SlaBadge, { props: { sla, firstResponseAt: NOW - 5, countdown: true }, global })
+    expect(w.text()).not.toContain('分钟')
+    expect(w.text()).not.toContain(String(i18n.global.t('slaBadge.target.first_response')))
+    expect(w.find('[data-test="sla-paused"]').exists()).toBe(true)
+    w.unmount()
+  })
+
   it('shows overdue time once the deadline passed', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(NOW)
@@ -362,6 +417,17 @@ describe('TicketDetail staff sidebar', () => {
     await flushPromises()
     put = calls(f, 'PUT', '/api/agent/tickets/7/tags')
     expect(bodyOf(put.at(-1))).toEqual({ tags: ['Refund'] })
+    w.unmount()
+  })
+
+  it('a closed ticket shows its tags read-only', async () => {
+    const f = detailApi({ ticket: { status: 'closed', tags: ['billing', 'vip'] } })
+    const w = mount(TicketDetail, { global })
+    await flushPromises()
+    expect(w.findAll('[data-test="tag-chip"]').map((c) => c.text())).toEqual(['billing', 'vip'])
+    expect(w.find('[data-test="tag-input"]').exists()).toBe(false)
+    expect(w.find('[data-test="tag-remove"]').exists()).toBe(false)
+    expect(calls(f, 'GET', '/api/agent/tags')).toHaveLength(0)
     w.unmount()
   })
 

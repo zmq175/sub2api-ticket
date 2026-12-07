@@ -107,6 +107,11 @@ watch(
         <option v-for="a in assignees" :key="a.id" :value="a.id">{{ a.username }}</option>
       </select>
     </label>
-    <TagEditor v-if="ticket.tags" v-model="tagList" :ticket-number="ticket.number" />
+    <TagEditor
+      v-if="ticket.tags"
+      v-model="tagList"
+      :ticket-number="ticket.number"
+      :readonly="closed"
+    />
   </aside>
 </template>

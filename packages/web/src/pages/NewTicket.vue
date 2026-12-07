@@ -13,7 +13,7 @@ import MarkdownEditor from '../components/MarkdownEditor.vue'
 // biome-ignore lint/style/useImportType: also used as a component in the template
 import TurnstileWidget from '../components/TurnstileWidget.vue'
 import { useErrorText } from '../format'
-import { usePublicSite } from '../site'
+import { loadPublicSite, usePublicSite } from '../site'
 import type { TicketDto } from '../types'
 import { ui } from '../ui'
 
@@ -59,7 +59,17 @@ const composer = ref<InstanceType<typeof AttachmentComposer> | null>(null)
 const turnstileKey = computed(() => site.value?.turnstileSiteKey || '')
 const turnstileToken = ref('')
 const turnstile = ref<InstanceType<typeof TurnstileWidget> | null>(null)
-const waitingForTurnstile = computed(() => !!turnstileKey.value && !turnstileToken.value)
+/**
+ * Whether Turnstile is on is only known once the site info has arrived (a failed fetch counts as
+ * arrived: the server then answers TURNSTILE_FAILED if a token was needed).
+ */
+const siteSettled = ref(!!site.value)
+loadPublicSite().then(() => {
+  siteSettled.value = true
+})
+const waitingForTurnstile = computed(
+  () => !siteSettled.value || (!!turnstileKey.value && !turnstileToken.value),
+)
 
 onMounted(async () => {
   // Attachments are optional: without a config the form simply has no composer.

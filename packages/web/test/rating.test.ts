@@ -231,6 +231,42 @@ describe('rating', () => {
   })
 })
 
+describe('moving between tickets', () => {
+  it('does not carry a rating over to the next ticket', async () => {
+    state.rating = { rating: 3, comment: null, at: 1 }
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/api/tickets/7') return json({ ticket: { ...base, ...state }, messages: [] })
+      if (path === '/api/tickets/8')
+        return json({
+          ticket: {
+            ...base,
+            id: 't8',
+            number: 8,
+            numberLabel: '#000008',
+            status: 'resolved',
+            rating: null,
+          },
+          messages: [],
+        })
+      if (path === '/api/attachments/config')
+        return json({
+          maxBytes: 1000,
+          maxPerMessage: 6,
+          clientCompression: true,
+          mimeTypes: ['image/png'],
+        })
+      return json({ replies: true })
+    })
+    const w = await render()
+    expect(w.find('[data-test="rated"]').exists()).toBe(true)
+    nav.route.params.number = '8'
+    await flushPromises()
+    expect(w.find('[data-test="rated"]').exists()).toBe(false)
+    expect(w.find('[data-test="rate-form"]').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
 describe('link (restricted) sessions', () => {
   beforeEach(() => {
     auth.scope = { ticketNumber: 7 }

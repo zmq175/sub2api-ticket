@@ -241,6 +241,7 @@ const cannedValues = computed<CannedValues | undefined>(() =>
         <MessageTimeline :messages="messages" @expired="onExpired" />
         <RatingWidget
           v-if="showRating"
+          :key="ticket.number"
           :ticket-number="ticket.number"
           :rating="ticket.rating"
           @stale="load"

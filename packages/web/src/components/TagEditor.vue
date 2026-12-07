@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { MAX_TAG_LENGTH, MAX_TAGS_PER_TICKET } from '@sub2api-ticket/shared'
+import { MAX_TAGS_PER_TICKET } from '@sub2api-ticket/shared'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
 import { useErrorText } from '../format'
+import { validTagName } from '../tag-name'
 import { tags as allTags, loadTags } from '../tags'
 
-const props = defineProps<{ ticketNumber: number; disabled?: boolean }>()
+/** `readonly`: the ticket is closed (the server answers 409 TICKET_CLOSED): plain chips only. */
+const props = defineProps<{ ticketNumber: number; readonly?: boolean }>()
 const model = defineModel<string[]>({ required: true })
 
 const { t } = useI18n()
@@ -16,7 +18,7 @@ const error = ref('')
 const busy = ref(false)
 
 onMounted(() => {
-  loadTags().catch(() => {}) // suggestions only
+  if (!props.readonly) loadTags().catch(() => {}) // suggestions only
 })
 
 async function save(next: string[]) {
@@ -40,11 +42,10 @@ async function save(next: string[]) {
 
 /** Same rules as the server (trimmed, 1–32 code points, unique by lowercase, at most 10). */
 function add() {
-  const name = input.value.trim()
   error.value = ''
-  if (!name) return
-  const length = [...name].length
-  if (length > MAX_TAG_LENGTH) {
+  if (!input.value.trim()) return
+  const name = validTagName(input.value)
+  if (!name) {
     error.value = t('errors.TAG_INVALID')
     return
   }
@@ -75,10 +76,11 @@ function remove(name: string) {
       >
         <span data-test="tag-chip">{{ name }}</span>
         <button
+          v-if="!readonly"
           type="button"
           class="rounded-full px-1 text-gray-500 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-600"
           :aria-label="$t('tags.remove', { name })"
-          :disabled="busy || disabled"
+          :disabled="busy"
           data-test="tag-remove"
           @click="remove(name)"
         >
@@ -86,22 +88,23 @@ function remove(name: string) {
         </button>
       </li>
     </ul>
-    <div class="flex gap-1">
+    <p v-else-if="readonly" class="text-sm text-gray-500">{{ $t('common.none') }}</p>
+    <div v-if="!readonly" class="flex gap-1">
       <input
         v-model="input"
         class="input"
         :list="`tag-options-${ticketNumber}`"
         :placeholder="$t('tags.placeholder')"
         :aria-label="$t('tags.placeholder')"
-        :disabled="busy || disabled"
+        :disabled="busy"
         data-test="tag-input"
         @keydown.enter.prevent="add"
       />
-      <button type="button" class="btn-ghost" :disabled="busy || disabled || !input.trim()" @click="add">
+      <button type="button" class="btn-ghost" :disabled="busy || !input.trim()" @click="add">
         {{ $t('common.add') }}
       </button>
     </div>
-    <datalist :id="`tag-options-${ticketNumber}`">
+    <datalist v-if="!readonly" :id="`tag-options-${ticketNumber}`">
       <option v-for="tag in allTags" :key="tag.id" :value="tag.name" />
     </datalist>
     <p v-if="error" class="error-text mt-1 text-xs" role="alert">{{ error }}</p>

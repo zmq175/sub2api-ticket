@@ -3,12 +3,15 @@ import {
   type BulkBody,
   type BulkResult,
   MAX_BULK,
+  MAX_TAG_LENGTH,
   TICKET_STATUSES,
   type TicketStatus,
 } from '@sub2api-ticket/shared'
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ApiError, api } from '../api'
 import { useErrorText } from '../format'
+import { validTagName } from '../tag-name'
 import type { AssigneeDto } from '../types'
 
 const props = defineProps<{ numbers: number[]; assignees: AssigneeDto[] }>()
@@ -20,9 +23,14 @@ const emit = defineEmits<{
 
 type Kind = 'assign' | 'status' | 'addTag' | 'removeTag'
 const KINDS: Kind[] = ['assign', 'status', 'addTag', 'removeTag']
+/** Explicit choice for "unassign": an untouched select must never unassign everything. */
+const UNASSIGN = '__unassign__'
 
+const { t } = useI18n()
 const errorText = useErrorText()
-const kind = ref<Kind>('assign')
+/** '' until the agent picks an action, so Apply cannot run by accident. */
+const kind = ref<Kind | ''>('')
+/** '' until a person (or UNASSIGN) is picked. */
 const assigneeId = ref('')
 const status = ref<TicketStatus>('resolved')
 const tag = ref('')
@@ -30,31 +38,50 @@ const busy = ref(false)
 const error = ref('')
 const failures = ref<{ number: number; reason: string }[]>([])
 
-const ready = computed(
-  () =>
-    !busy.value && ((kind.value !== 'addTag' && kind.value !== 'removeTag') || !!tag.value.trim()),
-)
+const ready = computed(() => {
+  if (busy.value) return false
+  switch (kind.value) {
+    case '':
+      return false
+    case 'assign':
+      return assigneeId.value !== ''
+    case 'status':
+      return true
+    default:
+      return !!tag.value.trim()
+  }
+})
 
-function action(): BulkBody['action'] {
+/** The action to send, or null (with `error` set) when the tag name is invalid. */
+function action(): BulkBody['action'] | null {
   switch (kind.value) {
     case 'assign':
-      return { assigneeId: assigneeId.value || null }
+      return { assigneeId: assigneeId.value === UNASSIGN ? null : assigneeId.value }
     case 'status':
       return { status: status.value }
     case 'addTag':
-      return { addTags: [tag.value.trim()] }
-    case 'removeTag':
-      return { removeTags: [tag.value.trim()] }
+    case 'removeTag': {
+      const name = validTagName(tag.value)
+      if (!name) {
+        error.value = t('errors.TAG_INVALID')
+        return null
+      }
+      return kind.value === 'addTag' ? { addTags: [name] } : { removeTags: [name] }
+    }
+    default:
+      return null
   }
 }
 
 async function apply() {
   if (!ready.value) return
-  busy.value = true
   error.value = ''
   failures.value = []
+  const act = action()
+  if (!act) return
+  busy.value = true
   try {
-    const body: BulkBody = { numbers: props.numbers.slice(0, MAX_BULK), action: action() }
+    const body: BulkBody = { numbers: props.numbers.slice(0, MAX_BULK), action: act }
     const r = await api<BulkResult>('/api/agent/tickets/bulk', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -86,6 +113,7 @@ async function apply() {
         {{ $t('bulk.limit', { n: MAX_BULK }) }}
       </span>
       <select v-model="kind" class="input w-auto" :aria-label="$t('bulk.action')" data-test="bulk-kind">
+        <option value="" disabled>{{ $t('bulk.chooseAction') }}</option>
         <option v-for="k in KINDS" :key="k" :value="k">{{ $t(`bulk.kind.${k}`) }}</option>
       </select>
       <select
@@ -95,7 +123,8 @@ async function apply() {
         :aria-label="$t('staff.assignee')"
         data-test="bulk-assignee"
       >
-        <option value="">{{ $t('common.unassigned') }}</option>
+        <option value="" disabled>{{ $t('bulk.chooseAssignee') }}</option>
+        <option :value="UNASSIGN">{{ $t('bulk.unassign') }}</option>
         <option v-for="a in assignees" :key="a.id" :value="a.id">{{ a.username }}</option>
       </select>
       <select
@@ -108,10 +137,10 @@ async function apply() {
         <option v-for="s in TICKET_STATUSES" :key="s" :value="s">{{ $t(`status.${s}`) }}</option>
       </select>
       <input
-        v-else
+        v-else-if="kind"
         v-model="tag"
         class="input w-40"
-        maxlength="64"
+        :maxlength="MAX_TAG_LENGTH"
         :aria-label="$t('tags.label')"
         :placeholder="$t('tags.label')"
         data-test="bulk-tag"

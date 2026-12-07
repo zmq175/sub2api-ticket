@@ -31,9 +31,11 @@ onMounted(() => {
 })
 onBeforeUnmount(() => clearInterval(timer))
 
-const due = computed(() =>
-  props.sla?.state === 'paused' ? null : nextDue(props.sla, props.firstResponseAt ?? null),
-)
+/** While paused only the resolution clock stops: a pending first response keeps counting. */
+const due = computed(() => {
+  const next = nextDue(props.sla, props.firstResponseAt ?? null)
+  return props.sla?.state === 'paused' && next?.target !== 'first_response' ? null : next
+})
 /** Whole minutes left (rounded up) or overdue (rounded down). */
 const dueText = computed(() => {
   if (!due.value) return ''
@@ -62,7 +64,7 @@ const dueText = computed(() => {
       <span class="text-gray-500 dark:text-gray-400">{{ $t(`slaBadge.target.${due.target}`) }}</span>
       {{ dueText }}
     </span>
-    <span v-else-if="sla.state === 'paused'" class="text-gray-500 dark:text-gray-400">
+    <span v-if="sla.state === 'paused'" class="text-gray-500 dark:text-gray-400" data-test="sla-paused">
       {{ $t('slaBadge.pausedHint') }}
     </span>
   </div>

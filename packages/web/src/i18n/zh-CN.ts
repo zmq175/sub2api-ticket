@@ -560,6 +560,9 @@ export default {
     remove: '移除标签 {name}',
   },
   bulk: {
+    chooseAction: '选择操作…',
+    chooseAssignee: '选择处理人…',
+    unassign: '取消分配（设为未分配）',
     title: '批量操作',
     selected: '已选 {n} 张',
     limit: '一次最多 {n} 张',

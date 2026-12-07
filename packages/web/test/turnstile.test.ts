@@ -17,7 +17,7 @@ vi.mock('vue-router', () => ({ useRoute: () => nav.route, useRouter: () => ({ pu
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-const site = (turnstileSiteKey: string | null) => ({
+const siteInfo = (turnstileSiteKey: string | null) => ({
   siteName: 'S',
   openInSiteUrl: 'https://x',
   logoUrl: null,
@@ -98,7 +98,7 @@ beforeEach(() => {
       node instanceof HTMLScriptElement ? holder.appendChild(node) : append(node),
   )
   fetchMock = vi.fn().mockImplementation(async (path: string) => {
-    if (path === '/api/public/site') return json(site(siteKey))
+    if (path === '/api/public/site') return json(siteInfo(siteKey))
     if (path === '/api/categories')
       return json([{ id: 'c1', nameZh: '账号', nameEn: 'Account', sort: 0, active: true }])
     if (path === '/api/attachments/config')
@@ -195,6 +195,36 @@ describe('Turnstile on NewTicket', () => {
       String(i18n.global.t('turnstile.loadFailed')),
     )
     expect(scripts()).toHaveLength(0)
+    w.unmount()
+  })
+})
+
+describe('NewTicket before the site info arrives', () => {
+  it('keeps submit disabled until /api/public/site has answered', async () => {
+    const pending: { answer?: (r: Response) => void } = {}
+    const defaultImpl = fetchMock.getMockImplementation() as
+      | ((path: string, init?: RequestInit) => Promise<Response>)
+      | undefined
+    fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+      path === '/api/public/site'
+        ? new Promise<Response>((resolve) => {
+            pending.answer = resolve
+          })
+        : defaultImpl?.(path, init),
+    )
+    const site = loadPublicSite(true)
+    await loadCategories(true)
+    const w = mount(NewTicket, {
+      global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await fill(w)
+    expect(submitButton(w).disabled).toBe(true)
+    pending.answer?.(json(siteInfo(null)))
+    await site
+    await flushPromises()
+    expect(submitButton(w).disabled).toBe(false)
     w.unmount()
   })
 })
