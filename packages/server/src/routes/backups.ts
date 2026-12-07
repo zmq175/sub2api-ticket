@@ -70,7 +70,8 @@ export function registerBackupRoutes(api: Hono, deps: AppDeps): void {
     return c.json(link)
   })
 
-  // A top-level browser navigation: errors are a small page, not JSON.
+  // A top-level browser navigation: errors are a small page, not JSON. Hono answers HEAD with the
+  // GET route (the request keeps its HEAD method).
   api.get('/backup-download/:id', async (c) => {
     try {
       return await serveBackup(deps, c)
@@ -105,13 +106,18 @@ async function serveBackup(deps: AppDeps, c: Context): Promise<Response> {
   if (!row || row.status === 'deleting') throw notFound()
   if (row.status !== 'done') throw notReady()
 
-  const stream = await openBackupStream(deps, row)
   const headers: Record<string, string> = {
     'Content-Type': 'application/gzip',
     'Content-Disposition': `attachment; filename="${backupFileName(row)}"`,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   }
+  if (c.req.method === 'HEAD') {
+    // The same headers without touching storage (nothing would read the stream).
+    headers['Content-Length'] = String(row.sizeBytes)
+    return new Response(null, { status: 200, headers })
+  }
+  const stream = await openBackupStream(deps, row)
   if (typeof FixedLengthStream !== 'undefined') {
     // Workers drop a hand-set Content-Length on a streamed body; a FixedLengthStream sends it.
     const fixed = new FixedLengthStream(row.sizeBytes)
@@ -230,7 +236,8 @@ a{display:inline-block;margin-top:.75rem;color:#2563eb}
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
       'Cache-Control': 'no-store',
     },
   })

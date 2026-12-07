@@ -7,6 +7,7 @@ import { putBackupSettings } from '../src/domain/backup-settings'
 import { uuidv7 } from '../src/ids'
 import { signBackupUrl, verifyBackupUrl } from '../src/security/backup-url'
 import { createMemoryStore } from '../src/storage/memory'
+import type { BlobStore } from '../src/storage/types'
 import {
   closeAll,
   createTestContext,
@@ -21,7 +22,7 @@ afterAll(closeAll)
 // biome-ignore lint/suspicious/noExplicitAny: test helper for loosely-typed JSON
 const j = async (r: Response): Promise<any> => r.json()
 
-const DOWNLOAD_CSP = "default-src 'none'; style-src 'unsafe-inline'"
+const DOWNLOAD_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 async function bytesOf(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   return new Uint8Array(await new Response(body).arrayBuffer())
@@ -68,7 +69,16 @@ describe('backup url signing', () => {
 
 describe.each(dialectsUnderTest())('backup endpoints (%s)', (d) => {
   async function setup() {
-    const storage = createMemoryStore()
+    const inner = createMemoryStore()
+    /** Keys read from storage, in order. */
+    const gets: string[] = []
+    const storage: BlobStore = {
+      ...inner,
+      get: (key) => {
+        gets.push(key)
+        return inner.get(key)
+      },
+    }
     const c = await createTestContext({ dialect: d, storage })
     const admin = await loginAs(c, { id: 1, email: 'admin@x.com', role: 'admin' })
     const agent = await loginAs(c, { id: 2, email: 'agent@x.com', role: 'agent' })
@@ -133,7 +143,7 @@ describe.each(dialectsUnderTest())('backup endpoints (%s)', (d) => {
         .orderBy('createdAt')
         .orderBy('id')
         .execute()
-    return { ...c, storage, admin, agent, user, req, doneBackup, linkFor, segmentsOf, audits }
+    return { ...c, storage, gets, admin, agent, user, req, doneBackup, linkFor, segmentsOf, audits }
   }
 
   /** The download error page: HTML with the code, a way back, no external resources. */
@@ -296,6 +306,22 @@ describe.each(dialectsUnderTest())('backup endpoints (%s)', (d) => {
     expect(names[0]).toBe('manifest.json')
     expect(names.at(-1)).toBe('summary.json')
     expect(names).toContain('tables/users/00001.jsonl')
+
+    // HEAD: the same headers, no body, and storage is never touched
+    c.gets.length = 0
+    const head = await c.app.request(url, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    for (const h of [
+      'content-type',
+      'content-length',
+      'content-disposition',
+      'cache-control',
+      'x-content-type-options',
+    ]) {
+      expect(head.headers.get(h), h).toBe(r.headers.get(h))
+    }
+    expect((await head.arrayBuffer()).byteLength).toBe(0)
+    expect(c.gets).toEqual([])
   })
 
   test('download link: expired, tampered sig, other backup id, other user id → 403 DOWNLOAD_LINK_INVALID', async () => {
@@ -333,6 +359,12 @@ describe.each(dialectsUnderTest())('backup endpoints (%s)', (d) => {
     ]
     for (const b of bad) {
       await expectErrorPage(await c.app.request(b), 403, 'DOWNLOAD_LINK_INVALID')
+      // the admin's bearer session never stands in for the signature
+      await expectErrorPage(
+        await c.app.request(b, { headers: { authorization: `Bearer ${c.admin.session}` } }),
+        403,
+        'DOWNLOAD_LINK_INVALID',
+      )
     }
 
     // valid up to and including exp, then rejected

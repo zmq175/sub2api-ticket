@@ -17,6 +17,8 @@ const j = async (r: Response): Promise<any> => r.json()
 const BUDGET = 40
 /** The download: the link's user, its team role (sub2api admins skip it), the backup row. */
 const DOWNLOAD_BUDGET = 3
+/** Written through the binding directly (no storage-key check); outside every app key prefix. */
+const SCRATCH = 'test/backup-download-copy'
 
 function bytes(n: number, seed: number): Uint8Array {
   const out = new Uint8Array(n)
@@ -103,19 +105,19 @@ describe('backup download on D1 and R2', () => {
         c.close()
       },
     })
-    await expect(env.ATTACHMENTS.put('healthz/probe', plain)).rejects.toThrow(/known length/)
+    await expect(env.ATTACHMENTS.put(SCRATCH, plain)).rejects.toThrow(/known length/)
     const before = counted.count()
     const streamed = await app.request(url)
     expect(streamed.status).toBe(200)
     expect(streamed.headers.get('content-type')).toBe('application/gzip')
-    const copy = await env.ATTACHMENTS.put('healthz/probe', streamed.body)
+    const copy = await env.ATTACHMENTS.put(SCRATCH, streamed.body)
     expect(counted.count() - before).toBeLessThanOrEqual(DOWNLOAD_BUDGET)
     expect(copy?.size).toBe(size)
-    const stored = await env.ATTACHMENTS.get('healthz/probe')
+    const stored = await env.ATTACHMENTS.get(SCRATCH)
     expect(new Uint8Array(await (stored as R2ObjectBody).arrayBuffer())).toEqual(
       new Uint8Array(await new Blob(segments).arrayBuffer()),
     )
-    await env.ATTACHMENTS.delete('healthz/probe')
+    await env.ATTACHMENTS.delete(SCRATCH)
 
     const dl = await counting(() => app.request(url), 200)
     expect(dl.queries).toBeLessThanOrEqual(DOWNLOAD_BUDGET)
@@ -143,5 +145,7 @@ describe('backup download on D1 and R2', () => {
     const gone = await counting(() => app.request(url), 404)
     expect(gone.queries).toBeLessThanOrEqual(DOWNLOAD_BUDGET)
     await env.DB.prepare('DELETE FROM backups').run()
+    await env.ATTACHMENTS.delete(segments.map((_, i) => segmentKey(id, i)))
+    expect((await env.ATTACHMENTS.list({ prefix: `backups/${id}/` })).objects).toEqual([])
   })
 })
