@@ -449,7 +449,7 @@ export default {
       '已发出的邮件链接全部立即失效，通过链接登录的会话也会退出。之后发出的邮件使用新链接。',
     revokeConfirm: '确定吊销目前发出的所有邮件链接吗？此操作无法撤销。',
     revokeConfirmBtn: '确认吊销',
-    revokeDone: '所有邮件链接已吊销（第 {n} 代）',
+    revokeDone: '所有邮件链接已吊销',
     siteMoved: '站点名称和站内打开地址请在{link}页面修改。',
     generalLink: '常规设置',
     coalesce: '合并窗口（秒）',
