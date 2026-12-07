@@ -683,7 +683,7 @@ export default {
       CPU_LIMIT:
         'Stopped: each step ran over the Worker CPU limit, even with the smallest batch. On the Cloudflare Free plan (10 ms of CPU per run), back up with scripts/cloudflare/backup.sh on your own computer, or rely on D1 Time Travel (7 days on Free).',
       TIMEOUT:
-        'Not finished within 48 hours. On the Cloudflare Free plan a Worker exports a limited number of rows per day; back up larger sites with scripts/cloudflare/backup.sh on your own computer.',
+        'Not finished within 7 days. A Worker exports a limited number of rows per day (fewest on the Cloudflare Free plan); back up large sites with scripts/cloudflare/backup.sh on your own computer.',
       STEP_FAILED: 'A backup step failed: {message}',
     },
     freePlanLink: 'What to do on the Cloudflare Free plan',
