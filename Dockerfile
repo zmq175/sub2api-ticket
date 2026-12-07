@@ -44,6 +44,8 @@ COPY --from=build /app/packages/web/dist ./web
 # Attachments live under /data next to the database, so one volume (and its backup) covers both.
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
+COPY --from=build /app/packages/server/bin ./bin
+RUN ln -s /app/bin/sub2api-ticket /usr/local/bin/sub2api-ticket
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

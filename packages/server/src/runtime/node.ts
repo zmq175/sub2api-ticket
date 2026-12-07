@@ -11,6 +11,7 @@ import { Hono } from 'hono'
 import { createApp } from '../app'
 import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
+import { migrationsDir } from '../db/migrations-dir'
 import type { Db } from '../db/schema'
 import { type AppDeps, NODE_MAIL_CAPABILITIES } from '../deps'
 import { type Env, parseEnv } from '../env'
@@ -24,15 +25,6 @@ import type { BlobStore } from '../storage/types'
 export interface NodeServer {
   url: string
   close(): Promise<void>
-}
-
-/** Migrations sit next to the bundle (`dist/node.js` -> `../migrations`) or, from source, two levels up. */
-function migrationsDir(dialect: 'sqlite' | 'postgres'): string {
-  for (const rel of ['../migrations', '../../migrations']) {
-    const p = resolve(import.meta.dirname, rel, dialect)
-    if (existsSync(p)) return p
-  }
-  throw new Error(`migrations directory not found for ${dialect}`)
 }
 
 function openDb(env: Env, logger: Logger): { db: Db; dialect: 'sqlite' | 'postgres' } {
@@ -167,17 +159,33 @@ export async function startNodeServer(
   }
 }
 
-async function main() {
-  const env = parseEnv(process.env)
-  const s = await startNodeServer(env)
+/** After SIGTERM/SIGINT, exit anyway when closing takes longer than this. */
+export const SHUTDOWN_FORCE_EXIT_MS = 10_000
+
+/**
+ * SIGTERM/SIGINT close the server and exit 0 (1 when closing fails). A close that hangs (a stuck
+ * connection or database) is cut short: exit 1 after SHUTDOWN_FORCE_EXIT_MS.
+ */
+export function exitOnSignals(
+  server: Pick<NodeServer, 'close'>,
+  proc: Pick<NodeJS.Process, 'once' | 'exit'> = process,
+  forceAfterMs = SHUTDOWN_FORCE_EXIT_MS,
+): void {
   const shutdown = () => {
-    s.close().then(
-      () => process.exit(0),
-      () => process.exit(1),
+    // unref: the timer alone must not keep a process alive that has otherwise finished.
+    setTimeout(() => proc.exit(1), forceAfterMs).unref()
+    server.close().then(
+      () => proc.exit(0),
+      () => proc.exit(1),
     )
   }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  proc.once('SIGTERM', shutdown)
+  proc.once('SIGINT', shutdown)
+}
+
+async function main() {
+  const env = parseEnv(process.env)
+  exitOnSignals(await startNodeServer(env))
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
