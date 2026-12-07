@@ -279,6 +279,27 @@ describe('EmailTemplatesAdmin', () => {
     expect(w.get('[data-test="preview-text"]').text()).toContain('hello text')
   })
 
+  it.each([
+    ['zh-CN', '工单编号', '为本次服务评分的链接'],
+    ['en', 'Ticket number', 'Link to rate this ticket'],
+  ] as const)('describes each variable in %s', async (locale, ticketNo, ratingLink) => {
+    i18n.global.locale.value = locale
+    stub((p) =>
+      p === '/api/admin/email/templates'
+        ? json([tpl({ variables: ['ticket.no', 'rating.link', 'custom.thing'] })])
+        : undefined,
+    )
+    const w = mount(EmailTemplatesAdmin, { global: { plugins: [i18n] } })
+    await flushPromises()
+    const rows = w.findAll('[data-test="variable-row"]').map((r) => r.text())
+    expect(rows[0]).toContain('ticket.no')
+    expect(rows[0]).toContain(ticketNo)
+    expect(rows[1]).toContain(ratingLink)
+    // an unknown name is listed without a description
+    expect(rows[2]?.trim()).toBe('custom.thing')
+    i18n.global.locale.value = 'zh-CN'
+  })
+
   it('explains {{#if}} sections where a reply can be quoted', async () => {
     stub((p) =>
       p === '/api/admin/email/templates'

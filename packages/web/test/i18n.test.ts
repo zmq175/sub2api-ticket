@@ -86,3 +86,22 @@ describe('every server error code has a message', () => {
     expect(Object.keys(zh.errors)).toContain(code)
   })
 })
+
+describe('P4 error codes (contract)', () => {
+  it.each([
+    'TURNSTILE_FAILED',
+    'TURNSTILE_UNAVAILABLE',
+    'TURNSTILE_INCOMPLETE',
+    'INVALID_ASSIGNEE',
+    'CANNOT_MODIFY_SELF',
+    'ALREADY_RATED',
+    'USER_CONTEXT_DISABLED',
+    'LOGO_INVALID',
+    'TAG_INVALID',
+    'TAG_EXISTS',
+    'TOO_MANY_TAGS',
+  ])('%s', (code) => {
+    expect(Object.keys(en.errors)).toContain(code)
+    expect(Object.keys(zh.errors)).toContain(code)
+  })
+})

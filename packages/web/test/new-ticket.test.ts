@@ -7,7 +7,10 @@ import AttachmentComposer from '../src/components/AttachmentComposer.vue'
 import { i18n } from '../src/i18n'
 import NewTicket from '../src/pages/NewTicket.vue'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ path: '/new', params: {}, query: {} }),
+}))
 
 function stubCategories(list: unknown[]) {
   vi.stubGlobal(

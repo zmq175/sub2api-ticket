@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { type AttachmentConfig, PRIORITIES } from '@sub2api-ticket/shared'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { getAttachmentConfig } from '../attachments'
 import { auth } from '../auth'
@@ -9,18 +10,32 @@ import { categories, loadCategories } from '../categories'
 // biome-ignore lint/style/useImportType: also used as a component in the template
 import AttachmentComposer from '../components/AttachmentComposer.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
+// biome-ignore lint/style/useImportType: also used as a component in the template
+import TurnstileWidget from '../components/TurnstileWidget.vue'
 import { useErrorText } from '../format'
+import { loadPublicSite, usePublicSite } from '../site'
 import type { TicketDto } from '../types'
 import { ui } from '../ui'
 
+const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const errorText = useErrorText()
+const site = usePublicSite()
+
+/** `?from=N` (from a closed ticket's "new ticket referencing it"): start the body with a reference. */
+function referenceText(): string {
+  const from = route.query.from
+  return typeof from === 'string' && /^[1-9]\d{0,9}$/.test(from)
+    ? `${t('newTicket.fromRef', { n: Number(from) })}\n\n`
+    : ''
+}
 
 const form = reactive({
   categoryId: '',
   priority: 'normal',
   subject: '',
-  body: '',
+  body: referenceText(),
   apiKeyName: '',
   group: '',
   model: '',
@@ -40,6 +55,21 @@ const attachmentConfig = ref<AttachmentConfig | null>(null)
 const attachmentIds = ref<string[]>([])
 const uploading = ref(false)
 const composer = ref<InstanceType<typeof AttachmentComposer> | null>(null)
+/** Turnstile is on when the public site info carries a site key. */
+const turnstileKey = computed(() => site.value?.turnstileSiteKey || '')
+const turnstileToken = ref('')
+const turnstile = ref<InstanceType<typeof TurnstileWidget> | null>(null)
+/**
+ * Whether Turnstile is on is only known once the site info has arrived (a failed fetch counts as
+ * arrived: the server then answers TURNSTILE_FAILED if a token was needed).
+ */
+const siteSettled = ref(!!site.value)
+loadPublicSite().then(() => {
+  siteSettled.value = true
+})
+const waitingForTurnstile = computed(
+  () => !siteSettled.value || (!!turnstileKey.value && !turnstileToken.value),
+)
 
 onMounted(async () => {
   // Attachments are optional: without a config the form simply has no composer.
@@ -70,11 +100,11 @@ function buildContext() {
 }
 
 async function submit() {
-  if (subjectTooLong.value) return
+  if (subjectTooLong.value || waitingForTurnstile.value) return
   busy.value = true
   error.value = ''
   try {
-    const t = await api<TicketDto>('/api/tickets', {
+    const created = await api<TicketDto>('/api/tickets', {
       method: 'POST',
       body: JSON.stringify({
         subject: form.subject.trim(),
@@ -83,11 +113,14 @@ async function submit() {
         body: form.body,
         attachmentIds: attachmentIds.value,
         context: buildContext(),
+        ...(turnstileKey.value ? { turnstileToken: turnstileToken.value } : {}),
       }),
     })
-    router.push(`/t/${t.number}`)
+    router.push(`/t/${created.number}`)
   } catch (e) {
     error.value = errorText(e)
+    // The token is spent (or was refused): solve a fresh challenge before the next try.
+    turnstile.value?.reset()
   } finally {
     busy.value = false
   }
@@ -182,11 +215,24 @@ async function submit() {
           </div>
         </div>
       </div>
+      <TurnstileWidget
+        v-if="turnstileKey"
+        ref="turnstile"
+        v-model:token="turnstileToken"
+        :site-key="turnstileKey"
+      />
       <div class="flex justify-end gap-2">
         <RouterLink to="/" class="btn-ghost">{{ $t('common.cancel') }}</RouterLink>
         <button
           class="btn-primary"
-          :disabled="busy || uploading || !form.body.trim() || !form.subject.trim() || subjectTooLong"
+          :disabled="
+            busy ||
+            uploading ||
+            !form.body.trim() ||
+            !form.subject.trim() ||
+            subjectTooLong ||
+            waitingForTurnstile
+          "
         >
           {{ busy ? $t('newTicket.submitting') : $t('newTicket.submit') }}
         </button>

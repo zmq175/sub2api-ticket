@@ -160,6 +160,24 @@ describe('expired sessions', () => {
     expect(w.get('a[data-test="open-in-site"]').attributes('href')).toBe('https://acme.test/')
   })
 
+  it('links turned off while a link page is open show the link error, not an inline one', async () => {
+    auth.user = user as never
+    auth.scope = { ticketNumber: 7 }
+    markSessionExpired('LINKS_DISABLED')
+    expect(auth).toMatchObject({
+      user: null,
+      scope: null,
+      code: 'LINKS_DISABLED',
+      linkExpired: true,
+    })
+    site()
+    const w = mount(SessionError, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.text()).toContain(i18n.global.t('link.errorTitle'))
+    expect(w.text()).toContain(i18n.global.t('errors.LINKS_DISABLED'))
+    expect(w.get('a[data-test="open-in-site"]').attributes('href')).toBe('https://acme.test/')
+  })
+
   it('an ordinary session still says to refresh the parent page', async () => {
     auth.user = user as never
     markSessionExpired()

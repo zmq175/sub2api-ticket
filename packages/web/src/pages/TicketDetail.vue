@@ -4,14 +4,18 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { auth, isStaff } from '../auth'
+import type { CannedValues } from '../canned'
 import { categories, categoryName, loadCategories } from '../categories'
 import MessageTimeline from '../components/MessageTimeline.vue'
+import PresenceBanner from '../components/PresenceBanner.vue'
 import PriorityBadge from '../components/PriorityBadge.vue'
+import RatingWidget from '../components/RatingWidget.vue'
 // biome-ignore lint/style/useImportType: ReplyBox is used as a component in the template (Biome only sees the type usage)
 import ReplyBox, { type ReplyPayload } from '../components/ReplyBox.vue'
+import RequesterPanel from '../components/RequesterPanel.vue'
 import StaffPanel from '../components/StaffPanel.vue'
 import StatusBadge from '../components/StatusBadge.vue'
-import { fmtTime, useErrorText } from '../format'
+import { fmtTime, useContextEntries, useErrorText } from '../format'
 import type { AssigneeDto, MessageDto, TicketDto } from '../types'
 
 const route = useRoute()
@@ -86,6 +90,19 @@ async function reply(p: ReplyPayload) {
   }
 }
 
+async function reopen() {
+  busy.value = true
+  error.value = ''
+  try {
+    await api(`/api/tickets/${number.value}/reopen`, { method: 'POST' })
+    await load()
+  } catch (e) {
+    error.value = errorText(e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function closeTicket() {
   if (!window.confirm(t('detail.closeConfirm'))) return
   busy.value = true
@@ -133,14 +150,32 @@ watch(number, () => {
 })
 
 const isClosed = computed(() => ticket.value?.status === 'closed')
+const isResolved = computed(() => ticket.value?.status === 'resolved')
 // Closing is not on the link-session whitelist (it would answer 403 SCOPE_RESTRICTED).
 const canClose = computed(() => !agentMode.value && !scoped.value && !isClosed.value)
-const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
+// Reopen and rating are on the whitelist; both are the requester's (user side only).
+const canReopen = computed(() => !agentMode.value && isResolved.value)
+const showRating = computed(() => !agentMode.value && (isResolved.value || isClosed.value))
+// Filing a new ticket is not possible from a link session.
+const canReference = computed(() => !agentMode.value && !scoped.value && isClosed.value)
+const toContextEntries = useContextEntries()
+// Staff see the related info in the requester panel.
 const contextEntries = computed(() =>
-  Object.entries(ticket.value?.context ?? {}).map(([k, v]) => [
-    CONTEXT_LABELS.has(k) ? t(`newTicket.${k}`) : k,
-    k === 'occurredAt' && typeof v === 'number' ? fmtTime(v) : String(v),
-  ]),
+  showStaffPanel.value ? [] : toContextEntries(ticket.value?.context),
+)
+
+/** Presence: "replying" while the reply box holds a draft (a closed ticket has no reply box). */
+const drafting = ref(false)
+const cannedValues = computed<CannedValues | undefined>(() =>
+  ticket.value && showStaffPanel.value
+    ? {
+        'user.name': ticket.value.requester.username,
+        'user.email': ticket.value.requester.email,
+        'ticket.number': ticket.value.numberLabel,
+        'ticket.subject': ticket.value.subject,
+        'agent.name': auth.user?.username ?? '',
+      }
+    : undefined,
 )
 </script>
 
@@ -156,14 +191,30 @@ const contextEntries = computed(() =>
     <p v-if="!ticket && !error" class="mt-4 text-gray-500">{{ $t('common.loading') }}</p>
     <div v-if="ticket" class="mt-3 grid gap-4" :class="showStaffPanel ? 'lg:grid-cols-[1fr_18rem]' : ''">
       <div class="min-w-0 space-y-4">
+        <PresenceBanner
+          v-if="showStaffPanel"
+          :key="ticket.number"
+          :ticket-number="ticket.number"
+          :mode="drafting && !isClosed ? 'replying' : 'viewing'"
+        />
         <header class="card p-4">
           <div class="flex flex-wrap items-start gap-2">
             <h1 class="text-lg font-semibold">
               <span class="text-gray-400">{{ ticket.numberLabel }}</span> {{ ticket.subject }}
             </h1>
             <button
+              v-if="canReopen"
+              class="btn-ghost ml-auto"
+              :disabled="busy"
+              data-test="reopen"
+              @click="reopen"
+            >
+              {{ $t('detail.reopen') }}
+            </button>
+            <button
               v-if="canClose"
-              class="btn-danger ml-auto"
+              class="btn-danger"
+              :class="canReopen ? '' : 'ml-auto'"
               :disabled="busy"
               @click="closeTicket"
             >
@@ -188,10 +239,33 @@ const contextEntries = computed(() =>
           </dl>
         </header>
         <MessageTimeline :messages="messages" @expired="onExpired" />
-        <p v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
-          {{ $t('detail.closedNotice') }}
-        </p>
-        <ReplyBox v-else ref="replyBox" :staff="agentMode && !scoped" :busy="busy" @submit="reply" />
+        <RatingWidget
+          v-if="showRating"
+          :key="ticket.number"
+          :ticket-number="ticket.number"
+          :rating="ticket.rating"
+          @stale="load"
+        />
+        <div v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
+          <p>{{ $t('detail.closedNotice') }}</p>
+          <RouterLink
+            v-if="canReference"
+            :to="`/new?from=${ticket.number}`"
+            class="btn-primary mt-3 inline-flex"
+            data-test="new-referencing"
+          >
+            {{ $t('detail.newReferencing') }}
+          </RouterLink>
+        </div>
+        <ReplyBox
+          v-else
+          ref="replyBox"
+          :staff="agentMode && !scoped"
+          :busy="busy"
+          :canned-values="cannedValues"
+          @submit="reply"
+          @drafting="drafting = $event"
+        />
         <label
           v-if="showEmailToggle && notifyReady"
           class="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300"
@@ -206,13 +280,15 @@ const contextEntries = computed(() =>
           {{ $t('detail.emailMe') }}
         </label>
       </div>
-      <StaffPanel
-        v-if="showStaffPanel"
-        :ticket="ticket"
-        :categories="categories"
-        :assignees="assignees"
-        @updated="load"
-      />
+      <div v-if="showStaffPanel" class="space-y-4">
+        <StaffPanel
+          :ticket="ticket"
+          :categories="categories"
+          :assignees="assignees"
+          @updated="load"
+        />
+        <RequesterPanel :ticket="ticket" />
+      </div>
     </div>
   </section>
 </template>

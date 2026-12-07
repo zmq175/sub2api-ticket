@@ -1,4 +1,4 @@
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { resetAttachmentConfigCache } from '../src/attachments'
@@ -44,6 +44,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+// Runs before the afterEach above (hooks stack): staff pages clear their presence on unmount.
+enableAutoUnmount(afterEach)
 
 function stubApi() {
   const f = vi.fn().mockImplementation(async (path: string) => {

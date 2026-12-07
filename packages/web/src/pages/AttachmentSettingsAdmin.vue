@@ -102,7 +102,12 @@ onMounted(load)
     >
       {{ $t('attachmentSettings.saved') }}
     </p>
-    <form class="card space-y-4 p-4" @submit.prevent="save">
+    <form
+      class="card space-y-4 p-4"
+      @submit.prevent="save"
+      @input="saved = false"
+      @change="saved = false"
+    >
       <div>
         <label class="label" for="att-max-mb">{{ $t('attachmentSettings.maxMb') }}</label>
         <input id="att-max-mb" v-model.number="form.maxMb" type="number" step="any" class="input" />
