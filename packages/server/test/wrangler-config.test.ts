@@ -100,9 +100,12 @@ describe('root wrangler.jsonc (Deploy to Cloudflare button)', () => {
       'BOOTSTRAP_ADMIN_EMAILS',
       'PUBLIC_URL',
       'SUB2API_BASE_URL',
+      'WORKERS_PLAN',
     ])
     // empty means "no bootstrap admins" (env.ts parses '' to an empty list)
     expect(rootConfig.vars.BOOTSTRAP_ADMIN_EMAILS).toBe('')
+    // safe on every plan: "paid" would exceed the Free plan's per-invocation limits
+    expect(rootConfig.vars.WORKERS_PLAN).toBe('free')
   })
 
   test('root config has no account-specific ids', () => {

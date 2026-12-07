@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { canonicalDump } from '../../src/backup/canonical'
 import { gunzip } from '../../src/backup/gzip'
 import {
+  BACKUP_D1_PAID_MAX_STEPS,
   BACKUP_KILLS_AT_MIN,
   BACKUP_SLICE_ROWS_MIN,
   createBackupJob,
@@ -12,6 +13,7 @@ import {
 import { parseTar } from '../../src/backup/tar'
 import { createD1Db } from '../../src/db/d1'
 import type { AppDeps } from '../../src/deps'
+import { startsBackupNow } from '../../src/runtime/worker'
 import { AUTOMATION_JOBS, type CronMeasure, runCronMeasured, sumOf } from './cron'
 
 const workerEnv = {
@@ -203,5 +205,37 @@ describe('backups on D1 and R2', () => {
       kills: 3,
       slice_rows: BACKUP_SLICE_ROWS_MIN,
     })
+  })
+
+  test('on Workers Paid one cron runs the whole 3000-row backup, within the per-invocation budget', async () => {
+    await seed('q', 2)
+    const job = await createBackupJob(deps, {
+      trigger: 'manual',
+      includeAttachments: false,
+      createdBy: 'q-u',
+    })
+    const m = await runCronMeasured(AUTOMATION_CRON, Date.now(), {
+      ...workerEnv,
+      WORKERS_PLAN: 'paid',
+    })
+    expect(await jobStatus(job.id)).toMatchObject({ status: 'done', error_code: null })
+    // Paid allows 1000 D1 queries per invocation: the backup stays well inside it
+    expect(m.perJob.backupTick).toBeLessThanOrEqual(
+      BACKUP_D1_PAID_MAX_STEPS * 10 + EXPECTED_BACKUP_D1_QUERIES,
+    )
+    expect(m.perJob.backupTick).toBeGreaterThan(EXPECTED_BACKUP_D1_QUERIES)
+    expect(sumOf(m, AUTOMATION_JOBS)).toBeLessThanOrEqual(AUTOMATION_MAX)
+  })
+
+  test('Workers Paid starts a backup right after an admin creates or deletes one', () => {
+    const ok = new Response(null, { status: 202 })
+    const at = (method: string, path: string, res = ok) =>
+      startsBackupNow(new Request(`https://tickets.test${path}`, { method }), res)
+    expect(at('POST', '/api/admin/backups')).toBe(true)
+    expect(at('DELETE', '/api/admin/backups/01abc')).toBe(true)
+    expect(at('POST', '/api/admin/backups', new Response(null, { status: 409 }))).toBe(false)
+    expect(at('GET', '/api/admin/backups')).toBe(false)
+    expect(at('POST', '/api/admin/backups/01abc/download-link')).toBe(false)
+    expect(at('POST', '/api/admin/settings/backup')).toBe(false)
   })
 })

@@ -75,7 +75,8 @@ API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派�
   无法完成（见[下文](#cloudflare-free-plan)）。
 
 备份每 5 分钟推进一小步（Workers 的 cron，或 Node 上的进程内定时任务），所以大的备份要跑多轮。页面会
-显示当前写到的表和行数。
+显示当前写到的表和行数。Workers Paid 套餐请把 `WORKERS_PLAN` 设为 `paid`（见[配置](configuration.md)）：
+备份创建后立即开始，通常一轮就能跑完。
 
 ### 立即备份
 

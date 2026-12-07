@@ -44,6 +44,9 @@
   "vars": {
     "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
     "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com",
-    "BOOTSTRAP_ADMIN_EMAILS": ""
+    "BOOTSTRAP_ADMIN_EMAILS": "",
+    // "free" or "paid" (your Workers plan). "paid" runs a backup through in one invocation and
+    // starts it as soon as an admin creates it; keep "free" on the Free plan.
+    "WORKERS_PLAN": "free"
   }
 }

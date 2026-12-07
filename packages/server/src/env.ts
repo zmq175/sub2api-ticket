@@ -44,6 +44,13 @@ export const envSchema = z.object({
   TRUST_PROXY: boolFlag('false'),
   LOG_LEVEL: z.preprocess(emptyToUndef, z.enum(['debug', 'info', 'warn', 'error']).default('info')),
   /**
+   * Workers only: the account's plan. `free` (default) keeps every invocation inside the Free
+   * limits (10 ms CPU, 50 D1 queries): a backup advances one small step per 5-minute cron.
+   * `paid` lets one invocation run a backup through (within 20 s and BACKUP_D1_PAID_MAX_STEPS)
+   * and starts a backup created or deleted by an admin right away.
+   */
+  WORKERS_PLAN: z.preprocess(emptyToUndef, z.enum(['free', 'paid']).default('free')),
+  /**
    * Node only: scheduler tick. At the default (60000) jobs run on wall-clock minutes; any other
    * value counts ticks as minutes (tests and advanced tuning). Workers use the cron trigger.
    */

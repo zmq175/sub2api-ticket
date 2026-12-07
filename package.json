@@ -39,6 +39,9 @@
       },
       "BOOTSTRAP_ADMIN_EMAILS": {
         "description": "Optional. Comma-separated emails of users who are always admins here (sub2api admins already are). Leave empty for none."
+      },
+      "WORKERS_PLAN": {
+        "description": "`free` or `paid`, your Workers plan. On `paid` a backup runs through in one invocation and starts as soon as an admin creates it. Keep `free` on the Free plan."
       }
     }
   }
