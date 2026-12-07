@@ -75,8 +75,11 @@ export type CategoryDto = {
   descriptionEn: string | null
   sort: number
   active: boolean
-  /** Active agent new tickets in this category go to (beats round robin); null = none. */
-  defaultAssigneeId: string | null
+  /**
+   * Active agent new tickets in this category go to (beats round robin); null = none.
+   * Omitted by the public `GET /api/categories` for requesters (staff and admin lists carry it).
+   */
+  defaultAssigneeId?: string | null
 }
 
 export type TeamMemberDto = {

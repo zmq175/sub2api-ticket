@@ -71,7 +71,11 @@ export function registerAdminRoutes(api: Hono, deps: AppDeps): void {
   })
 
   // Ruling R5: category names are not sensitive; link sessions show the ticket's category.
-  api.get('/categories', requireAuth(deps, allowScoped()), async (c) =>
-    c.json(await listCategories(deps.db, { activeOnly: true })),
-  )
+  // The default assignee is a staff user id: only staff see it here.
+  api.get('/categories', requireAuth(deps, allowScoped()), async (c) => {
+    const list = await listCategories(deps.db, { activeOnly: true })
+    const role = c.get('role')
+    if (role === 'agent' || role === 'admin') return c.json(list)
+    return c.json(list.map(({ defaultAssigneeId: _, ...rest }) => rest))
+  })
 }
