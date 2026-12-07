@@ -21,7 +21,7 @@ import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
 import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
-import { getLimits } from './limits'
+import { getLimits, verifyTurnstile } from './limits'
 import { eventInsertQueries, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
 import { type TicketEvent, transition } from './state-machine'
@@ -186,6 +186,7 @@ export async function createTicket(
   deps: AppDeps,
   requester: UserRow,
   body: CreateTicketBody,
+  remoteIp: string | null = null,
 ): Promise<TicketDto> {
   const { db } = deps
   const now = deps.now()
@@ -200,7 +201,6 @@ export async function createTicket(
   if (!cat) throw new AppError(422, 'CATEGORY_INVALID', 'Category does not exist or is inactive')
   const attachmentIds = [...new Set(body.attachmentIds)]
   await validateAttachmentIds(deps, requester.id, attachmentIds)
-  await checkRateLimit(db, deps.dialect, `create:${requester.id}`, limits.ticketsPerHour, HOUR, now)
   const open = await db
     .selectFrom('tickets')
     .select((eb) => eb.fn.countAll().as('n'))
@@ -214,6 +214,9 @@ export async function createTicket(
       'Too many open tickets, close some before creating more',
     )
   }
+  // Human check, then quota: neither a refused token nor a full queue uses up the hourly quota.
+  await verifyTurnstile(deps, body.turnstileToken, remoteIp, limits)
+  await checkRateLimit(db, deps.dialect, `create:${requester.id}`, limits.ticketsPerHour, HOUR, now)
 
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db

@@ -62,19 +62,23 @@ export async function getLimits(deps: Pick<AppDeps, 'db' | 'env'>): Promise<Limi
   return { ...s, turnstile: { ...turnstile, secretKey } }
 }
 
-/** Only whether a secret is stored leaves the server. */
-export function toLimitsDto(v: LimitsSettings): LimitsSettingsDto {
+/** Only whether a secret is stored leaves the server (sealed presence, as P3 `passwordSet`). */
+function storedToDto(s: StoredLimits): LimitsSettingsDto {
   return {
-    ticketsPerHour: v.ticketsPerHour,
-    maxOpenTickets: v.maxOpenTickets,
-    repliesPerHour: v.repliesPerHour,
-    uploadsPerDay: v.uploadsPerDay,
+    ticketsPerHour: s.ticketsPerHour,
+    maxOpenTickets: s.maxOpenTickets,
+    repliesPerHour: s.repliesPerHour,
+    uploadsPerDay: s.uploadsPerDay,
     turnstile: {
-      enabled: v.turnstile.enabled,
-      siteKey: v.turnstile.siteKey,
-      secretKeySet: v.turnstile.secretKey != null && v.turnstile.secretKey !== '',
+      enabled: s.turnstile.enabled,
+      siteKey: s.turnstile.siteKey,
+      secretKeySet: s.turnstile.secretKeySealed != null,
     },
   }
+}
+
+export async function getLimitsDto(deps: Pick<AppDeps, 'db'>): Promise<LimitsSettingsDto> {
+  return storedToDto(await readStored(deps))
 }
 
 /**
@@ -92,7 +96,7 @@ export async function putLimits(
     body.turnstile.secretKey,
     current.turnstile.secretKeySealed,
   )
-  if (body.turnstile.enabled && (!body.turnstile.siteKey || !secretKeySealed)) {
+  if (body.turnstile.enabled && (!body.turnstile.siteKey || secretKeySealed == null)) {
     throw new AppError(
       422,
       'TURNSTILE_INCOMPLETE',
@@ -125,8 +129,7 @@ export async function putLimits(
       now,
     ),
   ])
-  // The DTO only reports presence, so the sealed value stands in for the secret here.
-  return toLimitsDto({ ...body, turnstile: { ...body.turnstile, secretKey: secretKeySealed } })
+  return storedToDto(next)
 }
 
 const turnstileFailed = () =>

@@ -32,6 +32,8 @@ export const CreateTicketBody = z.object({
   priority: prioritySchema.default('normal'),
   body: bodySchema,
   attachmentIds: attachmentIdsSchema,
+  /** Required while Turnstile is enabled (checked by the server). */
+  turnstileToken: z.string().max(4096).optional(),
   context: z
     .object({
       apiKeyName: contextString,

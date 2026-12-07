@@ -1,5 +1,11 @@
-import { GeneralSettings, LimitsSettings, WorkspaceSettings } from '@sub2api-ticket/shared'
+import {
+  GeneralSettings,
+  LimitsSettings,
+  LOGO_MAX_BYTES,
+  WorkspaceSettings,
+} from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { type AuthEnv, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import {
@@ -10,8 +16,9 @@ import {
   putLogo,
   toGeneralDto,
 } from '../domain/general-settings'
-import { getLimits, putLimits, toLimitsDto } from '../domain/limits'
+import { getLimitsDto, putLimits } from '../domain/limits'
 import { getWorkspaceSettings, putWorkspaceSettings } from '../domain/workspace-settings'
+import { AppError } from '../errors'
 
 /** Does an `If-None-Match` header match `etag` (weak comparison, `*` included)? */
 function etagMatches(header: string | undefined, etag: string): boolean {
@@ -35,8 +42,14 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
     const body = GeneralSettings.parse(await c.req.json())
     return c.json(await putGeneralSettings(deps, c.get('user').id, body))
   })
-  // Raw image bytes; the global 128 KiB body limit applies, the 100 KB logo limit is checked inside.
-  a.put('/admin/settings/general/logo', auth, admin, async (c) => {
+  // Raw image bytes. Exempt from the global body limit (app.ts); this route's own cap answers 422.
+  const logoLimit = bodyLimit({
+    maxSize: LOGO_MAX_BYTES,
+    onError: () => {
+      throw new AppError(422, 'LOGO_INVALID', 'The logo must be at most 100 KB')
+    },
+  })
+  a.put('/admin/settings/general/logo', auth, admin, logoLimit, async (c) => {
     const bytes = new Uint8Array(await c.req.arrayBuffer())
     return c.json(await putLogo(deps, c.get('user').id, bytes, c.req.header('content-type') ?? ''))
   })
@@ -44,9 +57,7 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
     c.json(await deleteLogo(deps, c.get('user').id)),
   )
 
-  a.get('/admin/settings/limits', auth, admin, async (c) =>
-    c.json(toLimitsDto(await getLimits(deps))),
-  )
+  a.get('/admin/settings/limits', auth, admin, async (c) => c.json(await getLimitsDto(deps)))
   a.put('/admin/settings/limits', auth, admin, async (c) => {
     const body = LimitsSettings.parse(await c.req.json())
     return c.json(await putLimits(deps, c.get('user').id, body))

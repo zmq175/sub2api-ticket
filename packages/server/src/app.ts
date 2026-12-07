@@ -59,8 +59,12 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
       c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
   })
   // Uploads carry raw image bytes and have their own (larger) limit in the route.
+  // The logo route enforces its own 100 KB limit and answers 422 LOGO_INVALID.
   api.use('*', (c, next) =>
-    c.req.method === 'POST' && c.req.path === '/api/attachments' ? next() : jsonLimit(c, next),
+    (c.req.method === 'POST' && c.req.path === '/api/attachments') ||
+    (c.req.method === 'PUT' && c.req.path === '/api/admin/settings/general/logo')
+      ? next()
+      : jsonLimit(c, next),
   )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)

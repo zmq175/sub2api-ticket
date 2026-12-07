@@ -11,6 +11,7 @@ import {
   parseTicketNumber as parseNumber,
   replyToTicket,
 } from '../domain/tickets'
+import { clientIp } from '../security/client-ip'
 
 const ListQuery = z.object({
   status: z.enum(TICKET_STATUSES).optional(),
@@ -32,7 +33,10 @@ export function registerTicketRoutes(api: Hono, deps: AppDeps): void {
   })
   t.post('/tickets', auth, async (c) => {
     const body = CreateTicketBody.parse(await c.req.json())
-    return c.json(await createTicket(deps, c.get('user'), body), 201)
+    return c.json(
+      await createTicket(deps, c.get('user'), body, clientIp(c, deps.clientIpSource)),
+      201,
+    )
   })
   t.get('/tickets/:number', ticketAuth, async (c) =>
     c.json(await getTicketFor(deps, viewer(c), parseNumber(c.req.param('number')))),
