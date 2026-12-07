@@ -683,5 +683,9 @@ export default {
     TAG_EXISTS: '已有同名标签',
     TOO_MANY_TAGS: '每张工单最多 10 个标签',
     TAG_NOT_FOUND: '未找到该标签',
+    BACKUP_RUNNING: '已有备份在排队或进行中',
+    BACKUP_NOT_FOUND: '备份不存在',
+    BACKUP_NOT_READY: '该备份尚未完成',
+    DOWNLOAD_LINK_INVALID: '下载链接无效或已过期，请重新生成',
   },
 }

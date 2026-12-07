@@ -121,6 +121,8 @@ export interface AttachmentsTable {
   filename: string | null
   createdAt: number
   linkedAt: number | null
+  /** 0006: when the retention policy deleted the object (the row stays). */
+  purgedAt: Generated<number | null>
 }
 
 export interface NotificationPrefsTable {
@@ -201,6 +203,38 @@ export interface TicketPresenceTable {
   updatedAt: number
 }
 
+/** 0006: backup jobs and their progress. No foreign keys (restore empties `users`). */
+export interface BackupsTable {
+  id: string
+  status: string
+  trigger: string
+  /** Local date ('YYYY-MM-DD') of a scheduled run; unique among `trigger = 'schedule'` rows. */
+  scheduledFor: string | null
+  includeAttachments: Generated<number>
+  createdBy: string | null
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+  asOf: number | null
+  appVersion: string
+  schemaVersion: number | null
+  /** The writer's resumable state (JSON). */
+  stateJson: string
+  segments: Generated<number>
+  sizeBytes: Generated<number>
+  summaryJson: string | null
+  sliceRows: number
+  kills: Generated<number>
+  cleanSteps: Generated<number>
+  failures: Generated<number>
+  stepStartedAt: number | null
+  leaseUntil: number | null
+  errorCode: string | null
+  error: string | null
+  deletedSegments: Generated<number>
+  updatedAt: number
+}
+
 export interface Database {
   users: UsersTable
   teamMembers: TeamMembersTable
@@ -220,6 +254,7 @@ export interface Database {
   ticketTags: TicketTagsTable
   cannedReplies: CannedRepliesTable
   ticketPresence: TicketPresenceTable
+  backups: BackupsTable
 }
 
 export type Db = Kysely<Database>

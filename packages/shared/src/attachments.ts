@@ -54,8 +54,10 @@ export interface AttachmentDto {
   width: number | null
   height: number | null
   filename: string | null
-  /** Relative path: /api/files/{id}?exp={ms}&sig={base64url} */
-  url: string
-  /** Equals `exp` in the url. */
-  expiresAt: number
+  /** Relative path: /api/files/{id}?exp={ms}&sig={base64url}; null once purged by retention. */
+  url: string | null
+  /** Equals `exp` in the url; null once purged. */
+  expiresAt: number | null
+  /** When the retention policy deleted the file, or null. */
+  purgedAt: number | null
 }

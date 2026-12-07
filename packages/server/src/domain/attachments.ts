@@ -60,6 +60,7 @@ export async function toAttachmentDto(deps: AppDeps, row: AttachmentRow): Promis
     filename: row.filename,
     url,
     expiresAt,
+    purgedAt: row.purgedAt ?? null,
   }
 }
 

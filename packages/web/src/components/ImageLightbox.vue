@@ -85,7 +85,7 @@ const sizeText = computed(() => {
       <span v-if="sizeText" class="text-white/70">{{ sizeText }}</span>
       <span class="text-white/70">{{ index + 1 }} / {{ items.length }}</span>
       <a
-        :href="current.url"
+        :href="current.url ?? undefined"
         target="_blank"
         rel="noopener noreferrer"
         class="ml-auto rounded px-2 py-1 hover:bg-white/10"
@@ -115,7 +115,7 @@ const sizeText = computed(() => {
       </button>
       <img
         :key="current.id"
-        :src="current.url"
+        :src="current.url ?? undefined"
         :alt="current.filename ?? $t('attachments.imageN', { n: index + 1 })"
         class="max-h-full max-w-full object-contain"
       />

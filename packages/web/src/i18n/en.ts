@@ -694,5 +694,9 @@ export default {
     TAG_EXISTS: 'A tag with that name already exists',
     TOO_MANY_TAGS: 'A ticket can have at most 10 tags',
     TAG_NOT_FOUND: 'Tag not found',
+    BACKUP_RUNNING: 'A backup is already queued or running',
+    BACKUP_NOT_FOUND: 'Backup not found',
+    BACKUP_NOT_READY: 'This backup is not finished yet',
+    DOWNLOAD_LINK_INVALID: 'The download link is invalid or expired. Create a new one',
   },
 }

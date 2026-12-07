@@ -35,7 +35,7 @@ function show(i: number, e: MouseEvent) {
       @click="show(i, $event)"
     >
       <img
-        :src="a.url"
+        :src="a.url ?? undefined"
         :width="a.width ?? undefined"
         :height="a.height ?? undefined"
         loading="lazy"

@@ -23,6 +23,9 @@ export type AuditAction =
   | 'tag.rename'
   | 'tag.delete'
   | 'team.unassign_on_leave'
+  | 'backup.create'
+  | 'backup.delete'
+  | 'backup.download'
 
 export interface AuditEntry {
   actorId: string | null

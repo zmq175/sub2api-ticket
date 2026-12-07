@@ -11,3 +11,7 @@ export const GENERAL_KEY = 'general'
 export const LIMITS_KEY = 'limits'
 /** Email link generation `{ generation }` (owner: links.ts). */
 export const LINKS_KEY = 'links'
+/** P5 scheduled backups (owner: backup-settings.ts). */
+export const BACKUP_KEY = 'backup'
+/** P5 data retention (owner: retention.ts). */
+export const RETENTION_KEY = 'retention'

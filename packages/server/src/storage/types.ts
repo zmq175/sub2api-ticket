@@ -13,8 +13,12 @@ export interface BlobStore {
   check(): Promise<void>
 }
 
-/** Object keys: `att/yyyy/mm/<uuid>` plus the health probe. Anything else (traversal, absolute) throws. */
-const KEY = /^(att\/\d{4}\/\d{2}\/[0-9a-f-]{36}|healthz\/probe)$/
+/**
+ * Object keys: `att/yyyy/mm/<uuid>`, backup segments `backups/<uuid>/<NNNNN>.part` and the health
+ * probe. Anything else (traversal, absolute) throws.
+ */
+const KEY =
+  /^(att\/\d{4}\/\d{2}\/[0-9a-f-]{36}|backups\/[0-9a-f-]{36}\/\d{5}\.part|healthz\/probe)$/
 
 export function assertStorageKey(key: string): void {
   if (!KEY.test(key)) throw new Error(`invalid storage key: ${key}`)

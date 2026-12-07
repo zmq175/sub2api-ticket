@@ -17,6 +17,7 @@ const att = (n: number, over: Partial<AttachmentDto> = {}): AttachmentDto => ({
   filename: `pic${n}.png`,
   url: `/api/files/a${n}?exp=1&sig=s`,
   expiresAt: 1,
+  purgedAt: null,
   ...over,
 })
 
