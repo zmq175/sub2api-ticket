@@ -32,7 +32,10 @@ export interface WriterState {
     bytes: number
     /** Storage keys whose object was missing (at most BACKUP_MISSING_LIST_MAX). */
     missing: string[]
-    /** Rows whose storage key is not an attachment key: never read from storage. */
+    /**
+     * Attachment rows whose storage key is not an attachment key: left out of the archive (row
+     * and object), so the archive stays restorable.
+     */
     skipped: number
   }
   /** Index of the next segment. */
@@ -182,6 +185,14 @@ export async function stepWriter(
     const lines: Uint8Array[] = []
     let bytes = 0
     for (const row of page.rows) {
+      if (spec.name === 'attachments' && !isAttachmentKey(String(row.storage_key))) {
+        // Not an attachment object (a crafted or restored row): left out of the archive, which
+        // restore would refuse whole, and counted once in summary.attachments.skipped.
+        state.attachments.skipped++
+        state.after = spec.pk.map((c) => row[c])
+        rows++
+        continue
+      }
       const line = enc.encode(`${encodeRow(row)}\n`)
       if (!seg.fits(bytes + line.byteLength)) {
         full = true
@@ -227,7 +238,7 @@ export async function stepWriter(
       // A crafted or restored row must never pull a backup segment (or anything that is not an
       // attachment object) into an archive.
       if (!isAttachmentKey(a.storageKey)) {
-        state.attachments.skipped++
+        // Its row was left out of the table phase (and counted there).
         state.attachments.after = a.id
         continue
       }

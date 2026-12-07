@@ -901,6 +901,46 @@ describe('restore (sqlite)', () => {
     expect(puts).toEqual([])
   })
 
+  test.each([true, false])(
+    'an attachment row whose key is not an attachment key is left out of the backup, which restores (with attachments: %s)',
+    async (withAttachments) => {
+      const source = await richSource('sqlite')
+      const bad = 'backups/0190b000-0000-7000-8000-0000000000cc/00000.part'
+      await source.storage.put(bad, new Uint8Array([1, 2]), 'application/gzip')
+      const good = await source.db
+        .selectFrom('attachments')
+        .selectAll()
+        .where('storageKey', '=', ATT_KEY)
+        .executeTakeFirstOrThrow()
+      await source.db
+        .insertInto('attachments')
+        .values({ ...good, id: '0190b000-0000-7000-8000-0000000000cd', storageKey: bad })
+        .execute()
+      const out = join(newDir(), 'backup.tar.gz')
+      const summary = await backupToFile({
+        env: { APP_SECRET: SECRET },
+        out,
+        includeAttachments: withAttachments,
+        source: { db: source.db, dialect: 'sqlite' },
+        storage: source.storage,
+      })
+      expect(summary.attachments.skipped).toBe(1)
+      expect(summary.tables.attachments).toBe(1)
+      const target = await freshDb('sqlite')
+      const { store, puts } = countingStore()
+      const report = await restoreWith(out, {
+        target: { db: target, dialect: 'sqlite' },
+        storage: store,
+      }).run
+      expect(report.ok).toBe(true)
+      expect(report.attachments).toEqual({ restored: withAttachments ? 1 : 0, missing: 0 })
+      expect(await target.selectFrom('attachments').select('storageKey').execute()).toEqual([
+        { storageKey: ATT_KEY },
+      ])
+      expect(puts.some((k) => k.startsWith('backups/'))).toBe(false)
+    },
+  )
+
   test('a valid hand-written archive with only a few tables restores', async () => {
     // manifest.tables may omit tables; missing parents make children drop or null.
     const entries = await readArchiveFile(await base())

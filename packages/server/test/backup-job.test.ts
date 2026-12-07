@@ -476,8 +476,9 @@ describe.each(dialectsUnderTest())('backup writer (%s)', (dialect) => {
       skipped: 1,
     })
     expect(state.attachments.skipped).toBe(1)
-    // the attachments table itself is exported whole (rows up to asOf)
-    expect(summary.tables.attachments).toBe(6)
+    // the attachments table is exported up to asOf, without the row restore would refuse
+    expect(summary.tables.attachments).toBe(5)
+    expect(tableLines(entries).attachments?.some((l) => l.includes('"a5"'))).toBe(false)
   })
 })
 
