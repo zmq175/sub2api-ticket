@@ -1,10 +1,12 @@
-import { BulkBody, TagsBody } from '@sub2api-ticket/shared'
+import { BulkBody, CannedBody, PresenceBody, TagsBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { type AuthEnv, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import { runBulk } from '../domain/bulk'
+import { createCanned, deleteCanned, listCanned, updateCanned } from '../domain/canned'
+import { clearPresence, touchPresence } from '../domain/presence'
 import { listTags, setTicketTags } from '../domain/tags'
-import { parseTicketNumber } from '../domain/tickets'
+import { parseTicketNumber, type Viewer } from '../domain/tickets'
 
 /** P4 agent workspace additions under /agent/*: tags and bulk actions. No link sessions. */
 export function registerWorkspaceRoutes(api: Hono, deps: AppDeps): void {
@@ -25,5 +27,37 @@ export function registerWorkspaceRoutes(api: Hono, deps: AppDeps): void {
   a.post('/agent/tickets/bulk', ...guards, async (c) => {
     const body = BulkBody.parse(await c.req.json())
     return c.json(await runBulk(deps, { user: c.get('user'), role: c.get('role') }, body))
+  })
+
+  const viewer = (c: {
+    get(k: 'user'): Viewer['user']
+    get(k: 'role'): Viewer['role']
+  }): Viewer => ({
+    user: c.get('user'),
+    role: c.get('role'),
+  })
+  a.get('/agent/canned', ...guards, async (c) => c.json(await listCanned(deps, viewer(c))))
+  a.post('/agent/canned', ...guards, async (c) => {
+    const body = CannedBody.parse(await c.req.json())
+    return c.json(await createCanned(deps, viewer(c), body), 201)
+  })
+  a.patch('/agent/canned/:id', ...guards, async (c) => {
+    const body = CannedBody.parse(await c.req.json())
+    return c.json(await updateCanned(deps, viewer(c), c.req.param('id'), body))
+  })
+  a.delete('/agent/canned/:id', ...guards, async (c) => {
+    await deleteCanned(deps, viewer(c), c.req.param('id'))
+    return c.body(null, 204)
+  })
+
+  a.post('/agent/tickets/:number/presence', ...guards, async (c) => {
+    const body = PresenceBody.parse(await c.req.json())
+    return c.json(
+      await touchPresence(deps, viewer(c), parseTicketNumber(c.req.param('number')), body.mode),
+    )
+  })
+  a.delete('/agent/tickets/:number/presence', ...guards, async (c) => {
+    await clearPresence(deps, viewer(c), parseTicketNumber(c.req.param('number')))
+    return c.body(null, 204)
   })
 }
