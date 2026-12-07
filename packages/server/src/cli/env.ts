@@ -26,7 +26,7 @@ export interface CliEnv {
   DB_DRIVER?: 'sqlite' | 'postgres'
   SQLITE_PATH?: string
   DATABASE_URL?: string
-  /** Unset: no attachment store (restore skips attachments with a warning). */
+  /** Unset: no attachment store (restoring a backup with attachments then needs --skip-attachments). */
   STORAGE_DRIVER?: 'local' | 's3'
   STORAGE_DIR?: string
   S3_ENDPOINT?: string

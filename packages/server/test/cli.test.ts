@@ -1,9 +1,18 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RESTORE_EXIT_CODES, RestoreReport } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test } from 'vitest'
+import { BACKUP_TABLES } from '../src/backup/tables'
 import { writeD1Sql } from '../src/cli/d1-sql'
 import { parseCliEnv, UsageError } from '../src/cli/env'
 import { main } from '../src/cli/main'
@@ -130,7 +139,7 @@ describe('cli', () => {
     const occupied = await sqliteFile(dir, `occ-${Date.now()}.db`, true)
     const env = { APP_SECRET: SECRET, DB_DRIVER: 'sqlite', SQLITE_PATH: occupied }
 
-    const notEmpty = await run(['restore', out], env)
+    const notEmpty = await run(['restore', out, '--skip-attachments'], env)
     expect(notEmpty.code).toBe(RESTORE_EXIT_CODES.TARGET_NOT_EMPTY)
     expect(report(notEmpty)).toMatchObject({ ok: false, error: { code: 'TARGET_NOT_EMPTY' } })
 
@@ -197,16 +206,48 @@ describe('cli', () => {
     expect(statSync(sqlFile).mode & 0o777).toBe(0o600)
   })
 
-  test('STORAGE_DRIVER unset: restore succeeds and warns that attachments are skipped', async () => {
+  test('STORAGE_DRIVER unset: a restore of an archive with attachments exits 1 before writing, unless --skip-attachments', async () => {
     const { dir, out } = await backup()
-    const r = await run(['restore', out], {
+    const target = join(dir, `n-${Date.now()}.db`)
+    const env = { APP_SECRET: SECRET, DB_DRIVER: 'sqlite', SQLITE_PATH: target }
+    const r = await run(['restore', out], env)
+    expect(r.code, r.stderr).toBe(1)
+    expect(report(r)).toMatchObject({ ok: false, error: { code: 'USAGE' } })
+    expect(r.stderr).toMatch(/1 attachments.*STORAGE_DRIVER.*--skip-attachments/s)
+    // nothing was written: the target database was not even created
+    expect(existsSync(target)).toBe(false)
+    const d1 = await run(['restore', out, '--to-d1-sql', join(dir, 'n.sql')], {
       APP_SECRET: SECRET,
-      DB_DRIVER: 'sqlite',
-      SQLITE_PATH: join(dir, `n-${Date.now()}.db`),
     })
+    expect(d1.code, d1.stderr).toBe(1)
+    expect(existsSync(join(dir, 'n.sql'))).toBe(false)
+
+    const skip = await run(['restore', out, '--skip-attachments'], env)
+    expect(skip.code, skip.stderr).toBe(0)
+    expect(report(skip)).toMatchObject({ attachments: { restored: 0, missing: 1 } })
+  })
+
+  test('--tmp-dir is created (with its parents) when it does not exist', async () => {
+    const { dir, out } = await backup()
+    const tmp = join(dir, 'not', 'there', 'yet')
+    const r = await run(['restore', out, '--check', '--tmp-dir', tmp], { APP_SECRET: SECRET })
     expect(r.code, r.stderr).toBe(0)
-    expect(report(r)).toMatchObject({ attachments: { restored: 0, missing: 1 } })
-    expect(r.stderr).toMatch(/STORAGE_DRIVER.*attachments/i)
+    // the staging directory inside it is removed again
+    expect(readdirSync(tmp)).toEqual([])
+  })
+
+  test('restore --check reports the index count of every table it writes (restore.sh estimates D1 rows written)', async () => {
+    const { out } = await backup()
+    const r = await run(['restore', out, '--check'], { APP_SECRET: SECRET })
+    expect(r.code, r.stderr).toBe(0)
+    const { indexes } = RestoreReport.parse(report(r))
+    // primary-key autoindexes count: every table has at least one
+    expect(Object.keys(indexes).sort()).toEqual(
+      [...BACKUP_TABLES.map((t) => t.name), 'rate_limits', 'ticket_presence'].sort(),
+    )
+    for (const n of Object.values(indexes)) expect(n).toBeGreaterThanOrEqual(1)
+    // audit_logs: its primary key, created_at and target indexes
+    expect(indexes.audit_logs).toBe(3)
   })
 
   test('backup --with-attachments without STORAGE_DRIVER exits 1', async () => {

@@ -21,8 +21,9 @@ export const HELP = `Usage:
 
 Environment:
   APP_SECRET is always required. backup and restore (into a database) also need DB_DRIVER and
-  SQLITE_PATH or DATABASE_URL. STORAGE_* is needed for attachments (restore skips them, with a
-  warning, when STORAGE_DRIVER is unset). restore --check and --to-d1-sql need no database.
+  SQLITE_PATH or DATABASE_URL. STORAGE_* is needed for attachments: restoring a backup that has
+  attachments without STORAGE_DRIVER exits 1 unless --skip-attachments is given. restore --check
+  and --to-d1-sql need no database. --tmp-dir is created if it does not exist.
 
 Output: one JSON line on stdout; progress on stderr.
 Exit codes: 0 ok, 1 usage or unexpected error, 2 target not empty, 3 backup incompatible or

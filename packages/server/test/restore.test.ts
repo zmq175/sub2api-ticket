@@ -1,4 +1,11 @@
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TICKET_STATUSES } from '@sub2api-ticket/shared'
@@ -14,7 +21,9 @@ import { canonicalDump } from '../src/backup/canonical'
 import { splitSqlStatements } from '../src/backup/d1-sql'
 import { tarEntry } from '../src/backup/tar'
 import { backupToFile } from '../src/cli/backup'
+import { UsageError } from '../src/cli/env'
 import { RestoreError, type RestoreOptions, restoreArchive } from '../src/cli/restore'
+import { createSqliteDb } from '../src/db/dialects'
 import type { Db, Dialect } from '../src/db/schema'
 import { nextLinkGeneration, REPAIR_MARGIN_MS } from '../src/domain/links'
 import { emailHealthState } from '../src/domain/outbox'
@@ -211,7 +220,8 @@ function restoreWith(file: string, o: Partial<RestoreOptions> = {}) {
     check: false,
     tmpDir,
     log: (m) => logs.push(m),
-    storage: null,
+    // a store, so archives with attachments restore (none at all is refused: FB-I1)
+    storage: createMemoryStore(),
     ...o,
   })
   return { run, logs, tmpDir }
@@ -862,15 +872,40 @@ describe('restore (sqlite)', () => {
     ])
   })
 
-  test('no storage configured: rows restored, attachments skipped with a warning', async () => {
-    const target = await freshDb('sqlite')
-    const { run, logs } = restoreWith(await base(), {
+  test('no storage configured: refused before anything is written (exit 1), unless --skip-attachments', async () => {
+    // a database without even its migrations: any write would show
+    const target = createSqliteDb(join(newDir(), 'empty.db'))
+    const err = await restoreWith(await base(), {
       target: { db: target, dialect: 'sqlite' },
       storage: null,
-    })
-    const report = await run
-    expect(report.attachments).toEqual({ restored: 0, missing: 1 })
-    expect(logs.join('\n')).toMatch(/STORAGE_DRIVER/)
+    }).run.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(UsageError)
+    expect((err as UsageError).exitCode).toBe(1)
+    expect((err as Error).message).toMatch(/1 attachments.*STORAGE_DRIVER.*--skip-attachments/)
+    // the target was not touched (not even migrated)
+    const tables = await sql<{ n: number }>`SELECT count(*) AS n FROM sqlite_master`.execute(target)
+    expect(tables.rows[0]?.n).toBe(0)
+    await target.destroy()
+    // --to-d1-sql writes no file either
+    const sqlFile = join(newDir(), 'x.sql')
+    await expect(
+      restoreWith(await base(), { toD1Sql: sqlFile, storage: null }).run,
+    ).rejects.toThrow(UsageError)
+    expect(existsSync(sqlFile)).toBe(false)
+    // an archive without attachments needs no storage
+    const { source } = await baseWithSource()
+    const rowsOnly = await backupOf(
+      { db: source, dialect: 'sqlite', storage: createMemoryStore() },
+      false,
+    )
+    const ok = await restoreWith(rowsOnly, {
+      target: { db: await freshDb('sqlite'), dialect: 'sqlite' },
+      storage: null,
+    }).run
+    expect(ok.attachments).toEqual({ restored: 0, missing: 0 })
   })
 
   test('storage failure on put → exit 5', async () => {

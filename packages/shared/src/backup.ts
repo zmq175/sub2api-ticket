@@ -181,6 +181,11 @@ export const RestoreReport = z.object({
       nulled: z.number().int().min(0),
     }),
   ),
+  /**
+   * Indexes per table the restore empties or fills (primary-key autoindexes included), in the
+   * newest schema: scripts/cloudflare/restore.sh estimates D1 rows written as rows × (1 + indexes).
+   */
+  indexes: z.record(z.string(), z.number().int().min(0)),
   attachments: z.object({ restored: z.number().int().min(0), missing: z.number().int().min(0) }),
   secrets: z.enum(['kept', 'dropped']),
 })

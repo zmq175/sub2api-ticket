@@ -14,7 +14,7 @@
 // 6. attachment objects to storage; 7. the staging directory is always removed.
 import { timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -43,7 +43,7 @@ import { linkGenerationOf, nextLinkGeneration } from '../domain/links'
 import { LINKS_KEY } from '../domain/settings-keys'
 import { type BlobStore, isAttachmentKey } from '../storage/types'
 import { writeD1Sql } from './d1-sql'
-import { type CliEnv, openCliDb, openCliStorage } from './env'
+import { type CliEnv, openCliDb, openCliStorage, UsageError } from './env'
 
 export type RestoreErrorCode =
   | 'TARGET_NOT_EMPTY'
@@ -606,6 +606,23 @@ async function bumpLinkGeneration(db: Db, now: number): Promise<number> {
   return generation
 }
 
+/**
+ * Indexes per table that a restore empties or fills (primary-key autoindexes and partial indexes
+ * included), in the newest schema: on D1 each written row also writes one row per index, so
+ * scripts/cloudflare/restore.sh estimates an import's rows written from these.
+ */
+async function indexCounts(db: Db): Promise<Record<string, number>> {
+  const r = await sql<{ tbl: string; n: number }>`
+    SELECT tbl_name AS tbl, count(*) AS n FROM sqlite_master WHERE type = 'index'
+    GROUP BY tbl_name`.execute(db)
+  const found = new Map(r.rows.map((x) => [x.tbl, Number(x.n)]))
+  const out: Record<string, number> = {}
+  for (const t of [...BACKUP_TABLES.map((s) => s.name), ...EXTRA_CLEARED]) {
+    out[t] = found.get(t) ?? 0
+  }
+  return out
+}
+
 // ---------------------------------------------------------------- target
 
 async function targetRowCount(db: Db): Promise<number> {
@@ -727,6 +744,12 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
       : o.storage === undefined
         ? openCliStorage(o.env)
         : o.storage
+  // Never drop attachments silently: refused before anything is written.
+  if (attachmentKeys.size > 0 && !o.check && !o.skipAttachments && !storage) {
+    throw new UsageError(
+      `The backup holds ${attachmentKeys.size} attachments, but STORAGE_DRIVER is not set, so they would not be restored. Set STORAGE_DRIVER (local with STORAGE_DIR, or s3 with S3_*; R2 through its S3 API) to restore them, or add --skip-attachments to restore without them.`,
+    )
+  }
   const ownsTarget = writesDb && !o.target
   let target = writesDb ? (o.target ?? null) : null
   let stagingDir: string | null = null
@@ -746,11 +769,7 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
     if (attachmentKeys.size > 0 && !o.check) {
       if (o.skipAttachments) {
         log(`--skip-attachments: ${attachmentKeys.size} attachments are not restored`)
-      } else if (!storage) {
-        log(
-          `warning: STORAGE_DRIVER is not set: ${attachmentKeys.size} attachments in the archive are not restored`,
-        )
-      } else {
+      } else if (storage) {
         try {
           await storage.check()
         } catch (err) {
@@ -764,6 +783,7 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
     }
 
     // 4. staging
+    if (o.tmpDir !== undefined) await mkdir(o.tmpDir, { recursive: true })
     stagingDir = await mkdtemp(join(o.tmpDir ?? tmpdir(), 'sub2api-ticket-restore-'))
     staging = openSqlite(join(stagingDir, 'staging.db'))
     const dir = migrationsDir('sqlite')
@@ -811,6 +831,7 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
       schemaVersion: manifest.schemaVersion,
       targetMigration: latest.files.at(-1) ?? '',
       tables,
+      indexes: await indexCounts(staging),
       attachments: { restored, missing: wanted - restored },
       secrets: o.dropSecrets ? 'dropped' : 'kept',
     }
