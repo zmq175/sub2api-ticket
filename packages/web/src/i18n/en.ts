@@ -698,7 +698,7 @@ export default {
   retention: {
     title: 'Data retention',
     intro:
-      'Expired data is deleted automatically, a little at a time, every 5 minutes. 0 means keep forever.',
+      'Expired data is deleted automatically, a little at a time, once an hour. 0 means keep forever.',
     outboxDays: 'Email delivery log',
     auditDays: 'Audit log',
     days: 'Days to keep',

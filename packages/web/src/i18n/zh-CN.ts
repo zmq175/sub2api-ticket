@@ -684,7 +684,7 @@ export default {
   },
   retention: {
     title: '数据保留',
-    intro: '过期数据每 5 分钟自动分批删除。0 表示永久保留。',
+    intro: '过期数据每小时自动分批删除。0 表示永久保留。',
     outboxDays: '邮件投递记录',
     auditDays: '审计日志',
     days: '保留天数',
