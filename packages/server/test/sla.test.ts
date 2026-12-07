@@ -1,5 +1,5 @@
 import { type BusinessDay, SLA_RISK_WINDOW_MS, SlaSettings } from '@sub2api-ticket/shared'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   addBusinessMinutes,
   businessMinutesBetween,
@@ -246,32 +246,43 @@ describe('long targets stay cheap', () => {
     expect(businessMinutesBetween(at('2026-12-07T09:00:00-05:00'), nyDue, ny)).toBe(1_000_000)
   })
 
-  test('1,000,000 minutes is fast in cold zones (a fresh Workers isolate)', () => {
+  test('1,000,000 minutes is cheap in cold zones (a fresh Workers isolate)', () => {
     // Ruling T3-3: what counts is the cost a fresh isolate pays, with the per-zone formatter and
-    // offset table still empty. Each run walks two DST zones that nothing else in this file
-    // touches, so both start cold. Noise (GC, a busy CI runner) only ever adds time, so the
-    // fastest of five runs is stable. A run takes ~6 ms here; without the offset table it takes
-    // ~40 ms, and the per-day formatToParts lookups this replaced took 35-71 ms per zone.
-    const runs = [
-      ['Europe/London', 'America/Chicago'],
-      ['Australia/Sydney', 'America/Halifax'],
-      ['Pacific/Auckland', 'Europe/Madrid'],
-      ['America/Denver', 'Australia/Adelaide'],
-      ['America/Los_Angeles', 'Europe/Athens'],
+    // offset table still empty. Each zone below is touched nowhere else in this file, so it starts
+    // cold. Wall-clock time is noisy on shared CI runners, so the regression guard counts the
+    // expensive work instead: every Intl `format` call. With the offset table a cold zone needs a
+    // ~560 probes for ~8 years of business days; without it (one lookup per offset query)
+    // it needs ~7,400, and the per-day lookups this replaced cost 35-71 ms per zone.
+    const zones = [
+      'Europe/London',
+      'America/Chicago',
+      'Australia/Sydney',
+      'America/Halifax',
+      'Pacific/Auckland',
     ]
     const start = at('2026-12-07T12:00:00Z')
-    const dues: [string, number][] = []
-    let fastest = Number.POSITIVE_INFINITY
-    for (const zones of runs) {
-      const t0 = performance.now()
-      const out = zones.map((z) => addBusinessMinutes(start, 1_000_000, weekdays(z)))
-      fastest = Math.min(fastest, performance.now() - t0)
-      for (const [i, z] of zones.entries()) dues.push([z, out[i] as number])
+    // `format` is a bound-function getter on the prototype (ECMA-402), typed by TS as a method.
+    const proto = Intl.DateTimeFormat.prototype as unknown as { format: unknown }
+    const getter = vi.spyOn(proto, 'format', 'get')
+    const calls: number[] = []
+    const dues: number[] = []
+    const t0 = performance.now()
+    try {
+      for (const z of zones) {
+        const before = getter.mock.calls.length
+        dues.push(addBusinessMinutes(start, 1_000_000, weekdays(z)))
+        calls.push(getter.mock.calls.length - before)
+      }
+    } finally {
+      getter.mockRestore()
     }
-    for (const [zone, due] of dues) {
-      expect(businessMinutesBetween(start, due, weekdays(zone))).toBe(1_000_000)
+    const elapsed = performance.now() - t0
+    for (const [i, z] of zones.entries()) {
+      expect(businessMinutesBetween(start, dues[i] as number, weekdays(z))).toBe(1_000_000)
     }
-    expect(fastest).toBeLessThan(20)
+    for (const n of calls) expect(n).toBeLessThan(1500)
+    // Generous smoke bound only (~5 ms per zone locally); the call count above is the real guard.
+    expect(elapsed / zones.length).toBeLessThan(100)
   })
 })
 
