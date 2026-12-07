@@ -18,9 +18,10 @@ function onError() {
 }
 
 /**
- * Attachments deleted by the retention policy have no URL: they get a placeholder instead of an
- * image, so they never fail to load and never trigger a link refresh. The lightbox only pages
- * through the ones that can still be shown.
+ * Attachments without a URL get a placeholder instead of an image, so they never fail to load and
+ * never trigger a link refresh. The URL is null when the retention policy deleted the file
+ * (`purgedAt` set) or when the server cannot sign links right now (`purgedAt` null); only the
+ * first case says "deleted". The lightbox only pages through the ones that can still be shown.
  */
 const viewable = computed(() => props.attachments.filter((a) => a.url !== null))
 
@@ -37,10 +38,10 @@ function show(a: AttachmentDto, e: MouseEvent) {
     <template v-for="(a, i) in attachments" :key="a.id">
       <div
         v-if="a.url === null"
-        data-test="attachment-purged"
+        data-test="attachment-unavailable"
         class="flex h-32 w-32 items-center justify-center rounded-lg border border-dashed border-gray-300 p-2 text-center text-xs text-gray-500 sm:h-40 sm:w-40 dark:border-gray-600 dark:text-gray-400"
       >
-        {{ $t('attachments.purged') }}
+        {{ a.purgedAt !== null ? $t('attachments.purged') : $t('attachments.unavailable') }}
       </div>
       <button
         v-else

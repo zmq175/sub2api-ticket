@@ -42,6 +42,7 @@ PUBLIC_URL=https://tickets.example.com
 APP_SECRET=REPLACE_WITH_openssl_rand_hex_32
 DB_DRIVER=sqlite
 SQLITE_PATH=/var/lib/sub2api-ticket/tickets.db
+STORAGE_DRIVER=local
 STORAGE_DIR=/var/lib/sub2api-ticket/attachments
 TRUST_PROXY=1
 # PostgreSQL instead:
@@ -53,6 +54,10 @@ Keep a copy of `APP_SECRET` in a password manager
 ([why](../backup-restore.md#save-app_secret-now)). All variables:
 [configuration](../configuration.md). URL-encode special characters of a PostgreSQL password in
 `DATABASE_URL`.
+
+Keep `STORAGE_DRIVER=local` even though the server defaults to it: the backup command line reads
+the same file and has no default, so without the line it cannot reach the attachment files (a
+restore of an archive with attachments then stops with exit code 1).
 
 ## systemd
 

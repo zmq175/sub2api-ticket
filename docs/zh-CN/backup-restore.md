@@ -27,7 +27,8 @@
 - 可选：附件文件本身；
 - `summary.json`：每张表的行数。
 
-不包含：限流计数、"有人正在查看"标记、备份列表本身。
+不包含：限流计数、"有人正在查看"标记、备份列表本身。存储 key 不是合法附件 key 的附件记录（只有手动改过
+数据库才会出现）连同它的文件一起不放进备份；`summary.json` 把这类记录计入 `attachments.skipped`。
 
 **备份里有个人信息和加密后的密钥。** 它包含全部工单、消息和用户邮箱，以及保存的 SMTP 密码、Resend
 API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派生的密钥加密）。备份**没有**口令
@@ -60,9 +61,14 @@ API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派�
 ### 定时与保留份数
 
 - **每天自动备份**（默认开启），**时间** 默认为 `03:00`，按 **设置 → 常规** 里的时区。到点后
-  5 分钟内开始定时备份。
+  5 分钟内开始定时备份，并且只在该时间之后的 **2 小时内**开始。所以在安装或升级应用（或开启定时备份）的
+  当天，只有在这 2 小时之内，第一次定时备份才会马上开始；更晚的话，要到第二天才执行。如果另一个备份一直
+  运行到这 2 小时结束，当天的定时备份就跳过。
 - **保留份数**（默认 30，1–365）：每完成一份备份，超出这个数量的已完成备份（定时和手动一起算，从最旧
-  的开始）会被删除，失败超过 7 天的备份也同时删除。
+  的开始）会被删除。**份数很小时，手动备份可能删掉今天的定时备份**：例如设为 1 时，在今天的定时备份之后
+  做一次手动备份，就会删掉定时备份；随后（如果还在那 2 小时内）定时任务会再做一次今天的定时备份，而它又会
+  删掉刚做的手动备份。请让这个数量明显大于你每天手动备份的次数。
+- **失败的备份**在失败 7 天后删除。只要当前没有备份在运行就会执行这项清理，不依赖之后有备份完成。
 - **定时备份包含附件**（默认关闭）。附件会让备份变得很大；在 Cloudflare Free 计划上，带附件的备份通常
   无法完成（见[下文](#cloudflare-free-plan)）。
 
@@ -84,9 +90,9 @@ API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派�
 
 **删除** 在任何状态下都可以：运行中的备份会在下一步停下，然后删除它的文件和记录。
 
-**要跳过今天的定时备份，请在定时时间之前关闭"每天自动备份"**，第二天再打开。在定时时间之后删除今天的定时
-备份并不能跳过这一天：下一轮会发现今天还没有备份，于是重新创建。（在同一天、过了定时时间再重新打开，
-也会立即开始今天的备份。）
+**要跳过今天的定时备份，请在定时时间之前关闭"每天自动备份"**，在定时时间 2 小时之后（或第二天）再打开。
+在定时时间之后 2 小时内删除今天的定时备份并不能跳过这一天：下一轮会发现今天还没有备份，于是重新创建。
+（在这 2 小时内重新打开，也会立即开始今天的备份。）
 
 ### 备份存在哪里，以及它防不住什么
 
@@ -109,21 +115,22 @@ Workers Free 计划每次 cron 调用只有 **10 ms CPU**（Paid 默认 30 秒�
 - 一步最多读 2,000 行，转成 JSON 并压缩。在 Free 上这常常超过 10 ms，Cloudflare 会中止这次调用。下一轮
   发现后**把每步的行数减半**，最低 50 行。连续 3 步正常完成后，行数再翻倍（最高 2,000），这样偶尔一次
   超时不会让后面的步骤一直很慢。
-- 行数已经是 50、仍连续 3 步被中止时，备份失败，原因为 **`CPU_LIMIT`**。**48 小时**内没有完成的备份失败，
-  原因为 **`TIMEOUT`**。两种情况下备份页面都会链接到这里。
+- 行数已经是 50、仍连续 3 步被中止时，备份失败，原因为 **`CPU_LIMIT`**。**7 天**内没有完成的备份失败，
+  原因为 **`TIMEOUT`**。两种情况下备份页面都会链接到这里。备份运行期间，之后几天的定时备份都会等它结束。
 - 同一次 5 分钟调用里的自动化任务（SLA 预警、自动解决、自动关闭）在备份**之前**运行，不受影响。
   Cloudflare 的指标里会出现 `exceededCpu` 记录。
 
-**吞吐量，按"行/天"估算。** 每次 5 分钟调用推进一步，一天 288 次。每步 `s` 行时，一天最多导出
-`288 × s` 行：
+**吞吐量，按"行/天"估算。** 每次 5 分钟调用推进一步，一天 288 次。一步最多读每步行数 `s` 行，同时最多读
+所在表的 6 页：`messages` 为 6 × 200 = 1,200 行，`email_outbox`（投递记录）为 6 × 100 = 600 行，其他大多数表
+为 3,000 行。所以一天最多导出 `288 × s` 行，每步行数较大时这两张表更少（均为近似值）：
 
-| 每步行数 | 每天最多行数 | 常见于 |
-| --- | --- | --- |
-| 2,000 | 约 576,000 | Workers Paid |
-| 200 | 约 57,600 | Free，中等步长 |
-| 50（最低） | 约 14,400，再扣掉被中止的几次 | Free，最坏情况 |
+| 每步行数 | 大多数表，每天行数 | `messages` | `email_outbox` | 常见于 |
+| --- | --- | --- | --- | --- |
+| 2,000 | 约 576,000 | 约 345,000 | 约 173,000 | Workers Paid |
+| 200 | 约 57,600 | 约 57,600 | 约 57,600 | Free，中等步长 |
+| 50（最低） | 约 14,400，再扣掉被中止的几次 | 同左 | 同左 | Free，最坏情况 |
 
-行数按所有表加起来算（通常大部分是消息）。几千张工单、几万条消息的站点，在 Free 上通常一到两天内写完。
+按表分别算出天数再相加（通常大部分行是消息）。几千张工单、几万条消息的站点，在 Free 上通常一到两天内写完。
 查看自己的数据量（`sub2api-ticket` 是 D1 数据库名；如果你起了别的名字，请换成你的）：
 
 ```sh
@@ -139,14 +146,28 @@ Free 上还要注意：
   [复制 bucket](#附件存储的版本控制与复制)。
 - D1 Free 每天限读 500 万行。每天一次全量备份会把每一行读一遍。
 
+**D1 Free 的写入额度。** D1 Free 每天（UTC）还只允许**写入 100,000 行**。超出后，D1 拒绝一切写入，直到
+UTC 0 点：当天剩下的时间里新建工单、回复、登录和备份全都会失败。插入、更新、删除的每一行都计数，**它改动的
+每个索引条目也计数**：删除一行投递记录大约算写入 4 行。Workers Paid 没有每日上限（超出每月额度的部分按量
+计费）。
+
+- **数据保留**在 D1 上**每小时每张表最多删除 50 行**（Docker / Node 上为 500 行）：每张表每天最多 1,200 行，
+  默认设置下每天约写入 10,000 行，设置了审计日志保留期时约 15,000 行。
+- **所以 D1 上的积压删得很慢。** 所需天数 ≈ 某张表里过期的行数 ÷ 1,200，各表同时进行：超过保留期的投递记录
+  有 20,000 条时约需 17 天，100,000 条时约 12 周（Workers Paid 上速度相同）。其他功能不会等它。
+- **恢复会写入备份里的每一行**（加上索引条目，加上 `--force` 时被替换的现有行的删除），同样占用这份额度。
+  `restore.sh` 会估算写入量，超过 90,000 行时停止，除非加 `--allow-large`（见 [restore.sh](#restoresh)）。
+- 你自己执行的大批量删除或导入（`wrangler d1 execute`）也计入其中。
+
 **什么时候改用本地脚本。** 备份以 `CPU_LIMIT` 或 `TIMEOUT` 失败，或者总行数超过最坏情况下大约两天的量
 （约 25,000 行）时，请在自己的电脑上用 [`scripts/cloudflare/backup.sh`](#backupsh) 备份（它走
 `wrangler d1 export`，不受 Worker 限制），按你自己的计划定时运行。应用内备份一直失败时，可以关闭
 **每天自动备份**。两次备份之间，**D1 Time Travel** 可以把数据库恢复到 Free 上最近 7 天（Paid 上 30 天）内的
 任意一分钟，见[平台自带的能力](#平台自带的能力)。
 
-在 Workers Paid 上，每一步的 CPU 远低于 30 秒的默认值，不需要调高 `limits.cpu_ms`。数据库超过几十万行
-时，脚本仍然更快。
+在 Workers Paid 上，每一步的 CPU 远低于 30 秒的默认值，不需要调高 `limits.cpu_ms`。**数据库较大时，在
+Paid 上也请用 [`backup.sh`](#backupsh)**：从几十万行起，应用内备份要跑好几天（按上表，单是 500,000 条消息
+就要约一天半），每天的定时备份要等它结束，7 天内没有完成的备份会以 `TIMEOUT` 失败。
 
 ## 用命令行恢复
 
@@ -170,6 +191,9 @@ Free 上还要注意：
 和图片地址都会失效，包括备份之后才发出的那些。新邮件带新链接。
 
 父记录缺失的行（备份过程中用户还在操作）会被丢弃或把引用置空，报告里按表统计数量。
+
+恢复会把排队中或运行中的应用内备份标记为**失败（"superseded by restore"）**：否则它会接着读取恢复后的数据，
+最终生成一份混合了恢复前后数据的归档。需要的话，请在恢复之后重新备份。
 
 ### 恢复之前
 
@@ -195,7 +219,9 @@ docker compose run --rm -v "$PWD/backups:/restore:ro" app \
 
 `docker compose run` 使用与应用相同的环境（`.env` 里的 `APP_SECRET`、数据库和存储设置）。使用 PostgreSQL
 配置时，每条命令都加 `-f docker-compose.postgres.yml`。容器能读到的任何路径都可以，包括 `/data` 下的
-文件。归档很大时，可以给临时数据库换个空间充足的位置：`--tmp-dir /data/restore-tmp`（结束后会删除）。
+文件。归档很大时，可以给临时数据库换个空间充足的位置，例如 `--tmp-dir /data/restore-tmp`。目录不存在时会
+自动创建；恢复在其中的一个临时子目录里进行，结束后只删除这个子目录，`/data/restore-tmp` 本身会留下（不需要
+可以自己删掉）。
 
 ### Node
 
@@ -238,10 +264,10 @@ sub2api-ticket --version | --help
 | `restore <file>` | 恢复到配置的数据库和存储。 |
 | `--force` | 恢复到已有数据的数据库，替换现有数据。 |
 | `--drop-secrets` | 不恢复加密的密钥（见[下文](#app_secret-与---drop-secrets)）。 |
-| `--skip-attachments` | 只恢复数据行，不恢复附件文件。 |
+| `--skip-attachments` | 只恢复数据行，不恢复附件文件。归档里有附件文件而没有设置 `STORAGE_DRIVER` 时必须加上；否则恢复会以退出码 1 停止。 |
 | `--check` | 只检查归档（包括 `APP_SECRET` 核对），不碰任何数据库。 |
 | `--to-d1-sql <out.sql>` | 不写数据库，而是生成给 D1 用的 SQL 文件（`restore.sh` 使用）。这个 SQL 假定 D1 已经迁移到本版本最新的 schema；`restore.sh` 会先迁移。设置了 `STORAGE_DRIVER` 时还会上传附件。 |
-| `--tmp-dir <dir>` | 临时中转数据库的位置（默认：系统临时目录）。 |
+| `--tmp-dir <dir>` | 临时中转数据库的位置（默认：系统临时目录）。目录不存在时会自动创建；恢复在其中的临时子目录里进行，结束后只删除这个子目录。 |
 
 ### 各命令需要的环境变量
 
@@ -252,14 +278,15 @@ sub2api-ticket --version | --help
 | --- | --- | --- |
 | `backup --out` | `APP_SECRET`；`DB_DRIVER` 及 `SQLITE_PATH` 或 `DATABASE_URL` | `STORAGE_*`（`--with-attachments` 时必填） |
 | `backup --from-d1-export` | `APP_SECRET` | `STORAGE_*`（`--with-attachments` 时必填；R2 走 S3 接口） |
-| `restore`（写数据库） | `APP_SECRET`；`DB_DRIVER` 及 `SQLITE_PATH` 或 `DATABASE_URL` | `STORAGE_*` |
-| `restore --to-d1-sql` | `APP_SECRET` | `STORAGE_*` |
+| `restore`（写数据库） | `APP_SECRET`；`DB_DRIVER` 及 `SQLITE_PATH` 或 `DATABASE_URL` | `STORAGE_*`（归档里有附件文件时必填，除非加 `--skip-attachments`） |
+| `restore --to-d1-sql` | `APP_SECRET` | `STORAGE_*`（归档里有附件文件时必填，除非加 `--skip-attachments`） |
 | `restore --check` | `APP_SECRET` | – |
 
 - `APP_SECRET` 永远必填：备份要记录一个由它派生的核对值，恢复时要拿它核对（即使加了 `--drop-secrets`，
   恢复后的应用也要用这个 `APP_SECRET` 运行）。
-- 未设置 `STORAGE_DRIVER` 时，恢复会跳过附件文件，并在 stderr 给出警告（报告里计为 missing）；
-  `backup --with-attachments` 则以退出码 1 停止。
+- 未设置 `STORAGE_DRIVER` 时，恢复包含附件文件的归档会以退出码 1 停止，什么都不写，除非加
+  `--skip-attachments`（此时不恢复这些文件，报告里计为 missing）。`backup --with-attachments` 缺少它时同样
+  以退出码 1 停止。服务端默认 `STORAGE_DRIVER` 为 `local`，命令行没有默认值：请在命令行使用的环境里明确设置。
 - `STORAGE_*` 指 `STORAGE_DRIVER`，以及它对应的 `STORAGE_DIR` 或各个 `S3_*` 变量。
 
 ### 退出码
@@ -294,7 +321,7 @@ sub2api-ticket --version | --help
 
 - 与线上 Worker **同一版本**的**源码根目录**，先执行 `pnpm install` 和
   `pnpm --filter @sub2api-ticket/server build`；
-- 该版本**解压后的 release 部署包目录**，并设置 `WRANGLER_CONFIG=wrangler.jsonc`（见[下文](#在-release-部署包里使用)）。
+- 该版本**解压后的 release 部署包目录**（见[下文](#在-release-部署包里使用)）。
 
 表里的默认路径都相对于**当前目录**，所以请在上述目录里运行脚本（例如 `scripts/cloudflare/backup.sh …`），
 不要在 `scripts/cloudflare/` 里运行。
@@ -303,10 +330,10 @@ sub2api-ticket --version | --help
 | --- | --- | --- |
 | `APP_SECRET` | –（必填） | Worker 的 `APP_SECRET`。 |
 | `D1_DATABASE` | `DB` | D1 数据库（绑定名或数据库名）。 |
-| `WRANGLER_CONFIG` | `packages/server/wrangler.jsonc` | 你的部署所用的 wrangler 配置：Deploy 按钮部署（仓库根目录）和 release 部署包里都是 `wrangler.jsonc`。 |
+| `WRANGLER_CONFIG` | 部署包的 `wrangler.jsonc`，否则 `packages/server/wrangler.jsonc` | 你的部署所用的 wrangler 配置。Deploy 按钮部署（仓库根目录）时设为 `wrangler.jsonc`；在 release 部署包里默认值已经正确。 |
 | `D1_TARGET` | `--remote` | `--remote`，或者 `--local`（本地 D1，用于测试和演练，见[恢复演练](#恢复演练)）。 |
 | `SUB2API_TICKET_CLI` | 部署包的 `cli/dist/cli.js`，否则 `node packages/server/dist/cli.js` | 如何运行命令行。它按空格切分，所以不能是包含空格的路径。 |
-| `STORAGE_DRIVER=s3` 和 `S3_*` | – | 只在处理附件时需要：通过 S3 接口访问 R2。`S3_ENDPOINT=https://<账号 ID>.r2.cloudflarestorage.com`、`S3_BUCKET=sub2api-ticket-attachments`、`S3_REGION=auto`，以及一个对该 bucket 有 Object Read & Write 权限的 R2 API 令牌的密钥。 |
+| `STORAGE_DRIVER=s3` 和 `S3_*` | – | 只在处理附件时需要：通过 S3 接口访问 R2。`S3_ENDPOINT=https://<账号 ID>.r2.cloudflarestorage.com`、`S3_BUCKET=sub2api-ticket-attachments`、`S3_REGION=auto`，以及一个对该 bucket 有 Object Read & Write 权限的 R2 API 令牌的密钥。没有设置时，`restore.sh` 拒绝包含附件文件的备份，除非加 `--skip-attachments`。 |
 
 ### backup.sh
 
@@ -323,8 +350,21 @@ APP_SECRET=… scripts/cloudflare/backup.sh ./sub2api-ticket-backup.tar.gz [--wi
 ### restore.sh
 
 ```sh
-APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz [--force] [--drop-secrets]
+APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz \
+  [--force] [--drop-secrets] [--skip-attachments] [--allow-large]
 ```
+
+- `--force`：替换已有用户或工单的数据库。
+- `--drop-secrets`：用另一个 `APP_SECRET` 恢复（见[下文](#app_secret-与---drop-secrets)）。
+- `--skip-attachments`：不恢复附件文件。备份里有附件文件而没有设置 `STORAGE_DRIVER` 时必须加上（否则在 D1
+  改动之前以退出码 1 停止）。
+- `--allow-large`：即使估算的写入量超过 90,000 行也继续（见下文）。
+
+**大型恢复与 D1 Free 的写入额度。** 使用 `--remote` 时，脚本在改动 D1 之前，根据第 0 步 `--check` 的报告估算
+导入要写入的行数：备份里每行算一次，表上每个索引再各算一次，再加上 `--force` 时要删除的现有行。估算超过
+**90,000** 行时以退出码 1 停止，除非加 `--allow-large`，因为在 Workers Free 上（每天写入 100,000 行，见
+[上文](#cloudflare-free-plan)）导入会中途停止，数据库会停在导入了一半的状态。Paid 上请加 `--allow-large`。
+Free 上可以在恢复期间切换到 Paid，或者改为恢复到 [Docker](#docker) / [Node](#node)。
 
 **源码或部署包必须与线上 Worker 是同一版本。** 第 3 步会把 D1 向前迁移到命令行的 schema，所以更新的源码会
 让线上数据库的 schema 跑到 Worker 前面，更旧的则会被拒绝。
@@ -341,7 +381,8 @@ APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz 
    **当前目录**下的 `restore-bookmark-<UTC yyyymmdd-HHMMSS>.txt`：第一行是书签，后面两行注释（`#`）写明
    备份文件和回滚命令。`--local` 没有 Time Travel：跳过并给出提示。
 5. 把备份转成 SQL（`restore --to-d1-sql`；设置了 `STORAGE_DRIVER` 时同时把附件上传到 R2），再用
-   `wrangler d1 execute --file` 执行。
+   `wrangler d1 execute --file` 执行。这个 SQL 也会把排队中或运行中的应用内备份标记为失败（"superseded by
+   restore"）。
 6. **确认导入已经生效：** 用户和工单至少与备份一样多（更多也可以：线上 Worker 在导入后可能马上有人登录），
    并且 D1 里 `links` 行的 nonce 与本次生成的 SQL 中的一致。wrangler 在"Ok to proceed?"提示被拒绝时也以 0
    退出，所以要靠这一步发现被拒绝的导入。
@@ -369,11 +410,12 @@ wrangler d1 time-travel restore DB --bookmark=<书签> --config packages/server/
 ```sh
 npm install --omit=dev --prefix cli     # 只需一次：安装命令行依赖的包（Node.js 22 或更新版本）
 npm install -g wrangler                 # 如果还没有安装
-WRANGLER_CONFIG=wrangler.jsonc APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
+APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
 ```
 
-脚本默认使用 `cli/dist/cli.js`（缺少依赖包时会停下并给出 `npm install` 命令）；可以用 `SUB2API_TICKET_CLI`
-覆盖。`selftest-local.sh` 需要源码，不在部署包里。
+在部署包里，脚本默认使用部署包的 `wrangler.jsonc` 和 `cli/dist/cli.js`，所以不需要设置 `WRANGLER_CONFIG` 和
+`SUB2API_TICKET_CLI`（设置了仍会覆盖默认值）。缺少命令行依赖的包时，脚本会停下并给出 `npm install` 命令。
+`selftest-local.sh` 需要源码，不在部署包里。
 
 ## 跨平台迁移
 

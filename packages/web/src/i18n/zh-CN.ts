@@ -379,6 +379,7 @@ export default {
     overflow: '每条最多 {max} 张图片，另有 {n} 张未添加',
     uploading: '{name} 上传进度',
     purged: '附件已按保留策略删除',
+    unavailable: '图片暂时无法显示',
   },
   attachmentSettings: {
     title: '附件设置',
@@ -669,7 +670,7 @@ export default {
       CPU_LIMIT:
         '已停止：即使用最小的批量，每一步仍超出 Worker 的 CPU 限制。在 Cloudflare 免费版（每次调用 10 ms CPU）上，请在自己的电脑上用 scripts/cloudflare/backup.sh 备份，或依靠 D1 Time Travel（免费版保留 7 天）。',
       TIMEOUT:
-        '48 小时内未完成。在 Cloudflare 免费版上，Worker 每天能导出的行数有限；数据较多的站点请在自己的电脑上用 scripts/cloudflare/backup.sh 备份。',
+        '7 天内未完成。Worker 每天能导出的行数有限（在 Cloudflare 免费版上最少）；数据较多的站点请在自己的电脑上用 scripts/cloudflare/backup.sh 备份。',
       STEP_FAILED: '备份步骤失败：{message}',
     },
     freePlanLink: 'Cloudflare 免费版怎么办',

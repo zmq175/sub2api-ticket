@@ -115,9 +115,9 @@ const sizeText = computed(() => {
       >
         ‹
       </button>
-      <!-- Deleted by the retention policy: nothing to load. -->
-      <p v-if="current.url === null" data-test="lightbox-purged" class="text-sm text-white/70">
-        {{ $t('attachments.purged') }}
+      <!-- No URL: deleted by the retention policy (purgedAt set) or links unavailable. -->
+      <p v-if="current.url === null" data-test="lightbox-unavailable" class="text-sm text-white/70">
+        {{ current.purgedAt !== null ? $t('attachments.purged') : $t('attachments.unavailable') }}
       </p>
       <img
         v-else

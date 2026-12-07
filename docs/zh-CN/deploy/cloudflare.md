@@ -55,6 +55,11 @@ pnpm exec wrangler d1 create sub2api-ticket
 pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
 ```
 
+在 `packages/server` 里运行时，`d1 create` 和 `r2 bucket create` 都会问 **"Would you like Wrangler to add it
+on your behalf?"**。**请回答 no**：`packages/server/wrangler.jsonc` 里已经有 `DB` 和 `ATTACHMENTS` 绑定，第 1 步
+会填好 `database_id`。如果回答了 yes，wrangler 会在旁边用另一个绑定名再加一条 D1 或 R2 配置；把这条删掉，保留
+`DB` 和 `ATTACHMENTS`。
+
 1. 把 `d1 create` 输出的 `database_id` 填进 `packages/server/wrangler.jsonc`。
 2. 在同一文件里设置 `vars`：`SUB2API_BASE_URL`、`PUBLIC_URL`、`BOOTSTRAP_ADMIN_EMAILS`。
 3. 设置 secret（Worker 还不存在时，wrangler 会询问是否创建）：
@@ -102,10 +107,9 @@ pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
    wrangler d1 migrations apply DB --remote && wrangler deploy
    ```
 
-备份与恢复脚本在 `scripts/cloudflare/` 里，使用部署包自带的命令行：先在部署包目录里执行一次
-`npm install --omit=dev --prefix cli`（需要 Node.js 22 或更新版本），然后在该目录中设置
-`WRANGLER_CONFIG=wrangler.jsonc` 运行脚本，不需要仓库源码。见
-[备份与恢复](../backup-restore.md#在-release-部署包里使用)。
+备份与恢复脚本在 `scripts/cloudflare/` 里，默认使用部署包自带的命令行和 `wrangler.jsonc`：先在部署包目录里
+执行一次 `npm install --omit=dev --prefix cli`（需要 Node.js 22 或更新版本），然后在该目录中运行脚本，不需要
+仓库源码。见[备份与恢复](../backup-restore.md#在-release-部署包里使用)。
 
 ## 部署之后
 
@@ -141,11 +145,17 @@ pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
 | 每次调用的 D1 查询 | 50 | 1,000 |
 | 内存 | 128 MB | 128 MB |
 | 每个账号的 Cron 触发器 | 5 | 1,000 |
+| 每天 D1 读取行数 | 500 万 | 无每日上限（超出每月额度按量计费） |
+| 每天 D1 写入行数 | 100,000 | 无每日上限（超出每月额度按量计费） |
 | D1 Time Travel | 7 天 | 30 天 |
 
 - **Cron 触发器**：本应用占用 Free 账号 5 个名额中的 3 个（账号下所有 Worker 共用）。每个触发器只运行自己
   的任务，都在 50 次查询的限制内。
-- **备份**：Paid 上每天能导出约 576,000 行。Free 上尽力而为：CPU 不够时每步会变小，按每步行数不同，一天
+- **Free 上的 D1 写入**：一天写入超过 100,000 行（索引条目也计入）后，直到 UTC 0 点所有写入都会失败。因此
+  数据保留在 D1 上每小时每张表最多删除 50 行，估算写入超过 90,000 行的导入，`restore.sh` 会拒绝执行，除非加
+  `--allow-large`。见 [D1 Free 的写入额度](../backup-restore.md#cloudflare-free-plan)。
+- **备份**：Paid 上大多数表每天能导出约 576,000 行，但消息只有约 345,000 条、投递记录约 173,000 条；数据库
+  较大时，在 Paid 上也请用 `scripts/cloudflare/backup.sh`。Free 上尽力而为：CPU 不够时每步会变小，按每步行数不同，一天
   能导出约 14,400 到几万行；不建议包含附件。Free 上的大站点请用 `scripts/cloudflare/backup.sh` 备份，
   或依靠 D1 Time Travel。详细说明和数字见[备份与恢复：Cloudflare Free 计划](../backup-restore.md#cloudflare-free-plan)。
 - **Cloudflare Email** 需要 Paid；SMTP 和 Resend 两种套餐都能用。

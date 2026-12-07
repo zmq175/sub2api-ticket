@@ -98,8 +98,22 @@ database). Back up this database separately from sub2api's.
 
 By default attachments and in-app backups are stored on the local disk under `/data` (the
 `tickets-data` volume). To use an object store, uncomment the `STORAGE_DRIVER` / `S3_*` block in
-the compose file and set the values in `.env`. The bucket **must be private**: images are only served
-through signed URLs, and backups are stored there under `backups/`.
+the compose file and set the `S3_*` values in `.env`, for example:
+
+```ini
+S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+S3_BUCKET=sub2api-ticket-attachments
+S3_REGION=auto
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_FORCE_PATH_STYLE=true
+```
+
+Every `S3_*` line in the compose file reads its value from `.env`. `S3_ENDPOINT`, `S3_BUCKET`,
+`S3_REGION` and `S3_FORCE_PATH_STYLE` fall back to the default written after `:-` when `.env` does
+not set them; the endpoint default `https://s3.example.com` is only a placeholder, so always set
+`S3_ENDPOINT`. The bucket **must be private**: images are only served through signed URLs, and
+backups are stored there under `backups/`.
 
 | Provider | `S3_ENDPOINT` | `S3_REGION` | `S3_FORCE_PATH_STYLE` |
 | --- | --- | --- | --- |

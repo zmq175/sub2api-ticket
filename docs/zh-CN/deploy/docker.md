@@ -94,8 +94,21 @@ CREATE DATABASE sub2api_ticket OWNER sub2api_ticket;
 ## S3 兼容存储（S3、R2、OSS、MinIO）
 
 默认情况下，附件和应用内备份存放在本地磁盘的 `/data` 下（`tickets-data` 卷）。要改用对象存储，取消
-compose 文件里 `STORAGE_DRIVER` / `S3_*` 那一段的注释，并在 `.env` 里填写。bucket **必须私有**：图片只通过
-带签名的地址提供，备份也存放在它的 `backups/` 下。
+compose 文件里 `STORAGE_DRIVER` / `S3_*` 那一段的注释，并在 `.env` 里填写 `S3_*`，例如：
+
+```ini
+S3_ENDPOINT=https://<账号 ID>.r2.cloudflarestorage.com
+S3_BUCKET=sub2api-ticket-attachments
+S3_REGION=auto
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_FORCE_PATH_STYLE=true
+```
+
+compose 文件里每一行 `S3_*` 都从 `.env` 读取取值。`.env` 没有设置时，`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`
+和 `S3_FORCE_PATH_STYLE` 使用 `:-` 后面写的默认值；其中端点的默认值 `https://s3.example.com` 只是占位符，
+所以 `S3_ENDPOINT` 一定要设置。bucket **必须私有**：图片只通过带签名的地址提供，备份也存放在它的
+`backups/` 下。
 
 | 服务商 | `S3_ENDPOINT` | `S3_REGION` | `S3_FORCE_PATH_STYLE` |
 | --- | --- | --- | --- |

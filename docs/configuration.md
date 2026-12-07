@@ -59,9 +59,10 @@ command needs) plus a few of their own; they are listed in
 5. **Email.** Email is off until an admin turns it on under **Email → Settings** (SMTP, Resend or,
    on Workers, Cloudflare Email). Send a test mail from that page. Details:
    [UPGRADING: turning email on](UPGRADING.md#turning-email-on).
-6. **Backups.** Scheduled backups are on by default (daily at 03:00 in the general time zone).
-   Check **Data → Backups**, and keep your `APP_SECRET` somewhere safe:
-   [backup and restore](backup-restore.md).
+6. **Backups.** Scheduled backups are on by default (daily at 03:00 in the general time zone). A
+   scheduled backup starts only within 2 hours after that time, so on the day you deploy later
+   than that the first one runs the next day. Check **Data → Backups**, and keep your `APP_SECRET`
+   somewhere safe: [backup and restore](backup-restore.md).
 
 ### Who is an admin
 

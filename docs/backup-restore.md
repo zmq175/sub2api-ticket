@@ -29,7 +29,10 @@ PostgreSQL), so it restores anywhere:
 - optionally the attachment files themselves;
 - `summary.json`: row counts per table.
 
-Not included: rate-limit counters, "someone is viewing" markers and the list of backups.
+Not included: rate-limit counters, "someone is viewing" markers and the list of backups. An
+attachment record whose storage key is not a valid attachment key (possible only after editing the
+database by hand) is left out together with its file; `summary.json` counts such records as
+`attachments.skipped`.
 
 **A backup holds personal data and sealed secrets.** It has every ticket, message and user email,
 and the stored SMTP password, Resend API key, Turnstile secret key and sub2api admin API key,
@@ -69,10 +72,19 @@ default.
 ### Schedule and how many are kept
 
 - **Back up every day** (default on) at **Time of day** (default `03:00`), in the time zone of
-  **Settings → General**. The scheduled backup starts within 5 minutes of that time.
+  **Settings → General**. The scheduled backup starts within 5 minutes of that time, and only
+  within the **2 hours after it**. On the day you install or upgrade the app (or turn the schedule
+  on), the first scheduled backup therefore starts right away only if that is within those 2 hours;
+  later in the day it runs the next day. If another backup is still running until the 2 hours are
+  over, that day's scheduled backup is skipped.
 - **Backups to keep** (default 30, 1–365): when a backup finishes, finished backups beyond this
-  number (scheduled and manual together, oldest first) are deleted. Failed backups older than 7
-  days are deleted at the same time.
+  number (scheduled and manual together, oldest first) are deleted. **With a small number, a manual
+  backup can delete today's scheduled one**: with 1, for example, a manual backup taken after
+  today's scheduled backup deletes it, the scheduler then makes today's scheduled backup once more
+  (if it is still within the 2 hours), and that one in turn deletes the manual backup. Keep this
+  number well above the number of manual backups you take in a day.
+- **Failed backups** are deleted 7 days after they failed. This runs whenever no backup is running,
+  so it does not depend on a later backup finishing.
 - **Include attachments in scheduled backups** (default off). Attachments can make backups large;
   on the Cloudflare Free plan a backup with attachments usually cannot finish
   ([below](#cloudflare-free-plan)).
@@ -99,9 +111,10 @@ scheduled backup waits.
 are removed.
 
 **To skip today's scheduled backup, turn off "Back up every day"** before the scheduled time and
-turn it back on the next day. Deleting today's scheduled backup after its time does not skip the
-day: the next run sees no backup for today and creates it again. (Turning the schedule back on the
-same day, after the time, also starts today's backup right away.)
+turn it back on at least 2 hours after it (or the next day). Deleting today's scheduled backup
+within 2 hours after its time does not skip the day: the next run sees no backup for today and
+creates it again. (Turning the schedule back on within those 2 hours also starts today's backup
+right away.)
 
 ### Where backups are stored, and what that does not protect against
 
@@ -127,22 +140,26 @@ does not know which plan you are on, so backups adapt to what they can do:
   down to 50 rows. After 3 clean steps in a row the batch doubles again (up to 2,000), so one slow
   step does not slow down the rest.
 - If the batch is already at 50 rows and 3 steps in a row are stopped, the backup fails with
-  **`CPU_LIMIT`**. A backup not finished within **48 hours** fails with **`TIMEOUT`**. The Backups
-  page links here in both cases.
+  **`CPU_LIMIT`**. A backup not finished within **7 days** fails with **`TIMEOUT`**. The Backups
+  page links here in both cases. While a backup runs, the scheduled backups of the following days
+  wait for it.
 - The automation that runs in the same 5-minute invocation (SLA warnings, auto-resolve, auto-close)
   runs **before** the backup step, so it is not affected. Cloudflare's metrics show the stopped
   invocations as `exceededCpu`.
 
-**Throughput, in rows per day.** One backup step runs per 5-minute invocation, 288 a day. With a
-batch of `s` rows a day exports at most `288 × s` rows:
+**Throughput, in rows per day.** One backup step runs per 5-minute invocation, 288 a day. A step
+reads at most the batch of `s` rows, and also at most 6 pages of its table: 6 × 200 = 1,200 rows of
+`messages` and 6 × 100 = 600 rows of `email_outbox` (the delivery log), 3,000 of most other tables.
+So a day exports at most `288 × s` rows, and fewer of those two tables when the batch is large
+(figures approximate):
 
-| Batch | Rows per day (at most) | Typical for |
-| --- | --- | --- |
-| 2,000 | about 576,000 | Workers Paid |
-| 200 | about 57,600 | Free, mid-sized steps |
-| 50 (minimum) | about 14,400, minus stopped runs | Free, worst case |
+| Batch | Most tables, rows per day | `messages` | `email_outbox` | Typical for |
+| --- | --- | --- | --- | --- |
+| 2,000 | about 576,000 | about 345,000 | about 173,000 | Workers Paid |
+| 200 | about 57,600 | about 57,600 | about 57,600 | Free, mid-sized steps |
+| 50 (minimum) | about 14,400, minus stopped runs | the same | the same | Free, worst case |
 
-Count the rows of all tables together (messages are usually most of them). A site with a few
+Add up the days per table (messages are usually most of the rows). A site with a few
 thousand tickets and a few tens of thousands of messages usually finishes in one or two days on
 Free. To see your numbers (`sub2api-ticket` is the D1 database name; use yours if you chose
 another):
@@ -161,6 +178,23 @@ Also on Free:
   [copying the bucket](#versioning-and-replication-for-attachment-storage).
 - D1 Free allows 5 million rows read per day. A daily full backup reads every row once.
 
+**D1 Free write budget.** D1 Free also allows only **100,000 rows written per day** (UTC). Past
+that, D1 refuses every write until 00:00 UTC: new tickets, replies, sign-ins and backups all fail
+for the rest of the day. Every row inserted, updated or deleted counts, **and so does each index
+entry it changes**: deleting one row of the delivery log writes about 4 rows. Workers Paid has no
+daily limit (writes beyond the monthly allowance are billed).
+
+- **Retention** deletes at most **50 rows per table per hourly run on D1** (500 on Docker / Node):
+  at most 1,200 rows per table a day, about 10,000 rows written a day with the default settings
+  and about 15,000 with an audit-log period set.
+- **So a backlog drains slowly on D1.** Days needed ≈ old rows in a table ÷ 1,200, for each table
+  at the same time: 20,000 delivery records older than the period take about 17 days, 100,000
+  about 12 weeks (the rate is the same on Workers Paid). Nothing else waits for it.
+- **A restore writes every row of the backup** (plus its index entries, plus the deletes of the
+  rows it replaces with `--force`) against the same budget. `restore.sh` estimates this and stops
+  above 90,000 unless you add `--allow-large` ([restore.sh](#restoresh)).
+- Large deletes and imports you run yourself (`wrangler d1 execute`) count against it too.
+
 **When to switch to the local script.** If backups fail with `CPU_LIMIT` or `TIMEOUT`, or your row
 count is more than about two days of the worst case (roughly 25,000 rows), back up from your own
 computer with [`scripts/cloudflare/backup.sh`](#backupsh) (it uses `wrangler d1 export` and is not
@@ -169,7 +203,10 @@ in-app backup keeps failing. In between, **D1 Time Travel** can return the datab
 of the last 7 days on Free (30 on Paid); see [what the platforms offer](#what-the-platforms-offer).
 
 On Workers Paid each step uses far less than the 30-second default; you do not need to raise
-`limits.cpu_ms`. For databases beyond a few hundred thousand rows, the script is still faster.
+`limits.cpu_ms`. **For large databases use [`backup.sh`](#backupsh) on Paid too**: from a few
+hundred thousand rows the in-app backup takes days (by the table above, 500,000 messages alone take
+about a day and a half), the daily schedule waits for it, and a backup not finished in 7 days fails
+with `TIMEOUT`.
 
 ## Restore with the command line
 
@@ -200,6 +237,10 @@ those issued after the backup was made. New mail carries new links.
 Rows whose parent was missing (a backup taken while users kept working) are dropped or have the
 reference cleared; the report counts them per table.
 
+A restore marks any in-app backup that is queued or running as **failed ("superseded by
+restore")**: it would otherwise go on with the restored data and finish as an archive that mixes
+data from before and after the restore. Start a new backup after the restore if you want one.
+
 ### Before you restore
 
 - [ ] The target runs **the same app version** as, or a newer one than, the backup.
@@ -225,8 +266,10 @@ The app starts again only if the restore exits 0. Otherwise read the error and t
 `docker compose run` uses the same environment as the app (`.env`: `APP_SECRET`, the database and
 storage settings). With the PostgreSQL setup add `-f docker-compose.postgres.yml` to every command.
 Any path the container can read works, including a file under `/data`. For very large archives
-give the temporary database a roomier place: `--tmp-dir /data/restore-tmp` (it is removed
-afterwards).
+give the temporary database a roomier place, for example `--tmp-dir /data/restore-tmp`. The
+directory is created if it does not exist; the restore works in a temporary subdirectory of it and
+removes only that subdirectory afterwards, so `/data/restore-tmp` itself stays (remove it if you
+like).
 
 ### Node
 
@@ -271,10 +314,10 @@ sub2api-ticket --version | --help
 | `restore <file>` | Restore into the configured database and storage. |
 | `--force` | Restore into a database that already has data, replacing it. |
 | `--drop-secrets` | Restore without the sealed secrets ([below](#app_secret-and---drop-secrets)). |
-| `--skip-attachments` | Restore the rows but not the attachment files. |
+| `--skip-attachments` | Restore the rows but not the attachment files. Needed when the archive contains attachment files and `STORAGE_DRIVER` is not set; without it the restore then stops with exit code 1. |
 | `--check` | Only validate the archive (including the `APP_SECRET` check); touches no database. |
 | `--to-d1-sql <out.sql>` | Write a SQL file for D1 instead of writing a database (used by `restore.sh`). The SQL assumes a D1 already migrated to this version's latest schema; `restore.sh` migrates it first. With `STORAGE_DRIVER` set it also uploads the attachments. |
-| `--tmp-dir <dir>` | Where the temporary staging database goes (default: the system temp directory). |
+| `--tmp-dir <dir>` | Where the temporary staging database goes (default: the system temp directory). The directory is created if needed; the restore works in a temporary subdirectory of it and removes only that. |
 
 ### Environment per command
 
@@ -285,14 +328,17 @@ only those the command needs; `SUB2API_BASE_URL` and `PUBLIC_URL` are never requ
 | --- | --- | --- |
 | `backup --out` | `APP_SECRET`; `DB_DRIVER` and `SQLITE_PATH` or `DATABASE_URL` | `STORAGE_*` (required with `--with-attachments`) |
 | `backup --from-d1-export` | `APP_SECRET` | `STORAGE_*` (required with `--with-attachments`; R2 through its S3 API) |
-| `restore` (into a database) | `APP_SECRET`; `DB_DRIVER` and `SQLITE_PATH` or `DATABASE_URL` | `STORAGE_*` |
-| `restore --to-d1-sql` | `APP_SECRET` | `STORAGE_*` |
+| `restore` (into a database) | `APP_SECRET`; `DB_DRIVER` and `SQLITE_PATH` or `DATABASE_URL` | `STORAGE_*` (required for an archive with attachment files, unless `--skip-attachments`) |
+| `restore --to-d1-sql` | `APP_SECRET` | `STORAGE_*` (required for an archive with attachment files, unless `--skip-attachments`) |
 | `restore --check` | `APP_SECRET` | – |
 
 - `APP_SECRET` is always required: a backup records a check value derived from it, and a restore
   (even with `--drop-secrets`, after which the app runs with this `APP_SECRET`) compares it.
-- Without `STORAGE_DRIVER` a restore skips the attachment files with a warning on stderr (the
-  report counts them as missing); `backup --with-attachments` stops with exit code 1.
+- Without `STORAGE_DRIVER`, a restore of an archive that contains attachment files stops with
+  exit code 1 and writes nothing, unless you add `--skip-attachments` (the files are then left out
+  and the report counts them as missing). `backup --with-attachments` without it stops with exit
+  code 1 too. The server defaults `STORAGE_DRIVER` to `local`, the command line does not: set it
+  explicitly in the environment the command line uses.
 - `STORAGE_*` means `STORAGE_DRIVER` and, for it, `STORAGE_DIR` or the `S3_*` variables.
 
 ### Exit codes
@@ -327,8 +373,7 @@ Both scripts run on your own computer, use `wrangler` (logged in with `wrangler 
 
 - **the root of a source checkout** of **the same version** as the deployed Worker, after
   `pnpm install` and `pnpm --filter @sub2api-ticket/server build`;
-- **the unpacked release bundle** of that version, with `WRANGLER_CONFIG=wrangler.jsonc`
-  ([below](#in-the-release-bundle)).
+- **the unpacked release bundle** of that version ([below](#in-the-release-bundle)).
 
 The default paths in the table are relative to the **current directory**, so run the scripts from
 that directory (for example `scripts/cloudflare/backup.sh …`), not from `scripts/cloudflare/`.
@@ -337,10 +382,10 @@ that directory (for example `scripts/cloudflare/backup.sh …`), not from `scrip
 | --- | --- | --- |
 | `APP_SECRET` | – (required) | The Worker's `APP_SECRET`. |
 | `D1_DATABASE` | `DB` | The D1 database (binding name or database name). |
-| `WRANGLER_CONFIG` | `packages/server/wrangler.jsonc` | The wrangler config of your deployment: `wrangler.jsonc` for the Deploy button (repository root) and inside the release bundle. |
+| `WRANGLER_CONFIG` | the bundle's `wrangler.jsonc`, else `packages/server/wrangler.jsonc` | The wrangler config of your deployment. Set it to `wrangler.jsonc` for the Deploy button (repository root); in the release bundle the default is already right. |
 | `D1_TARGET` | `--remote` | `--remote`, or `--local` for a local D1 (tests, drills; see the [restore drill](#restore-drill)). |
 | `SUB2API_TICKET_CLI` | the bundle's `cli/dist/cli.js`, else `node packages/server/dist/cli.js` | How to run the command line. It is split on spaces, so it cannot be a path that contains spaces. |
-| `STORAGE_DRIVER=s3` and `S3_*` | – | Only for attachments: R2 through its S3 API. `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_BUCKET=sub2api-ticket-attachments`, `S3_REGION=auto`, and the keys of an R2 API token with Object Read & Write on that bucket. |
+| `STORAGE_DRIVER=s3` and `S3_*` | – | Only for attachments: R2 through its S3 API. `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_BUCKET=sub2api-ticket-attachments`, `S3_REGION=auto`, and the keys of an R2 API token with Object Read & Write on that bucket. Without them, `restore.sh` refuses a backup that contains attachment files unless you add `--skip-attachments`. |
 
 ### backup.sh
 
@@ -359,8 +404,24 @@ prompt), it exits 1 and writes no backup.
 ### restore.sh
 
 ```sh
-APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz [--force] [--drop-secrets]
+APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz \
+  [--force] [--drop-secrets] [--skip-attachments] [--allow-large]
 ```
+
+- `--force`: replace a database that already has users or tickets.
+- `--drop-secrets`: restore with another `APP_SECRET` ([below](#app_secret-and---drop-secrets)).
+- `--skip-attachments`: restore without the attachment files. Needed when the backup contains
+  attachment files and `STORAGE_DRIVER` is not set (otherwise: exit 1 before D1 changes).
+- `--allow-large`: go ahead although the import is estimated at more than 90,000 rows written
+  (below).
+
+**Large restores and the D1 Free write budget.** With `--remote`, before D1 changes, the script
+estimates the rows the import writes from the `--check` report of step 0: each row of the backup
+once, plus once per index of its table, plus the existing rows a `--force` restore deletes. Above
+**90,000** it stops with exit 1 unless you add `--allow-large`, because on Workers Free (100,000
+rows written per day, see [above](#cloudflare-free-plan)) the import would stop part-way and leave
+the database half imported. On Paid, add `--allow-large`. On Free, either switch to Paid for the
+restore, or restore into [Docker](#docker) / [Node](#node) instead.
 
 **The checkout or bundle must be the version of the deployed Worker.** Step 3 migrates D1 forward
 to the command line's schema, so a newer checkout would migrate the live database ahead of the
@@ -383,7 +444,8 @@ It works in this order; nothing in D1 changes before step 3:
    lines (`#`) naming the backup and the rollback command. `--local` has no Time Travel: skipped
    with a notice.
 5. Converts the backup to SQL (`restore --to-d1-sql`; with `STORAGE_DRIVER` set this also uploads
-   the attachments to R2) and runs it with `wrangler d1 execute --file`.
+   the attachments to R2) and runs it with `wrangler d1 execute --file`. The SQL also marks queued
+   or running in-app backups as failed ("superseded by restore").
 6. **Checks that the import landed:** at least as many users and tickets as the backup has (more
    is fine: a live Worker can get a sign-in right after the import), and the `links` row in D1
    carries the nonce of this import's SQL. wrangler exits 0 when its "Ok to proceed?" prompt is
@@ -415,12 +477,13 @@ is needed. In the unpacked bundle directory:
 ```sh
 npm install --omit=dev --prefix cli     # once: the command line's packages (Node.js 22 or later)
 npm install -g wrangler                 # if you do not have it yet
-WRANGLER_CONFIG=wrangler.jsonc APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
+APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
 ```
 
-The scripts use `cli/dist/cli.js` by default (they stop with the `npm install` command if its
-packages are missing); `SUB2API_TICKET_CLI` overrides it. `selftest-local.sh` needs a checkout and
-is not in the bundle.
+In the bundle the scripts use its `wrangler.jsonc` and `cli/dist/cli.js` by default, so
+`WRANGLER_CONFIG` and `SUB2API_TICKET_CLI` need not be set (they still override the defaults). The
+scripts stop with the `npm install` command if the command line's packages are missing.
+`selftest-local.sh` needs a checkout and is not in the bundle.
 
 ## Moving between platforms
 
