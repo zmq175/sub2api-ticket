@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { canonicalDump } from '../../src/backup/canonical'
 import { gunzip } from '../../src/backup/gzip'
 import {
+  BACKUP_KILLS_AT_MIN,
   BACKUP_SLICE_ROWS_MIN,
   createBackupJob,
   EXPECTED_BACKUP_D1_QUERIES,
@@ -79,12 +80,14 @@ async function seed(p: string, o: number): Promise<void> {
 
 async function jobStatus(id: string) {
   return env.DB.prepare(
-    'SELECT status, error_code, segments, size_bytes, slice_rows, kills FROM backups WHERE id = ?',
+    `SELECT status, error_code, error, segments, size_bytes, slice_rows, kills FROM backups
+      WHERE id = ?`,
   )
     .bind(id)
     .first<{
       status: string
       error_code: string | null
+      error: string | null
       segments: number
       size_bytes: number
       slice_rows: number
@@ -123,10 +126,6 @@ describe('backups on D1 and R2', () => {
       `SELECT count(*) AS n FROM tickets WHERE id LIKE 'b-w-%' AND status = 'resolved'`,
     ).first<{ n: number }>()
     expect(resolved?.n).toBe(10)
-    console.log(
-      'D1 queries per */5 invocation (automation, backupTick, total):',
-      JSON.stringify(runs.map((m) => [sumOf(m, AUTOMATION_JOBS), m.perJob.backupTick, m.total])),
-    )
 
     // R2 holds backups/<id>/00000.part …; decode segment by segment
     const listed = await env.ATTACHMENTS.list({ prefix: `backups/${job.id}/` })
@@ -174,30 +173,35 @@ describe('backups on D1 and R2', () => {
       createdBy: 'k-u',
     })
     expectWithinBudget(await runCronMeasured(AUTOMATION_CRON, Date.now(), workerEnv))
-    await env.DB.prepare('UPDATE backups SET slice_rows = ? WHERE id = ?')
-      .bind(BACKUP_SLICE_ROWS_MIN, job.id)
-      .run()
-    const runs: CronMeasure[] = []
-    for (let i = 0; i < 3; i++) {
-      // the previous step's marker is still set and its lease has run out
-      await env.DB.prepare('UPDATE backups SET step_started_at = ?, lease_until = ? WHERE id = ?')
-        .bind(Date.now() - 300_000, Date.now() - 1, job.id)
+    /** The previous step's marker is still set and its lease has run out: it was killed. */
+    const killed = (extra = '', ...binds: number[]) =>
+      env.DB.prepare(`UPDATE backups SET step_started_at = ?, lease_until = ?${extra} WHERE id = ?`)
+        .bind(Date.now() - 300_000, Date.now() - 1, ...binds, job.id)
         .run()
+    const run = async () => {
       const m = await runCronMeasured(AUTOMATION_CRON, Date.now(), workerEnv)
-      runs.push(m)
       expectWithinBudget(m)
       // the automation still ran in the same invocation
       for (const j of AUTOMATION_JOBS) expect(m.perJob).toHaveProperty(j)
     }
+    // a kill halves the slice down to the minimum
+    await killed(', slice_rows = ?', 2 * BACKUP_SLICE_ROWS_MIN)
+    await run()
+    expect(await jobStatus(job.id)).toMatchObject({ slice_rows: BACKUP_SLICE_ROWS_MIN, kills: 0 })
+    // a kill at the minimum whose next step finishes: the count starts again
+    await killed()
+    await run()
+    expect(await jobStatus(job.id)).toMatchObject({ status: 'running', kills: 0 })
+    // a third kill in a row (each killed step's write-back never happens, so the two before it
+    // are set directly)
+    await killed(', kills = ?', 2)
+    await run()
     expect(await jobStatus(job.id)).toMatchObject({
       status: 'failed',
       error_code: 'CPU_LIMIT',
+      error: `Steps were stopped by the platform ${BACKUP_KILLS_AT_MIN} times in a row at ${BACKUP_SLICE_ROWS_MIN} rows per step`,
       kills: 3,
       slice_rows: BACKUP_SLICE_ROWS_MIN,
     })
-    console.log(
-      'D1 queries per killed-step invocation (backupTick):',
-      JSON.stringify(runs.map((m) => m.perJob.backupTick)),
-    )
   })
 })

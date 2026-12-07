@@ -12,6 +12,8 @@ import { afterAll, describe, expect, test } from 'vitest'
 import { canonicalDump } from '../src/backup/canonical'
 import {
   BACKUP_DELETE_SEGMENTS_PER_TICK,
+  BACKUP_KILLS_AT_MIN,
+  BACKUP_LEASE_MS,
   BACKUP_SLICE_ROWS_MIN,
   BACKUP_SLICE_ROWS_START,
   backupFileName,
@@ -22,6 +24,7 @@ import {
   NODE_BACKUP_TICK_MS,
   segmentKey,
 } from '../src/backup/job'
+import { afterCleanStep, afterKill } from '../src/backup/slice'
 import { BACKUP_TABLES } from '../src/backup/tables'
 import { parseTar, TAR_EOF } from '../src/backup/tar'
 import { type StepBudget, startWriter, stepWriter, type WriterState } from '../src/backup/writer'
@@ -270,6 +273,60 @@ function tracer(fail?: (node: string) => boolean) {
 }
 const readsSettings = (q: string) => q.includes('"name":"settings"')
 
+/** Memory store whose next writes can hang forever (a step the platform killed mid-way). */
+function hangableStore() {
+  const mem = createMemoryStore()
+  let hang = false
+  let reached: (() => void) | null = null
+  const storage: BlobStore = {
+    ...mem,
+    put: async (k, d, t) => {
+      if (!hang) return mem.put(k, d, t)
+      reached?.()
+      return new Promise<void>(() => {})
+    },
+  }
+  return {
+    storage,
+    /** Starts `tick`, waits until its step hangs at the segment write, lets the lease run out. */
+    async killNextStep(c: TestContext, tick: () => Promise<unknown>): Promise<void> {
+      hang = true
+      const at = new Promise<void>((r) => {
+        reached = r
+      })
+      const finished = tick().then(() => {
+        throw new Error('the step finished without writing a segment')
+      })
+      await Promise.race([at, finished])
+      hang = false
+      reached = null
+      c.advance(BACKUP_LEASE_MS + 1)
+    },
+  }
+}
+
+/** Memory store with a hook before each write resolves, and a record of deletions. */
+function hookedStore(onPut: (key: string, n: number) => Promise<void>) {
+  const mem = createMemoryStore()
+  const deleted: string[] = []
+  const keys = new Set<string>()
+  let n = 0
+  const storage: BlobStore = {
+    ...mem,
+    put: async (k, d, t) => {
+      await mem.put(k, d, t)
+      keys.add(k)
+      await onPut(k, ++n)
+    },
+    delete: async (k) => {
+      deleted.push(k)
+      keys.delete(k)
+      return mem.delete(k)
+    },
+  }
+  return { storage, deleted, keys }
+}
+
 describe.each(dialectsUnderTest())('backup writer (%s)', (dialect) => {
   test('writer output is a valid tar.gz whose tables equal canonicalDump', async () => {
     const c = await createTestContext({ dialect })
@@ -506,23 +563,18 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
     await expect(newJob(c)).resolves.toMatchObject({ status: 'queued' })
   })
 
-  test('a killed step halves slice_rows, and three kills at the minimum fail with CPU_LIMIT', async () => {
-    const c = await createTestContext({ dialect })
+  test('a killed step halves slice_rows, and three consecutive kills at the minimum fail with CPU_LIMIT', async () => {
+    const h = hangableStore()
+    const c = await createTestContext({ dialect, storage: h.storage })
     await seedMany(c.db)
     await setBackup(c, { enabled: false })
     const job = await newJob(c)
     const step = { ...oneStep(c), budget: { pages: 1 } }
-    const kill = async () => {
-      // the step marker is still set and its lease has run out: the step never finished
-      await c.db
-        .updateTable('backups')
-        .set({ stepStartedAt: c.deps.now() - 1000, leaseUntil: c.deps.now() - 1 })
-        .where('id', '=', job.id)
-        .execute()
-    }
+    /** A tick whose step never finishes (its segment write hangs), then the lease runs out. */
+    const killedTick = () => h.killNextStep(c, () => backupTick(c.deps, step))
     await backupTick(c.deps, step)
     expect((await jobRow(c, job.id)).sliceRows).toBe(BACKUP_SLICE_ROWS_START)
-    await kill()
+    await killedTick()
     await backupTick(c.deps, step)
     expect(await jobRow(c, job.id)).toMatchObject({
       status: 'running',
@@ -540,26 +592,71 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
     expect(await backupTick(c.deps, step)).toMatchObject({ steps: 0 })
     expect((await jobRow(c, job.id)).sliceRows).toBe(1000)
 
-    await c.db.updateTable('backups').set({ sliceRows: 60 }).where('id', '=', job.id).execute()
-    await kill()
+    await c.db
+      .updateTable('backups')
+      .set({ sliceRows: 60, stepStartedAt: null, leaseUntil: null })
+      .where('id', '=', job.id)
+      .execute()
+    await killedTick()
     await backupTick(c.deps, step)
     expect(await jobRow(c, job.id)).toMatchObject({ sliceRows: BACKUP_SLICE_ROWS_MIN, kills: 0 })
-    for (const k of [1, 2]) {
-      await kill()
-      expect(await backupTick(c.deps, step)).toMatchObject({ steps: 1 })
-      expect(await jobRow(c, job.id)).toMatchObject({ status: 'running', kills: k })
-    }
-    await kill()
+    // a kill followed by a clean step starts the count again
+    await killedTick()
+    await backupTick(c.deps, step)
+    expect(await jobRow(c, job.id)).toMatchObject({ status: 'running', kills: 0, cleanSteps: 1 })
+    // three kills in a row at the minimum
+    await killedTick() // its step hangs
+    await killedTick() // kill 1 detected, its step hangs too
+    await killedTick() // kill 2
+    expect(await jobRow(c, job.id)).toMatchObject({ status: 'running', kills: 2 })
     expect(await backupTick(c.deps, step)).toMatchObject({ steps: 0, failed: 1 })
-    expect(await jobRow(c, job.id)).toMatchObject({
+    const failed = await jobRow(c, job.id)
+    expect(failed).toMatchObject({
       status: 'failed',
       errorCode: 'CPU_LIMIT',
       kills: 3,
       stepStartedAt: null,
       leaseUntil: null,
     })
+    // not on Workers: nothing says the platform stopped it
+    expect(failed.error).toBe(
+      `Steps kept stopping before they finished (${BACKUP_KILLS_AT_MIN} times in a row at ${BACKUP_SLICE_ROWS_MIN} rows per step)`,
+    )
     const [dto] = await listBackups(c.deps)
     expect(dto?.error).toMatchObject({ code: 'CPU_LIMIT' })
+  })
+
+  test('kill and clean-step accounting', () => {
+    const at = (slice: number, kills = 0, clean = 0) => ({ slice, kills, clean })
+    // above the minimum a kill halves the slice (never below it) and restarts the clean count
+    expect(afterKill(at(2000, 0, 2))).toEqual({ ...at(1000), fail: false })
+    expect(afterKill(at(60, 0, 1))).toEqual({ ...at(BACKUP_SLICE_ROWS_MIN), fail: false })
+    // at the minimum it counts; the third in a row fails
+    expect(afterKill(at(50))).toEqual({ ...at(50, 1), fail: false })
+    expect(afterKill(at(50, 2))).toEqual({ ...at(50, 3), fail: true })
+    // a clean step resets the kills; the third in a row doubles the slice (up to 2000)
+    expect(afterCleanStep(at(50, 2, 0))).toEqual(at(50, 0, 1))
+    expect(afterCleanStep(at(250, 0, 2))).toEqual(at(500, 0, 0))
+    expect(afterCleanStep(at(2000, 0, 2))).toEqual(at(2000, 0, 0))
+    expect(afterCleanStep(at(1500, 0, 2))).toEqual(at(BACKUP_SLICE_ROWS_START, 0, 0))
+    // kill, clean, clean, kill, clean, clean, kill: never three in a row
+    let s = at(50)
+    const fails: boolean[] = []
+    for (const e of ['kill', 'clean', 'clean', 'kill', 'clean', 'clean', 'kill']) {
+      if (e === 'clean') s = afterCleanStep(s)
+      else {
+        const k = afterKill(s)
+        fails.push(k.fail)
+        s = { slice: k.slice, kills: k.kills, clean: k.clean }
+      }
+    }
+    expect(fails).toEqual([false, false, false])
+    expect(s).toEqual(at(50, 1, 0))
+    // kill, kill, kill: fails
+    s = at(50)
+    const k1 = afterKill(s)
+    const k2 = afterKill(k1)
+    expect(afterKill(k2).fail).toBe(true)
   })
 
   test('three clean steps double slice_rows up to 2000', async () => {
@@ -755,6 +852,163 @@ describe.each(dialectsUnderTest())('backup jobs (%s)', (dialect) => {
       .where('action', '=', 'backup.delete')
       .execute()
     expect(audit).toEqual([{ actorId: admin.userId, targetId: job.id }])
+  })
+
+  test('two creates at once give one job and one 409', async () => {
+    const c = await createTestContext({ dialect })
+    await setBackup(c, { enabled: false })
+    const rs = await Promise.allSettled([newJob(c), newJob(c)])
+    expect(rs.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    const rejected = rs.find((r) => r.status === 'rejected') as PromiseRejectedResult
+    expect(rejected.reason).toMatchObject({ status: 409, code: 'BACKUP_RUNNING' })
+    expect(await c.db.selectFrom('backups').select('id').execute()).toHaveLength(1)
+    const audits = await c.db
+      .selectFrom('auditLogs')
+      .select('id')
+      .where('action', '=', 'backup.create')
+      .execute()
+    expect(audits).toHaveLength(1)
+  })
+
+  test('TIMEOUT and CPU_LIMIT are counted and logged only by the tick whose update landed', async () => {
+    const c = await createTestContext({ dialect })
+    await seedOneRowPerTable(c.db, c.deps.now())
+    await setBackup(c, { enabled: false })
+    await newJob(c)
+    await backupTick(c.deps, oneStep(c))
+    c.advance(48 * HOUR)
+    // two ticks read the same job; only one failure lands
+    let both = await Promise.all([backupTick(c.deps), backupTick(c.deps)])
+    expect(both.map((r) => r.failed).sort()).toEqual([0, 1])
+    expect(c.logs.filter((l) => l.includes('backup timed out'))).toHaveLength(1)
+
+    const job = await newJob(c)
+    await backupTick(c.deps, oneStep(c))
+    // two kills in a row at the minimum already; a third is found by both ticks
+    await c.db
+      .updateTable('backups')
+      .set({
+        sliceRows: BACKUP_SLICE_ROWS_MIN,
+        kills: 2,
+        stepStartedAt: c.deps.now() - 1,
+        leaseUntil: c.deps.now() - 1,
+      })
+      .where('id', '=', job.id)
+      .execute()
+    both = await Promise.all([backupTick(c.deps), backupTick(c.deps)])
+    expect(both.map((r) => r.failed).sort()).toEqual([0, 1])
+    expect(c.logs.filter((l) => l.includes('steps keep stopping'))).toHaveLength(1)
+    expect(await jobRow(c, job.id)).toMatchObject({ status: 'failed', errorCode: 'CPU_LIMIT' })
+  })
+
+  test('a job marked for deletion mid-step: the step does not count and its unrecorded segment is deleted with the rest', async () => {
+    let markNext = false
+    let jobId = ''
+    const h = hookedStore(async () => {
+      if (!markNext) return
+      markNext = false
+      // the admin deletes the job while this step's segment is being written
+      await markDeleting(c.deps, 'seed-u', jobId)
+    })
+    const c = await createTestContext({ dialect, storage: h.storage })
+    await seedMany(c.db)
+    await setBackup(c, { enabled: false })
+    // objects of something else that must stay untouched
+    const other = '00000000-0000-7000-8000-0000000000cc'
+    const att = 'att/2023/11/00000000-0000-7000-8000-0000000000dd'
+    await h.storage.put(segmentKey(other, 0), enc.encode('x'), 'application/gzip')
+    await h.storage.put(segmentKey(other, 3), enc.encode('x'), 'application/gzip')
+    await h.storage.put(att, enc.encode('x'), 'image/png')
+    jobId = (await newJob(c)).id
+    const step = { ...oneStep(c), budget: { pages: 1 } }
+    await backupTick(c.deps, step)
+    await backupTick(c.deps, step)
+    expect(await jobRow(c, jobId)).toMatchObject({ status: 'running', segments: 2 })
+
+    markNext = true
+    const seen: WriterState[] = []
+    const r = await backupTick(c.deps, {
+      budget: { pages: 1 },
+      betweenSteps: async (st) => {
+        seen.push(st)
+      },
+    })
+    // the write-back did not land: no step counted, no hook; the lease was released, so the same
+    // tick went on to delete segments 0, 1 and the unrecorded 2, then the row
+    expect(seen).toEqual([])
+    expect(r).toMatchObject({ steps: 0, done: 0, deletedSegments: 3 })
+    expect(h.deleted).toEqual([0, 1, 2].map((i) => segmentKey(jobId, i)))
+    expect([...h.keys].sort()).toEqual([att, segmentKey(other, 0), segmentKey(other, 3)].sort())
+    expect(await c.db.selectFrom('backups').select('id').execute()).toEqual([])
+  })
+
+  test('a finishing step whose write-back missed is not reported done', async () => {
+    let jobId = ''
+    const h = hookedStore(async (_k, n) => {
+      if (n === 2) await markDeleting(c.deps, 'seed-u', jobId)
+    })
+    const c = await createTestContext({ dialect, storage: h.storage })
+    await seedOneRowPerTable(c.db, c.deps.now())
+    await setBackup(c, { enabled: false })
+    jobId = (await newJob(c)).id
+    // manifest step (write 1), then everything else in one step (write 2, the last segment)
+    expect(await backupTick(c.deps)).toMatchObject({ steps: 1, done: 0, deletedSegments: 2 })
+    expect(c.logs.some((l) => l.includes('backup finished'))).toBe(false)
+  })
+
+  test('a fifth failure whose write-back missed does not count as failed', async () => {
+    let jobId = ''
+    let breakNext = false
+    const h = hookedStore(async () => {
+      if (!breakNext) return
+      await markDeleting(c.deps, 'seed-u', jobId)
+      throw new Error('disk full')
+    })
+    const c = await createTestContext({ dialect, storage: h.storage })
+    await seedOneRowPerTable(c.db, c.deps.now())
+    await setBackup(c, { enabled: false })
+    jobId = (await newJob(c)).id
+    await c.db.updateTable('backups').set({ failures: 4 }).where('id', '=', jobId).execute()
+    breakNext = true
+    const r = await backupTick(c.deps)
+    expect(r).toMatchObject({ failed: 0, steps: 0 })
+    expect((await jobRow(c, jobId)).status).toBe('deleting')
+  })
+
+  test('a step that fails after writing its segment is redone without duplicating rows', async () => {
+    const h = hookedStore(async (_k, n) => {
+      // the third segment is stored, then the step fails before its write-back
+      if (n === 3) throw new Error('write-back lost')
+    })
+    const c = await createTestContext({ dialect, storage: h.storage })
+    await seedMany(c.db)
+    await setBackup(c, { enabled: false })
+    const job = await newJob(c)
+    let failures = 0
+    for (let i = 0; i < 100; i++) {
+      const before = (await jobRow(c, job.id)).failures
+      const r = await backupTick(c.deps, { budget: { rows: 50 } })
+      if ((await jobRow(c, job.id)).failures > before) failures++
+      if (r.done) break
+    }
+    const row = await jobRow(c, job.id)
+    expect(row).toMatchObject({ status: 'done', failures: 0 })
+    expect(failures).toBe(1)
+    const segments: Uint8Array[] = []
+    for (let i = 0; i < row.segments; i++) {
+      const obj = await c.deps.storage.get(segmentKey(job.id, i))
+      segments.push(new Uint8Array(await new Response(obj?.body).arrayBuffer()))
+    }
+    expect([...h.keys].sort()).toEqual(
+      Array.from({ length: row.segments }, (_, i) => segmentKey(job.id, i)),
+    )
+    const lines = tableLines(await readArchive(segments))
+    const dump = await canonicalDump(c.db)
+    for (const t of BACKUP_TABLES) {
+      const got = lines[t.name] ?? []
+      expect(new Set(got).size, t.name).toBe(got.length)
+      expect([...got].sort(), t.name).toEqual(dump[t.name])
+    }
   })
 
   test('mutations between steps', async () => {

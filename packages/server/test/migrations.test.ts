@@ -236,15 +236,16 @@ describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
     expect(indexes.rows.map((r) => r.name)).toEqual(
       expect.arrayContaining([
         'backups_schedule_uq',
+        'backups_active_uq',
         'backups_status_created_idx',
         'rate_limits_window_idx',
         'notification_events_created_idx',
       ]),
     )
 
-    const job = (id: string, trigger: string, scheduledFor: string | null) => ({
+    const job = (id: string, trigger: string, scheduledFor: string | null, status = 'done') => ({
       id,
-      status: 'queued',
+      status,
       trigger,
       scheduledFor,
       createdBy: null,
@@ -265,7 +266,7 @@ describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
     })
     await db
       .insertInto('backups')
-      .values(job('b1', 'schedule', '2026-12-08'))
+      .values(job('b1', 'schedule', '2026-12-08', 'queued'))
       .execute()
     // One scheduled run per day...
     await expect(
@@ -291,6 +292,22 @@ describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
       .insertInto('backups')
       .values(job('b6', 'manual', '2026-12-08'))
       .execute()
+    // One active (queued or running) job at a time; deleting and finished jobs do not count.
+    for (const [id, status] of [
+      ['b7', 'queued'],
+      ['b8', 'running'],
+    ] as const) {
+      await expect(
+        db
+          .insertInto('backups')
+          .values(job(id, 'manual', null, status))
+          .execute(),
+      ).rejects.toThrow()
+    }
+    await db
+      .insertInto('backups')
+      .values(job('b9', 'manual', null, 'deleting'))
+      .execute()
     const rows = await db
       .selectFrom('backups')
       .select([
@@ -305,7 +322,7 @@ describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
       ])
       .orderBy('id')
       .execute()
-    expect(rows.map((r) => r.id)).toEqual(['b1', 'b3', 'b4', 'b5', 'b6'])
+    expect(rows.map((r) => r.id)).toEqual(['b1', 'b3', 'b4', 'b5', 'b6', 'b9'])
     expect(rows[0]).toEqual({
       id: 'b1',
       includeAttachments: 0,

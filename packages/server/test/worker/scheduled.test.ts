@@ -314,7 +314,6 @@ describe('worker scheduled()', () => {
     expect(sumOf(m, AUTOMATION_JOBS)).toBe(EXPECTED_AUTOMATION_D1_QUERIES)
     expect(m.perJob.backupTick).toBeLessThanOrEqual(EXPECTED_BACKUP_D1_QUERIES)
     expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
-    console.log('*/5 D1 queries:', JSON.stringify({ ...m.perJob, total: m.total }))
     const state = await env.DB.prepare('SELECT status, state_json FROM backups WHERE id = ?')
       .bind(job.id)
       .first<{ status: string; state_json: string }>()

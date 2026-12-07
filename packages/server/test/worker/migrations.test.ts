@@ -55,6 +55,7 @@ test('0006 on D1: backups table, purged_at, indexes; one scheduled run per day',
   expect(indexes.results.map((r) => r.name)).toEqual(
     expect.arrayContaining([
       'backups_schedule_uq',
+      'backups_active_uq',
       'backups_status_created_idx',
       'rate_limits_window_idx',
       'notification_events_created_idx',
@@ -63,12 +64,16 @@ test('0006 on D1: backups table, purged_at, indexes; one scheduled run per day',
   const insert = env.DB.prepare(
     `INSERT INTO backups (id, status, trigger, scheduled_for, created_at, app_version, state_json,
        slice_rows, updated_at)
-     VALUES (?, 'queued', ?, ?, 1, '0.0.0', '{}', 2000, 1)`,
+     VALUES (?, ?, ?, ?, 1, '0.0.0', '{}', 2000, 1)`,
   )
-  await insert.bind('d1-b1', 'schedule', '2026-12-08').run()
-  await expect(insert.bind('d1-b2', 'schedule', '2026-12-08').run()).rejects.toThrow(/UNIQUE/)
-  await insert.bind('d1-b3', 'manual', null).run()
-  await insert.bind('d1-b4', 'manual', null).run()
+  await insert.bind('d1-b1', 'queued', 'schedule', '2026-12-08').run()
+  await expect(insert.bind('d1-b2', 'done', 'schedule', '2026-12-08').run()).rejects.toThrow(
+    /UNIQUE/,
+  )
+  await insert.bind('d1-b3', 'done', 'manual', null).run()
+  await insert.bind('d1-b4', 'done', 'manual', null).run()
+  // one active job at a time
+  await expect(insert.bind('d1-b6', 'running', 'manual', null).run()).rejects.toThrow(/UNIQUE/)
   // The shape T2's ensureScheduledJob relies on: a conflicting scheduled insert is a no-op.
   const again = await env.DB.prepare(
     `INSERT INTO backups (id, status, trigger, scheduled_for, created_at, app_version, state_json,

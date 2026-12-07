@@ -30,6 +30,9 @@ CREATE TABLE backups (
 );
 -- One scheduled run per local day; manual runs are not limited here.
 CREATE UNIQUE INDEX backups_schedule_uq ON backups (scheduled_for) WHERE trigger = 'schedule';
+-- One active (queued or running) job at a time, also under concurrent creates.
+CREATE UNIQUE INDEX backups_active_uq ON backups ((status IN ('queued', 'running')))
+  WHERE status IN ('queued', 'running');
 CREATE INDEX backups_status_created_idx ON backups (status, created_at);
 
 ALTER TABLE attachments ADD COLUMN purged_at INTEGER;

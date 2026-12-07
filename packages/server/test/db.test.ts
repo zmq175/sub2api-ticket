@@ -46,6 +46,14 @@ describe.each(dialectsUnderTest())('db (%s)', (d) => {
     expect(r).toHaveLength(2)
   })
 
+  test('atomic returns the rows each statement changed', async () => {
+    const db = await freshDb(d)
+    const a = db.insertInto('counters').values({ name: 'r', value: 1 }).compile()
+    const miss = db.updateTable('counters').set({ value: 2 }).where('name', '=', 'none').compile()
+    const hit = db.updateTable('counters').set({ value: 3 }).where('name', '=', 'r').compile()
+    expect(await atomic(db, d, [a, miss, hit])).toEqual([1, 0, 1])
+  })
+
   test('atomic rolls back on failure', async () => {
     const db = await freshDb(d)
     const ok = db.insertInto('counters').values({ name: 'x', value: 1 }).compile()

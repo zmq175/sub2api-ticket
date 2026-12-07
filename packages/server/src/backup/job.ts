@@ -23,7 +23,7 @@ import {
 import { type CompiledQuery, type Selectable, sql } from 'kysely'
 import { atomic } from '../db/atomic'
 import { chunks } from '../db/chunks'
-import type { BackupsTable } from '../db/schema'
+import type { BackupsTable, Dialect } from '../db/schema'
 import type { AppDeps } from '../deps'
 import { guardedAuditQuery } from '../domain/audit'
 import { backupSettingsFrom, getBackupSettings } from '../domain/backup-settings'
@@ -35,17 +35,23 @@ import { uuidv7 } from '../ids'
 import { APP_VERSION } from '../version'
 import { currentSchema } from './rows'
 import { secretCheck } from './secret-check'
+import {
+  afterCleanStep,
+  afterKill,
+  BACKUP_KILLS_AT_MIN,
+  BACKUP_SLICE_ROWS_MIN,
+  BACKUP_SLICE_ROWS_START,
+  type SliceState,
+} from './slice'
 import { BACKUP_TABLES } from './tables'
 import { type StepBudget, startWriter, stepWriter, summaryOf, type WriterState } from './writer'
 
-/** Rows per step on D1 when a job starts, and the ceiling it grows back to. */
-export const BACKUP_SLICE_ROWS_START = 2000
-/** Smallest slice: killed steps halve the slice down to this. */
-export const BACKUP_SLICE_ROWS_MIN = 50
-/** Killed steps at the smallest slice (without the slice growing back in between) → CPU_LIMIT. */
-export const BACKUP_KILLS_AT_MIN = 3
-/** Consecutive clean steps after which the slice doubles (up to BACKUP_SLICE_ROWS_START). */
-export const BACKUP_CLEAN_STEPS_TO_GROW = 3
+export {
+  BACKUP_CLEAN_STEPS_TO_GROW,
+  BACKUP_KILLS_AT_MIN,
+  BACKUP_SLICE_ROWS_MIN,
+  BACKUP_SLICE_ROWS_START,
+} from './slice'
 export const BACKUP_PAGES_PER_STEP_D1 = 6
 export const BACKUP_SEGMENT_MAX_BYTES_D1 = 4 * 1024 * 1024
 export const BACKUP_SEGMENT_MAX_BYTES_NODE = 8 * 1024 * 1024
@@ -86,7 +92,13 @@ function errorText(err: unknown): string {
   return msg.replace(/[\r\n]+/g, ' ').slice(0, 200)
 }
 
-const CPU_LIMIT_MESSAGE = `Steps were stopped by the platform ${BACKUP_KILLS_AT_MIN} times at ${BACKUP_SLICE_ROWS_MIN} rows per step`
+/** Only Workers stop a step for CPU time; elsewhere the process died (crash, restart, OOM). */
+function cpuLimitMessage(dialect: Dialect): string {
+  const times = `${BACKUP_KILLS_AT_MIN} times in a row at ${BACKUP_SLICE_ROWS_MIN} rows per step`
+  return dialect === 'd1'
+    ? `Steps were stopped by the platform ${times}`
+    : `Steps kept stopping before they finished (${times})`
+}
 const TIMEOUT_MESSAGE = 'The backup did not finish within 48 hours'
 
 /** INSERT … SELECT of a new queued job; PG needs the parameter types spelled out. */
@@ -118,10 +130,10 @@ export async function createBackupJob(
   const id = uuidv7()
   const insert = insertJobSql({ id, ...opts, scheduledFor: null, now })
   await atomic(deps.db, deps.dialect, [
+    // backups_active_uq settles concurrent creates; the read-back below reports the loser.
     sql`${insert}
-      WHERE NOT EXISTS (SELECT 1 FROM backups WHERE status IN ('queued', 'running'))`.compile(
-      deps.db,
-    ),
+      WHERE NOT EXISTS (SELECT 1 FROM backups WHERE status IN ('queued', 'running'))
+      ON CONFLICT DO NOTHING`.compile(deps.db),
     guardedAuditQuery(
       deps.db,
       {
@@ -372,12 +384,14 @@ async function scheduleIfDue(deps: AppDeps): Promise<boolean> {
   })
 }
 
+/** Fails a job read as `job`; matches nothing if the row changed since. */
 function failQuery(
   deps: AppDeps,
-  id: string,
+  job: BackupRow,
   code: BackupErrorCode,
   message: string,
   now: number,
+  extra: { kills?: number } = {},
 ): CompiledQuery {
   return deps.db
     .updateTable('backups')
@@ -389,11 +403,15 @@ function failQuery(
       stepStartedAt: null,
       leaseUntil: null,
       updatedAt: now,
+      ...extra,
     })
-    .where('id', '=', id)
-    .where('status', 'in', ['queued', 'running'])
+    .where('id', '=', job.id)
+    .where('status', '=', job.status)
+    .where('updatedAt', '=', job.updatedAt)
     .compile()
 }
+
+const landed = (n: number | bigint | undefined) => Number(n ?? 0) > 0
 
 function budgetFor(deps: AppDeps, sliceRows: number, hooks: BackupTickHooks): StepBudget {
   const base: StepBudget =
@@ -417,68 +435,87 @@ async function writeStep(
   res: BackupTickResult,
   hooks: BackupTickHooks,
 ): Promise<Outcome> {
-  const { db } = deps
   const now = deps.now()
   if (now - job.createdAt >= BACKUP_TIMEOUT_MS) {
-    await db.executeQuery(failQuery(deps, job.id, 'TIMEOUT', TIMEOUT_MESSAGE, now))
-    deps.logger.warn('backup timed out', { backupId: job.id })
-    res.failed++
+    const r = await deps.db.executeQuery(failQuery(deps, job, 'TIMEOUT', TIMEOUT_MESSAGE, now))
+    if (landed(r.numAffectedRows)) {
+      res.failed++
+      deps.logger.warn('backup timed out', { backupId: job.id })
+    }
     return 'continue'
   }
+  if (job.leaseUntil !== null && job.leaseUntil >= now) return 'stop'
 
   // The lease is free (expired or released): a step still marked as started was killed.
-  const leaseFree = job.leaseUntil === null || job.leaseUntil < now
-  if (!leaseFree) return 'stop'
-  const killed = job.stepStartedAt !== null
-  let slice = job.sliceRows
-  let kills = job.kills
-  let clean = job.cleanSteps
-  if (killed) {
-    clean = 0
-    if (slice > BACKUP_SLICE_ROWS_MIN)
-      slice = Math.max(BACKUP_SLICE_ROWS_MIN, Math.floor(slice / 2))
-    else kills++
+  let slice: SliceState = { slice: job.sliceRows, kills: job.kills, clean: job.cleanSteps }
+  if (job.stepStartedAt !== null) {
+    const { fail, ...after } = afterKill(slice)
+    slice = after
     deps.logger.warn('backup step was stopped before it finished', {
       backupId: job.id,
-      sliceRows: slice,
-      killsAtMin: kills,
+      sliceRows: slice.slice,
+      killsAtMin: slice.kills,
     })
-  }
-  // Claims and failures are guarded by the row as read, so concurrent ticks cannot both act.
-  if (kills >= BACKUP_KILLS_AT_MIN) {
-    await db.executeQuery(
-      deps.db
-        .updateTable('backups')
-        .set({
-          status: 'failed',
-          errorCode: 'CPU_LIMIT',
-          error: CPU_LIMIT_MESSAGE,
-          kills,
-          finishedAt: now,
-          stepStartedAt: null,
-          leaseUntil: null,
-          updatedAt: now,
+    if (fail) {
+      const message = cpuLimitMessage(deps.dialect)
+      const r = await deps.db.executeQuery(
+        failQuery(deps, job, 'CPU_LIMIT', message, now, { kills: slice.kills }),
+      )
+      if (landed(r.numAffectedRows)) {
+        res.failed++
+        deps.logger.warn('backup failed: steps keep stopping before they finish', {
+          backupId: job.id,
         })
-        .where('id', '=', job.id)
-        .where('status', '=', job.status)
-        .where('updatedAt', '=', job.updatedAt)
-        .compile(),
-    )
-    deps.logger.warn('backup failed: steps keep exceeding the CPU limit', { backupId: job.id })
-    res.failed++
-    return 'continue'
+      }
+      return 'continue'
+    }
   }
+  if (!(await claimStep(deps, job, slice, now))) return 'stop'
 
-  const claim = await db
+  const state = parseState(job.stateJson)
+  let written = 0
+  let next: WriterState
+  try {
+    next = await stepWriter(
+      { db: deps.db, storage: deps.storage, now: deps.now },
+      state ?? startWriter(await manifestFor(deps, job, now)),
+      {
+        put: async (index, bytes) => {
+          await deps.storage.put(segmentKey(job.id, index), bytes, 'application/gzip')
+          written += bytes.byteLength
+        },
+      },
+      budgetFor(deps, slice.slice, hooks),
+    )
+  } catch (err) {
+    await recordStepFailure(deps, job, now, err, res)
+    return 'stop'
+  }
+  return writeBack(deps, job, now, res, hooks, {
+    next,
+    first: state === null,
+    written,
+    slice: afterCleanStep(slice),
+  })
+}
+
+/** Takes the step lease, guarded by the row as read, so concurrent ticks cannot both step. */
+async function claimStep(
+  deps: AppDeps,
+  job: BackupRow,
+  slice: SliceState,
+  now: number,
+): Promise<boolean> {
+  const claim = await deps.db
     .updateTable('backups')
     .set({
       status: 'running',
       startedAt: job.startedAt ?? now,
       leaseUntil: now + BACKUP_LEASE_MS,
       stepStartedAt: now,
-      sliceRows: slice,
-      kills,
-      cleanSteps: clean,
+      sliceRows: slice.slice,
+      kills: slice.kills,
+      cleanSteps: slice.clean,
       updatedAt: now,
     })
     .where('id', '=', job.id)
@@ -486,95 +523,92 @@ async function writeStep(
     .where('updatedAt', '=', job.updatedAt)
     .where((eb) => eb.or([eb('leaseUntil', 'is', null), eb('leaseUntil', '<', now)]))
     .executeTakeFirst()
-  if (Number(claim.numUpdatedRows ?? 0) === 0) return 'stop'
+  return landed(claim.numUpdatedRows)
+}
 
-  // Lets go of the lease when the write-back's guard no longer holds (the job was marked for
-  // deletion or failed meanwhile), so its deletion need not wait for the lease to run out.
-  const release = db
+/**
+ * Lets go of the lease of the step claimed at `claimedAt` when the write-back's guard no longer
+ * holds (the job was marked for deletion or failed meanwhile), so its deletion need not wait for
+ * the lease to run out. Matches nothing after a write-back that landed.
+ */
+function releaseQuery(deps: AppDeps, id: string, claimedAt: number): CompiledQuery {
+  return deps.db
     .updateTable('backups')
     .set({ stepStartedAt: null, leaseUntil: null })
-    .where('id', '=', job.id)
-    .where('stepStartedAt', '=', now)
+    .where('id', '=', id)
+    .where('stepStartedAt', '=', claimedAt)
     .compile()
+}
 
-  let state = parseState(job.stateJson)
-  const first = state === null
-  let written = 0
-  let next: WriterState
-  try {
-    if (!state) state = startWriter(await manifestFor(deps, job, now))
-    next = await stepWriter(
-      { db, storage: deps.storage, now: deps.now },
-      state,
-      {
-        put: async (index, bytes) => {
-          await deps.storage.put(segmentKey(job.id, index), bytes, 'application/gzip')
-          written += bytes.byteLength
-        },
-      },
-      budgetFor(deps, slice, hooks),
-    )
-  } catch (err) {
-    const failures = job.failures + 1
-    const message = errorText(err)
-    deps.logger.warn('backup step failed', { backupId: job.id, failures, err })
-    const at = deps.now()
-    const update =
-      failures >= BACKUP_MAX_FAILURES
-        ? db.updateTable('backups').set({
-            status: 'failed',
-            errorCode: 'STEP_FAILED',
-            error: message,
-            failures,
-            finishedAt: at,
-            stepStartedAt: null,
-            leaseUntil: null,
-            updatedAt: at,
-          })
-        : db.updateTable('backups').set({
-            failures,
-            error: message,
-            cleanSteps: 0,
-            stepStartedAt: null,
-            leaseUntil: null,
-            updatedAt: at,
-          })
-    await atomic(db, deps.dialect, [
-      update
-        .where('id', '=', job.id)
-        .where('status', '=', 'running')
-        .where('stepStartedAt', '=', now)
-        .compile(),
-      release,
-    ])
-    if (failures >= BACKUP_MAX_FAILURES) res.failed++
-    return 'stop'
-  }
+/** A step threw: count it (STEP_FAILED at BACKUP_MAX_FAILURES) and free the lease. */
+async function recordStepFailure(
+  deps: AppDeps,
+  job: BackupRow,
+  claimedAt: number,
+  err: unknown,
+  res: BackupTickResult,
+): Promise<void> {
+  const failures = job.failures + 1
+  const message = errorText(err)
+  const final = failures >= BACKUP_MAX_FAILURES
+  deps.logger.warn('backup step failed', { backupId: job.id, failures, err })
+  const at = deps.now()
+  const set = final
+    ? { status: 'failed', errorCode: 'STEP_FAILED', finishedAt: at }
+    : { cleanSteps: 0 }
+  const [changed] = await atomic(deps.db, deps.dialect, [
+    deps.db
+      .updateTable('backups')
+      .set({
+        ...set,
+        failures,
+        error: message,
+        stepStartedAt: null,
+        leaseUntil: null,
+        updatedAt: at,
+      })
+      .where('id', '=', job.id)
+      .where('status', '=', 'running')
+      .where('stepStartedAt', '=', claimedAt)
+      .compile(),
+    releaseQuery(deps, job.id, claimedAt),
+  ])
+  if (final && (changed ?? 0) > 0) res.failed++
+}
 
-  clean++
-  if (clean >= BACKUP_CLEAN_STEPS_TO_GROW) {
-    slice = Math.min(BACKUP_SLICE_ROWS_START, slice * 2)
-    clean = 0
-    kills = 0
-  }
+/**
+ * Records a finished step in one batch, guarded by its claim. The finishing step also applies
+ * retention there. Counts, logs and runs `betweenSteps` only if the write-back landed.
+ */
+async function writeBack(
+  deps: AppDeps,
+  job: BackupRow,
+  claimedAt: number,
+  res: BackupTickResult,
+  hooks: BackupTickHooks,
+  step: { next: WriterState; first: boolean; written: number; slice: SliceState },
+): Promise<Outcome> {
+  const { db } = deps
+  const { next, slice } = step
   const done = next.phase === 'done'
   const at = deps.now()
+  const sizeBytes = job.sizeBytes + step.written
   const queries: CompiledQuery[] = [
     db
       .updateTable('backups')
       .set({
         stateJson: JSON.stringify(next),
         segments: next.segment,
-        sizeBytes: job.sizeBytes + written,
+        sizeBytes,
         stepStartedAt: null,
         leaseUntil: null,
         failures: 0,
         error: null,
-        kills,
-        cleanSteps: clean,
-        sliceRows: slice,
+        kills: slice.kills,
+        cleanSteps: slice.clean,
+        sliceRows: slice.slice,
         updatedAt: at,
-        ...(first ? { asOf: next.asOf, schemaVersion: next.manifest.schemaVersion } : {}),
+        ...(step.first ? { asOf: next.asOf, schemaVersion: next.manifest.schemaVersion } : {}),
         ...(done
           ? {
               status: 'done',
@@ -585,9 +619,9 @@ async function writeStep(
       })
       .where('id', '=', job.id)
       .where('status', '=', 'running')
-      .where('stepStartedAt', '=', now)
+      .where('stepStartedAt', '=', claimedAt)
       .compile(),
-    release,
+    releaseQuery(deps, job.id, claimedAt),
   ]
   if (done) {
     // Retention runs with the write-back, so it counts the job that just finished.
@@ -602,22 +636,23 @@ async function writeStep(
           AND COALESCE(finished_at, updated_at) < ${at - FAILED_BACKUP_TTL_MS}`.compile(db),
     )
   }
-  await atomic(db, deps.dialect, queries)
+  const [changed] = await atomic(db, deps.dialect, queries)
+  if (!changed) {
+    // Marked for deletion (or failed) while the step ran: its segment is not recorded, and the
+    // deletion removes one index past the recorded ones.
+    deps.logger.info('backup step result discarded: the job changed meanwhile', {
+      backupId: job.id,
+    })
+    return 'continue'
+  }
   res.steps++
   if (done) {
     res.done++
-    deps.logger.info('backup finished', {
-      backupId: job.id,
-      segments: next.segment,
-      sizeBytes: job.sizeBytes + written,
-    })
+    deps.logger.info('backup finished', { backupId: job.id, segments: next.segment, sizeBytes })
     if (next.attachments.skipped > 0) {
       deps.logger.warn(
         'backup skipped attachment rows whose storage key is not an attachment key',
-        {
-          backupId: job.id,
-          skipped: next.attachments.skipped,
-        },
+        { backupId: job.id, skipped: next.attachments.skipped },
       )
     }
   }
