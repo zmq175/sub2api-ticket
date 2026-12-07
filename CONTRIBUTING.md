@@ -63,7 +63,17 @@ For maintainers. Versions follow semantic versioning; tags are `vX.Y.Z` or `vX.Y
 2. In `CHANGELOG.md`, rename the version's heading from `## [X.Y.Z] - Unreleased` (or move the
    `Unreleased` entries) to `## [X.Y.Z] - YYYY-MM-DD` with the release date, and leave an empty
    `## [Unreleased]` above it. Update the compatibility table in both READMEs.
-3. Merge to `main`, then tag and push the tag:
+3. Merge to `main` and push it. **Before tagging, confirm a green CI run on `main` for the exact
+   commit you are going to tag** (all jobs, including the `workers` bundle dry run). If Actions
+   created no run for that commit, find out why first: a tag push would then create no release
+   either.
+
+   ```sh
+   git switch main && git pull
+   gh run list --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)"   # must show success
+   ```
+
+4. Tag that commit and push the tag:
 
    ```sh
    git tag -a vX.Y.Z -m "vX.Y.Z"
@@ -147,7 +157,16 @@ One-time settings the repository owner does on GitHub (not done by any workflow)
 2. 在 `CHANGELOG.md` 里把该版本的标题从 `## [X.Y.Z] - Unreleased`（或把 `Unreleased` 下的条目移过去）改成
    带发布日期的 `## [X.Y.Z] - YYYY-MM-DD`，并在上面保留一个空的 `## [Unreleased]`。同时更新两份 README 的
    兼容表。
-3. 合并到 `main`，然后打 tag 并推送：
+3. 合并到 `main` 并推送。**打 tag 之前，确认 `main` 上要打 tag 的那个提交有一次全绿的 CI 运行**（所有 job，
+   包括 `workers` 的部署包试运行）。如果 Actions 没有为这个提交创建运行，先查明原因：那样推送 tag 也不会创建
+   release。
+
+   ```sh
+   git switch main && git pull
+   gh run list --workflow ci.yml --branch main --commit "$(git rev-parse HEAD)"   # must show success
+   ```
+
+4. 给这个提交打 tag 并推送：
 
    ```sh
    git tag -a vX.Y.Z -m "vX.Y.Z"
