@@ -480,10 +480,7 @@ const WINDOW_MINUTES = BACKUP_SCHEDULE_WINDOW_MS / 60_000
  * to the day it started). Null outside it: a deploy (or an outage) after the window waits for the
  * next day instead of starting a full backup during business hours.
  */
-function scheduledDay(
-  clock: { date: string; minute: number },
-  time: string,
-): string | null {
+function scheduledDay(clock: { date: string; minute: number }, time: string): string | null {
   const start = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
   const since = clock.minute - start
   if (since >= 0 && since < WINDOW_MINUTES) return clock.date

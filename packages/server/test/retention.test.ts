@@ -655,7 +655,10 @@ describe('retention query plans (sqlite)', () => {
     const queries = [
       ...retentionDeletes(c.db, s, now).map((d) => [d.kind, d.query] as const),
       ['attachments', closedAttachmentsQuery(c.db, now - 30 * DAY, null, 200)] as const,
-      ['attachmentsAfter', closedAttachmentsQuery(c.db, now - 30 * DAY, now - 60 * DAY, 200)] as const,
+      [
+        'attachmentsAfter',
+        closedAttachmentsQuery(c.db, now - 30 * DAY, now - 60 * DAY, 200),
+      ] as const,
     ]
     const plans: Record<string, string[]> = {}
     for (const [name, q] of queries) {
