@@ -73,19 +73,29 @@ describe('root wrangler.jsonc (Deploy to Cloudflare button)', () => {
   type D1 = { binding: string; database_id?: string; migrations_dir?: string }
   type R2 = { binding: string; bucket_name?: string }
 
+  /**
+   * Everything but the path fields (checked in 'root config paths resolve') and the account id,
+   * so any other drift -- a new binding, key or value on one side -- fails.
+   */
+  const normalize = (c: Record<string, unknown>) => {
+    const n = structuredClone(c) as {
+      main?: string
+      assets: Record<string, unknown>
+      d1_databases: Record<string, unknown>[]
+    }
+    delete n.main
+    delete n.assets.directory
+    for (const d of n.d1_databases) {
+      delete d.database_id
+      delete d.migrations_dir
+    }
+    return n
+  }
+
   test('root and package wrangler configs agree', () => {
-    for (const key of ['name', 'compatibility_date', 'compatibility_flags', 'observability']) {
-      expect(rootConfig[key], key).toEqual(config[key])
-    }
-    expect(rootConfig.triggers.crons).toEqual(config.triggers.crons)
-    for (const key of ['run_worker_first', 'not_found_handling', 'binding']) {
-      expect(rootConfig.assets[key], `assets.${key}`).toEqual(config.assets[key])
-    }
+    expect(normalize(rootConfig)).toEqual(normalize(config))
     expect(rootConfig.d1_databases.map((d: D1) => d.binding)).toEqual(['DB'])
-    expect(config.d1_databases.map((d: D1) => d.binding)).toEqual(['DB'])
-    expect(rootConfig.r2_buckets).toEqual(config.r2_buckets)
     expect(rootConfig.r2_buckets.map((b: R2) => b.binding)).toEqual(['ATTACHMENTS'])
-    expect(rootConfig.vars).toEqual(config.vars)
     expect(Object.keys(rootConfig.vars).sort()).toEqual([
       'BOOTSTRAP_ADMIN_EMAILS',
       'PUBLIC_URL',
@@ -93,7 +103,6 @@ describe('root wrangler.jsonc (Deploy to Cloudflare button)', () => {
     ])
     // empty means "no bootstrap admins" (env.ts parses '' to an empty list)
     expect(rootConfig.vars.BOOTSTRAP_ADMIN_EMAILS).toBe('')
-    expect(config.vars.BOOTSTRAP_ADMIN_EMAILS).toBe('')
   })
 
   test('root config has no account-specific ids', () => {
@@ -132,7 +141,8 @@ describe('root wrangler.jsonc (Deploy to Cloudflare button)', () => {
 
   test('package.json describes every secret and var shown on the deploy form', () => {
     const bindings = rootPkg.cloudflare?.bindings ?? {}
-    for (const name of ['APP_SECRET', 'SUB2API_BASE_URL', 'PUBLIC_URL', 'BOOTSTRAP_ADMIN_EMAILS']) {
+    // every var on the form plus the secret from .dev.vars.example
+    for (const name of [...Object.keys(rootConfig.vars), 'APP_SECRET']) {
       expect(typeof bindings[name]?.description, name).toBe('string')
       expect(bindings[name].description.length, name).toBeGreaterThan(20)
     }

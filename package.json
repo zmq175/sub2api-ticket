@@ -29,10 +29,10 @@
   "cloudflare": {
     "bindings": {
       "APP_SECRET": {
-        "description": "At least 32 random characters: generate one with `openssl rand -hex 32`. Signs sessions and email links and encrypts stored mail / Turnstile keys. **Save a copy in a password manager**: Cloudflare cannot show it again, and restoring a backup needs the same value."
+        "description": "At least 32 random characters: generate one with `openssl rand -hex 32`. Signs sessions and email links and encrypts the stored SMTP / Resend / Turnstile / user-context API keys. **Save a copy in a password manager**: Cloudflare cannot show it again, and restoring a backup needs the same value."
       },
       "SUB2API_BASE_URL": {
-        "description": "Base URL of your sub2api instance, for example `https://sub2api.example.com`. The ticket center checks sub2api users against it; it is embedded into sub2api via iframe."
+        "description": "Base URL of your sub2api instance, for example `https://sub2api.example.com`. This ticket center is embedded into sub2api via iframe and checks sub2api users against this URL."
       },
       "PUBLIC_URL": {
         "description": "Address users reach this ticket center at (your custom domain or this Worker's `workers.dev` URL). Email and unsubscribe links use it."
