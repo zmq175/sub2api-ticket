@@ -37,10 +37,23 @@ APP_SECRET=REPLACE_WITH_openssl_rand_hex_32
 BOOTSTRAP_ADMIN_EMAILS=
 TICKET_VERSION=0.1.0
 EOF
-docker compose up -d            # with a release image (from v0.1.0)
-docker compose up -d --build    # before v0.1.0, or to build from source
-curl -s http://localhost:8080/healthz
 ```
+
+Then start it, one of the two:
+
+- **With a release image** (from v0.1.0):
+
+  ```sh
+  docker compose up -d
+  ```
+
+- **Until v0.1.0 is released, or to build from source:**
+
+  ```sh
+  docker compose up -d --build
+  ```
+
+Check that it runs: `curl -s http://localhost:8080/healthz`.
 
 - `APP_SECRET`: generate with `openssl rand -hex 32` and **keep a copy in a password manager**:
   restoring a backup with its secrets needs the same value

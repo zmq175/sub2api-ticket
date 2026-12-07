@@ -107,7 +107,7 @@ server {
     server_name tickets.example.com;
     # ssl_certificate / ssl_certificate_key ...
 
-    # At least the admin setting "max size per image" (default 10 MB, at most 25 MB).
+    # At least "Attachment settings → Max size per image (MB)" (default 10 MB, at most 25 MB).
     client_max_body_size 26m;
 
     location / {
@@ -135,12 +135,22 @@ The in-app backups (**Data → Backups**) are written to `STORAGE_DIR/backups/` 
 command line restores them:
 
 ```sh
-cd /opt/sub2api-ticket
-set -a; . /etc/sub2api-ticket/env; set +a
-node packages/server/dist/cli.js --help
+# Run the CLI as the service user with the service's environment (the env file is readable only by
+# root; the database and attachments under /var/lib/sub2api-ticket belong to sub2api-ticket).
+ticket_cli() {
+  sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
+    -p EnvironmentFile=/etc/sub2api-ticket/env \
+    -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
+    --wait --pty /usr/bin/node dist/cli.js "$@"
+}
+ticket_cli --help
+ticket_cli backup --out /var/lib/sub2api-ticket/manual-backup.tar.gz
 ```
 
-See [backup and restore](../backup-restore.md#node). Also back up the SQLite file (or run
+Files the CLI reads or writes must be accessible to `sub2api-ticket` (for example under
+`/var/lib/sub2api-ticket`). See [backup and restore](../backup-restore.md#node) for a restore.
+
+Also back up the SQLite file (or run
 `pg_dump`) and the attachment directory with your usual tools.
 
 ## Upgrading

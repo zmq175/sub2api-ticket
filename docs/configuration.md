@@ -52,7 +52,7 @@ command needs) plus a few of their own; they are listed in
    app has no login page: users arrive from sub2api with a token that is exchanged for a 12-hour
    session.
 2. **Admins.** See [who is an admin](#who-is-an-admin). Then add your agents under **Team**.
-3. **Categories.** The first migration creates one category, "General / 一般问题". Rename it or add
+3. **Categories.** Migration `0002_default_category` creates one category, "General / 一般问题". Rename it or add
    more under **Categories**.
 4. **General settings.** Set the site name, logo, theme color, default language and, before you
    set up business hours, the time zone under **Settings → General**.

@@ -132,13 +132,16 @@ What else to know:
 - **Keep the R2 bucket private**: no public access, no custom domain on the bucket. Images are only
   served through signed `/api/files` URLs, and backups live in the same bucket.
 - **Cloudflare Email** (optional, Workers Paid): onboard your domain with
-  `wrangler email sending enable <domain>`, uncomment `"send_email": [{ "name": "EMAIL" }]` in
-  `wrangler.jsonc` and deploy, then choose "Cloudflare Email" under **Email → Settings**. SMTP (port
+  `wrangler email sending enable <domain>`, add the binding `"send_email": [{ "name": "EMAIL" }]`
+  at the top level of the `wrangler.jsonc` you deploy with, and deploy: in
+  `packages/server/wrangler.jsonc` the line is already there as a comment (uncomment it); in the
+  root `wrangler.jsonc` of your Deploy-button repository (then push) and in the release bundle's
+  `wrangler.jsonc`, add it. Then choose "Cloudflare Email" under **Email → Settings**. SMTP (port
   465 or 587) and Resend need no binding.
 - **Logs**: the config turns off invocation logs and redacts query strings, because users arrive
   with their sub2api token in the address. Keep it that way.
-- **Memory**: a Worker has 128 MB and each upload is processed in memory: keep **Max size per
-  image** at 10 MB or less.
+- **Memory**: a Worker has 128 MB and each upload is processed in memory: keep **Attachment
+  settings → Max size per image (MB)** at 10 or less.
 
 ## Free and Paid plans
 

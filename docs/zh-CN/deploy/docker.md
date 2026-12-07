@@ -37,10 +37,23 @@ APP_SECRET=REPLACE_WITH_openssl_rand_hex_32
 BOOTSTRAP_ADMIN_EMAILS=
 TICKET_VERSION=0.1.0
 EOF
-docker compose up -d            # 使用正式镜像（v0.1.0 起）
-docker compose up -d --build    # v0.1.0 之前，或从源码构建
-curl -s http://localhost:8080/healthz
 ```
+
+然后二选一启动：
+
+- **使用正式镜像**（v0.1.0 起）：
+
+  ```sh
+  docker compose up -d
+  ```
+
+- **v0.1.0 发布之前，或从源码构建：**
+
+  ```sh
+  docker compose up -d --build
+  ```
+
+确认运行正常：`curl -s http://localhost:8080/healthz`。
 
 - `APP_SECRET`：用 `openssl rand -hex 32` 生成，并**在密码管理器里另存一份**：连同密钥一起恢复备份需要
   同一个值（见[备份与恢复](../backup-restore.md#现在就保存-app_secret)）。

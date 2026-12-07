@@ -102,7 +102,7 @@ Or deploy manually with wrangler, or from the release bundle: [Cloudflare guide]
 
 | Version                     | Status                                                               | How it was checked                                                                                      |
 | --------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| v0.2.27                     | Compatible; in use at hooxi.co                                       | Token exchange and the profile endpoint checked against the source; end-to-end tests use a mock sub2api |
+| v0.2.27                     | Compatible; in production use                                        | Token exchange and the profile endpoint checked against the source; end-to-end tests use a mock sub2api |
 | `Wei-Shaw/sub2api@aa5d53fe` | Admin endpoints of the user context panel checked against the source | –                                                                                                       |
 
 Tests against a running sub2api instance are planned for the first release (P6). The integration

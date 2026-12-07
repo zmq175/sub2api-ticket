@@ -144,10 +144,11 @@ batch of `s` rows a day exports at most `288 × s` rows:
 
 Count the rows of all tables together (messages are usually most of them). A site with a few
 thousand tickets and a few tens of thousands of messages usually finishes in one or two days on
-Free. To see your numbers:
+Free. To see your numbers (`sub2api-ticket` is the D1 database name; use yours if you chose
+another):
 
 ```sh
-wrangler d1 execute DB --remote --command "SELECT
+wrangler d1 execute sub2api-ticket --remote --command "SELECT
   (SELECT count(*) FROM tickets) AS tickets, (SELECT count(*) FROM messages) AS messages,
   (SELECT count(*) FROM audit_logs) AS audit, (SELECT count(*) FROM email_outbox) AS outbox,
   (SELECT count(*) FROM notification_events) AS events"
@@ -174,7 +175,8 @@ On Workers Paid each step uses far less than the 30-second default; you do not n
 
 **Restoring is done with the command line only**; the app has no restore button. The command is
 `sub2api-ticket` (in the Docker image it is on the `PATH`; from a source checkout it is
-`node packages/server/dist/cli.js` after `pnpm --filter @sub2api-ticket/server build`).
+`node packages/server/dist/cli.js` after `pnpm --filter @sub2api-ticket/server build`, run as the
+service user as shown under [Node](#node)).
 
 What a restore does:
 
@@ -222,11 +224,22 @@ afterwards).
 
 ```sh
 sudo systemctl stop sub2api-ticket
-cd /opt/sub2api-ticket
-set -a; . /etc/sub2api-ticket/env; set +a      # the same environment as the service
-node packages/server/dist/cli.js restore /var/backups/sub2api-ticket-backup-….tar.gz
+# The CLI runs as the service user, so the archive must be readable by it.
+sudo install -o sub2api-ticket -g sub2api-ticket -m 600 \
+  sub2api-ticket-backup-….tar.gz /var/lib/sub2api-ticket/restore.tar.gz
+sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
+  -p EnvironmentFile=/etc/sub2api-ticket/env \
+  -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
+  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz
+sudo rm /var/lib/sub2api-ticket/restore.tar.gz
 sudo systemctl start sub2api-ticket
 ```
+
+The CLI must run as the service user with the service's environment: the environment file is
+readable only by root, and the database and attachment directory under `/var/lib/sub2api-ticket`
+belong to `sub2api-ticket`. `systemd-run` does both and returns the CLI's exit code. User, paths and
+working directory match the unit in [Node](deploy/node.md#systemd); adjust them if yours differ.
+Use `--pipe` instead of `--pty` to capture the JSON report, for example `… --pipe … > report.json`.
 
 ### Commands and options
 
@@ -340,12 +353,13 @@ imported. The script then exits non-zero and prints the command that returns the
 moment before the import:
 
 ```sh
-wrangler d1 time-travel restore DB --bookmark=<bookmark>
+wrangler d1 time-travel restore sub2api-ticket --bookmark=<bookmark>
 ```
 
-Check the situation, then run it yourself; the script never runs it for you. If you import a SQL
+(the script prints it with your database). Check the situation, then run it yourself; the script
+never runs it for you. If you import a SQL
 file by hand instead, record the bookmark yourself first with
-`wrangler d1 time-travel info DB`. `--local` has no Time Travel: step 4 is skipped with a notice.
+`wrangler d1 time-travel info sub2api-ticket`. `--local` has no Time Travel: step 4 is skipped with a notice.
 
 ### In the release bundle
 
@@ -407,8 +421,8 @@ These complement the app's backups; none of them copies attachments held in R2 o
   Paid**, with no setup.
 
   ```sh
-  wrangler d1 time-travel info DB                                   # current bookmark
-  wrangler d1 time-travel restore DB --timestamp=2026-12-08T03:00:00Z
+  wrangler d1 time-travel info sub2api-ticket                       # current bookmark
+  wrangler d1 time-travel restore sub2api-ticket --timestamp=2026-12-08T03:00:00Z
   ```
 
   It replaces the whole database. Useful for "undo the last hour"; not a copy outside Cloudflare.

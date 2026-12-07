@@ -90,6 +90,8 @@ describe('scripts/check-docs.mjs', () => {
   const readmes = {
     'README.md': '# A\n\n[中文](README.zh-CN.md)\n',
     'README.zh-CN.md': '# A\n\n[English](README.md)\n',
+    'SECURITY.md': '# Security\n',
+    'CONTRIBUTING.md': '# Contributing\n',
   }
 
   test('accepts heading slugs (incl. Chinese and repeats), explicit ids and code spans', () => {
@@ -127,6 +129,11 @@ describe('scripts/check-docs.mjs', () => {
       'docs/zh-CN/a.md': '# A\n',
       'docs/only-en.md': '# B\n',
       'docs/zh-CN/only-zh.md': '# C\n',
+      'docs/code.md': [
+        'Write `<a id="shown"></a>` before the heading.',
+        '[x](#shown) [bad](other%E0%A4%A.md) [bad anchor](#%E0%A4%A)',
+      ].join('\n'),
+      'docs/zh-CN/code.md': '# code\n',
     })
     const r = checkDocs('--root', dir)
     expect(r.code).toBe(1)
@@ -136,5 +143,14 @@ describe('scripts/check-docs.mjs', () => {
     expect(r.stderr).toContain('docs/zh-CN/only-zh.md: no English page docs/only-zh.md')
     expect(r.stderr).toContain('README.md: does not link to README.zh-CN.md')
     expect(r.stderr).toContain('README.zh-CN.md: does not link to README.md')
+    expect(r.stderr).toContain('SECURITY.md: missing')
+    expect(r.stderr).toContain('CONTRIBUTING.md: missing')
+    // An <a id> inside a code span is text, not an anchor.
+    expect(r.stderr).toContain('docs/code.md:2: anchor #shown not found in docs/code.md')
+    // Malformed percent-encoding is reported, not a crash.
+    expect(r.stderr).toContain(
+      'docs/code.md:2: malformed percent-encoding in link: other%E0%A4%A.md',
+    )
+    expect(r.stderr).toContain('docs/code.md:2: malformed percent-encoding in link: #%E0%A4%A')
   })
 })

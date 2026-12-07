@@ -23,8 +23,9 @@ agents are usually not sub2api admins.
 
 - sub2api shows the page in an iframe and adds the user's sign-in token and a few display
   parameters (`token`, `user_id`, `theme`, `lang`, `ui_mode=embedded`) to the URL.
-- The app removes them from the address bar at once and sends the token to its own server, which
-  checks it with `SUB2API_BASE_URL/api/v1/user/profile`. The token is never stored or logged. The
+- The app removes the token and the user id (`token`, `user_id`, and sub2api's `src_url` /
+  `src_host`) from the address bar at once; `theme`, `lang` and `ui_mode` stay. It sends the token
+  to its own server, which checks it with `SUB2API_BASE_URL/api/v1/user/profile`. The token is never stored or logged. The
   user gets a 12-hour session kept in the tab (no cookies, so browsers that block third-party
   cookies in iframes are no problem).
 - The app answers with `Content-Security-Policy: frame-ancestors <origin of SUB2API_BASE_URL>`:
@@ -70,6 +71,6 @@ server could not reach `SUB2API_BASE_URL` (check outbound access from the server
 custom page does not pass its own address parameters on to the iframe, so a link cannot point at
 one ticket inside sub2api. Mail links therefore go straight to the ticket center
 (`PUBLIC_URL/t/<number>?k=…`) with a signed code that is valid for 14 days, for one ticket and one
-recipient; it opens a restricted session for just that ticket. **Open in site** on that page leads
-back into sub2api for everything else. Admins can turn these links off or revoke them all; see
+recipient; it opens a restricted session for just that ticket. The **Open in …** button on that
+page (with your site name) leads back into sub2api for everything else. Admins can turn these links off or revoke them all; see
 [UPGRADING](UPGRADING.md#deep-links-in-emails).

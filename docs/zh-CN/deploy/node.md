@@ -101,7 +101,7 @@ server {
     server_name tickets.example.com;
     # ssl_certificate / ssl_certificate_key ...
 
-    # 不小于后台设置的"单张图片大小上限"（默认 10 MB，最大 25 MB）。
+    # 不小于"附件设置 → 单张图片上限（MB）"（默认 10 MB，最大 25 MB）。
     client_max_body_size 26m;
 
     location / {
@@ -125,12 +125,22 @@ server {
 应用内备份（**数据 → 备份**）写到 `STORAGE_DIR/backups/` 或 S3 bucket 里，用命令行恢复：
 
 ```sh
-cd /opt/sub2api-ticket
-set -a; . /etc/sub2api-ticket/env; set +a
-node packages/server/dist/cli.js --help
+# 以服务用户、使用服务的环境运行命令行（环境变量文件只有 root 能读；/var/lib/sub2api-ticket 下的
+# 数据库和附件属于 sub2api-ticket）。
+ticket_cli() {
+  sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
+    -p EnvironmentFile=/etc/sub2api-ticket/env \
+    -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
+    --wait --pty /usr/bin/node dist/cli.js "$@"
+}
+ticket_cli --help
+ticket_cli backup --out /var/lib/sub2api-ticket/manual-backup.tar.gz
 ```
 
-见[备份与恢复](../backup-restore.md#node)。另外请用你常用的工具备份 SQLite 文件（或执行 `pg_dump`）和附件
+命令行读写的文件必须对 `sub2api-ticket` 可访问（例如放在 `/var/lib/sub2api-ticket` 下）。恢复见
+[备份与恢复](../backup-restore.md#node)。
+
+另外请用你常用的工具备份 SQLite 文件（或执行 `pg_dump`）和附件
 目录。
 
 ## 升级

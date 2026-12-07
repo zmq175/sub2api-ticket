@@ -59,7 +59,7 @@ API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派�
 
 ### 定时与保留份数
 
-- **每天备份**（默认开启），时间为 **每天的时间**（默认 `03:00`），按 **设置 → 常规** 里的时区。到点后
+- **每天自动备份**（默认开启），**时间** 默认为 `03:00`，按 **设置 → 常规** 里的时区。到点后
   5 分钟内开始定时备份。
 - **保留份数**（默认 30，1–365）：每完成一份备份，超出这个数量的已完成备份（定时和手动一起算，从最旧
   的开始）会被删除，失败超过 7 天的备份也同时删除。
@@ -84,7 +84,7 @@ API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派�
 
 **删除** 在任何状态下都可以：运行中的备份会在下一步停下，然后删除它的文件和记录。
 
-**要跳过今天的定时备份，请在定时时间之前关闭"每天备份"**，第二天再打开。在定时时间之后删除今天的定时
+**要跳过今天的定时备份，请在定时时间之前关闭"每天自动备份"**，第二天再打开。在定时时间之后删除今天的定时
 备份并不能跳过这一天：下一轮会发现今天还没有备份，于是重新创建。（在同一天、过了定时时间再重新打开，
 也会立即开始今天的备份。）
 
@@ -124,10 +124,10 @@ Workers Free 计划每次 cron 调用只有 **10 ms CPU**（Paid 默认 30 秒�
 | 50（最低） | 约 14,400，再扣掉被中止的几次 | Free，最坏情况 |
 
 行数按所有表加起来算（通常大部分是消息）。几千张工单、几万条消息的站点，在 Free 上通常一到两天内写完。
-查看自己的数据量：
+查看自己的数据量（`sub2api-ticket` 是 D1 数据库名；如果你起了别的名字，请换成你的）：
 
 ```sh
-wrangler d1 execute DB --remote --command "SELECT
+wrangler d1 execute sub2api-ticket --remote --command "SELECT
   (SELECT count(*) FROM tickets) AS tickets, (SELECT count(*) FROM messages) AS messages,
   (SELECT count(*) FROM audit_logs) AS audit, (SELECT count(*) FROM email_outbox) AS outbox,
   (SELECT count(*) FROM notification_events) AS events"
@@ -142,7 +142,7 @@ Free 上还要注意：
 **什么时候改用本地脚本。** 备份以 `CPU_LIMIT` 或 `TIMEOUT` 失败，或者总行数超过最坏情况下大约两天的量
 （约 25,000 行）时，请在自己的电脑上用 [`scripts/cloudflare/backup.sh`](#backupsh) 备份（它走
 `wrangler d1 export`，不受 Worker 限制），按你自己的计划定时运行。应用内备份一直失败时，可以关闭
-**每天备份**。两次备份之间，**D1 Time Travel** 可以把数据库恢复到 Free 上最近 7 天（Paid 上 30 天）内的
+**每天自动备份**。两次备份之间，**D1 Time Travel** 可以把数据库恢复到 Free 上最近 7 天（Paid 上 30 天）内的
 任意一分钟，见[平台自带的能力](#平台自带的能力)。
 
 在 Workers Paid 上，每一步的 CPU 远低于 30 秒的默认值，不需要调高 `limits.cpu_ms`。数据库超过几十万行
@@ -151,7 +151,8 @@ Free 上还要注意：
 ## 用命令行恢复
 
 **恢复只能用命令行**，应用里没有恢复按钮。命令是 `sub2api-ticket`（Docker 镜像里已在 `PATH` 中；源码
-部署时，执行 `pnpm --filter @sub2api-ticket/server build` 之后为 `node packages/server/dist/cli.js`）。
+部署时，执行 `pnpm --filter @sub2api-ticket/server build` 之后为 `node packages/server/dist/cli.js`，按
+[Node](#node) 一节以服务用户运行）。
 
 恢复会依次：
 
@@ -193,11 +194,21 @@ docker compose start app
 
 ```sh
 sudo systemctl stop sub2api-ticket
-cd /opt/sub2api-ticket
-set -a; . /etc/sub2api-ticket/env; set +a      # 与服务相同的环境
-node packages/server/dist/cli.js restore /var/backups/sub2api-ticket-backup-….tar.gz
+# 命令行以服务用户运行，所以归档必须对它可读。
+sudo install -o sub2api-ticket -g sub2api-ticket -m 600 \
+  sub2api-ticket-backup-….tar.gz /var/lib/sub2api-ticket/restore.tar.gz
+sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
+  -p EnvironmentFile=/etc/sub2api-ticket/env \
+  -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
+  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz
+sudo rm /var/lib/sub2api-ticket/restore.tar.gz
 sudo systemctl start sub2api-ticket
 ```
+
+命令行必须以服务用户、使用服务的环境运行：环境变量文件只有 root 能读，`/var/lib/sub2api-ticket` 下的数据库
+和附件目录属于 `sub2api-ticket`。`systemd-run` 同时解决这两点，并返回命令行的退出码。用户、路径和工作目录
+与 [Node](deploy/node.md#systemd) 里的 unit 一致；你的不同时请相应修改。需要保存 JSON 报告时，把 `--pty`
+换成 `--pipe`，例如 `… --pipe … > report.json`。
 
 ### 命令与选项
 
@@ -306,11 +317,11 @@ APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz 
 恢复到导入之前的命令：
 
 ```sh
-wrangler d1 time-travel restore DB --bookmark=<书签>
+wrangler d1 time-travel restore sub2api-ticket --bookmark=<书签>
 ```
 
-确认情况后由你手动执行，脚本不会替你执行。如果你自己手动导入 SQL 文件，请先用
-`wrangler d1 time-travel info DB` 记下书签。`--local` 没有 Time Travel：第 4 步会跳过并给出提示。
+（脚本打印时会填入你的数据库）。确认情况后由你手动执行，脚本不会替你执行。如果你自己手动导入 SQL 文件，请先用
+`wrangler d1 time-travel info sub2api-ticket` 记下书签。`--local` 没有 Time Travel：第 4 步会跳过并给出提示。
 
 ### 在 release 部署包里使用
 
@@ -361,8 +372,8 @@ API Key 被清空，邮件、Turnstile 和用户上下文面板被关闭，报�
 - **D1 Time Travel**（Cloudflare）：数据库在最近 **Free 7 天、Paid 30 天**内任意一分钟的状态，无需设置。
 
   ```sh
-  wrangler d1 time-travel info DB                                   # 当前书签
-  wrangler d1 time-travel restore DB --timestamp=2026-12-08T03:00:00Z
+  wrangler d1 time-travel info sub2api-ticket                       # 当前书签
+  wrangler d1 time-travel restore sub2api-ticket --timestamp=2026-12-08T03:00:00Z
   ```
 
   它会替换整个数据库。适合"撤销最近一小时"；它不是 Cloudflare 之外的副本。

@@ -23,6 +23,8 @@ const ROOT_FILES = [
 ]
 /** Pages under docs/ that hold both languages in one file, so they have no docs/zh-CN/ twin. */
 const BILINGUAL = new Set(['UPGRADING.md'])
+/** Root files that must exist (the READMEs are checked by checkReadmes). */
+const REQUIRED = ['SECURITY.md', 'CONTRIBUTING.md']
 const SKIP_DIRS = new Set(['superpowers'])
 
 let root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -96,7 +98,10 @@ function anchorsOf(file) {
       seen.set(base, n + 1)
       set.add(n === 0 ? base : `${base}-${n}`)
     }
-    for (const a of line.matchAll(/<a\s[^>]*\b(?:id|name)\s*=\s*"([^"]+)"/g)) set.add(a[1])
+    // An <a id> inside a code span is shown as text, not an anchor.
+    for (const a of stripInlineCode(line).matchAll(/<a\s[^>]*\b(?:id|name)\s*=\s*"([^"]+)"/g)) {
+      set.add(a[1])
+    }
   }
   anchorCache.set(file, set)
   return set
@@ -122,8 +127,15 @@ function checkLinks(file) {
   for (const { target, line } of linksOf(file)) {
     const where = `${rel(file)}:${line}`
     const hash = target.indexOf('#')
-    const pathPart = decodeURI(hash < 0 ? target : target.slice(0, hash))
-    const anchor = hash < 0 ? null : decodeURIComponent(target.slice(hash + 1))
+    let pathPart
+    let anchor
+    try {
+      pathPart = decodeURI(hash < 0 ? target : target.slice(0, hash))
+      anchor = hash < 0 ? null : decodeURIComponent(target.slice(hash + 1))
+    } catch {
+      problems.push(`${where}: malformed percent-encoding in link: ${target}`)
+      continue
+    }
     const dest =
       pathPart === ''
         ? file
@@ -182,6 +194,9 @@ const files = [
   ...ROOT_FILES.map((f) => join(root, f)).filter((f) => existsSync(f)),
   ...walk(join(root, 'docs'), []),
 ]
+for (const f of REQUIRED) {
+  if (!existsSync(join(root, f))) problems.push(`${f}: missing`)
+}
 for (const f of files) checkLinks(f)
 checkTranslations()
 checkReadmes()

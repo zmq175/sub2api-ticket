@@ -37,7 +37,7 @@ within minutes of the new version starting. Mail that is still waiting or being 
 deleted. If you need those older records, copy the database before upgrading (P4 has no in-app
 backup): copy the Docker volume or run `pg_dump`, or on Cloudflare note the time and use D1 Time
 Travel (see [backup and restore](backup-restore.md#what-the-platforms-offer)). Right after the
-upgrade you can set the delivery log to 0 (forever) to stop further deletions.
+upgrade you can set **Email delivery log** to 0 (forever) to stop further deletions.
 
 The audit log stays forever unless you change it.
 
@@ -121,7 +121,7 @@ Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复�
 **升级后的第一次清理会删除 90 天之前的已发送和已失败邮件记录**，在新版本启动后几分钟内就会执行。还在排队
 或正在发送的邮件永远不会被删除。如果需要保留这些旧记录，请在升级前复制数据库（P4 没有应用内备份）：复制
 Docker 卷或执行 `pg_dump`；Cloudflare 上记下时间，之后可用 D1 Time Travel（见
-[备份与恢复](zh-CN/backup-restore.md#平台自带的能力)）。升级后立即把投递记录设为 0（永久）可以阻止后续的删除。
+[备份与恢复](zh-CN/backup-restore.md#平台自带的能力)）。升级后立即把 **邮件投递记录** 设为 0（永久）可以阻止后续的删除。
 
 审计日志默认永久保留，除非你修改。
 

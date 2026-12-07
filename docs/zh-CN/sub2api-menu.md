@@ -21,7 +21,8 @@
 
 - sub2api 在 iframe 里显示这个页面，并在 URL 上附带用户的登录令牌和几个显示参数（`token`、`user_id`、
   `theme`、`lang`、`ui_mode=embedded`）。
-- 应用会立即把它们从地址栏去掉，把令牌交给自己的服务端，由服务端用 `SUB2API_BASE_URL/api/v1/user/profile`
+- 应用会立即把令牌和用户 ID（`token`、`user_id`，以及 sub2api 的 `src_url` / `src_host`）从地址栏去掉；
+  `theme`、`lang` 和 `ui_mode` 保留。应用把令牌交给自己的服务端，由服务端用 `SUB2API_BASE_URL/api/v1/user/profile`
   校验。令牌不会被保存，也不会写进日志。用户得到一个保存在当前标签页里的 12 小时会话（不用 Cookie，所以
   在 iframe 里拦截第三方 Cookie 的浏览器也没有问题）。
 - 应用的响应头里有 `Content-Security-Policy: frame-ancestors <SUB2API_BASE_URL 的源>`：**只有你的 sub2api
@@ -58,5 +59,5 @@
 **为什么邮件里的链接直接打开工单中心，而不是 sub2api 里的页面？** sub2api 的自定义页面不会把自己地址上的
 参数传给 iframe，所以链接没法指向 sub2api 里的某一张工单。因此邮件链接直接指向工单中心
 （`PUBLIC_URL/t/<编号>?k=…`），带一个有效期 14 天、只对一张工单和一个收件人有效的签名访问码，打开后得到
-只能访问这张工单的受限会话。页面上的 **在站内打开** 会回到 sub2api 做其他事情。管理员可以关闭这些链接，或者
+只能访问这张工单的受限会话。页面上的 **在 … 中打开** 按钮（中间是你的站点名称）会回到 sub2api 做其他事情。管理员可以关闭这些链接，或者
 一次吊销全部链接，见 [UPGRADING](../UPGRADING.md#邮件中的深链接)。
