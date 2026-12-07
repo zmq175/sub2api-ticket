@@ -1,0 +1,158 @@
+name: Release
+# Runs only for pushed tags vX.Y.Z / vX.Y.Z-rc.N. This is the only workflow allowed to write to
+# GHCR (packages: write) or to create a GitHub release. Before tagging: bump every package.json
+# and APP_VERSION together and give the version's CHANGELOG heading its release date.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches APP_VERSION
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then
+            echo "::error::tag $TAG is not vX.Y.Z or vX.Y.Z-rc.N"
+            exit 1
+          fi
+          expected=$(sed -n "s/^export const APP_VERSION = '\([^']*\)'.*/\1/p" packages/server/src/version.ts)
+          if [ "$version" != "$expected" ]; then
+            echo "::error::tag $TAG does not match APP_VERSION $expected (packages/server/src/version.ts)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      # Fails while the heading still reads "## [X.Y.Z] - Unreleased".
+      - name: CHANGELOG section is dated
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/release-notes.mjs --require-date "$VERSION" > /dev/null
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  # After the Workers bundle: nothing reaches GHCR unless every release artifact built.
+  image:
+    needs: [verify, workers-bundle]
+    runs-on: ubuntu-latest
+    # arm64 is built under QEMU; never let a hung build hold a runner for the 6 h default.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # X.Y.Z always; X.Y and latest for releases only (type=semver and latest=auto skip
+      # pre-releases); X only from 1.0.0 on.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/zmq175/sub2api-ticket
+          flavor: latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+      # Labels come from the Dockerfile (VERSION fills org.opencontainers.image.version).
+      - name: Build and push linux/amd64 + linux/arm64
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          build-args: VERSION=${{ needs.verify.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+
+  workers-bundle:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sub2api-ticket/web build
+      # A release bundle must carry the Cloudflare backup / restore scripts.
+      - name: Build the Workers bundle
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -d scripts/cloudflare || { echo "::error::scripts/cloudflare is missing"; exit 1; }
+          bash scripts/build-workers-bundle.sh "dist/sub2api-ticket-workers-$TAG.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workers-bundle
+          path: dist/sub2api-ticket-workers-${{ github.ref_name }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [verify, image, workers-bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: workers-bundle
+          path: dist
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          node scripts/release-notes.mjs --require-date "$VERSION" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" \
+            "dist/sub2api-ticket-workers-$TAG.tar.gz" dist/SHA256SUMS

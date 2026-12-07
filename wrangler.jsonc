@@ -1,0 +1,49 @@
+// Cloudflare Workers config for the "Deploy to Cloudflare" button (and Workers Builds).
+//
+// The button deploys from the repository root because the Worker in packages/server depends on
+// the shared and web workspace packages. It creates the D1 database and the R2 bucket in your
+// account, so this file has no database_id. The deploy form asks for the vars below and for the
+// APP_SECRET secret (see .dev.vars.example); keep a copy of APP_SECRET in a password manager,
+// because a restore needs the APP_SECRET the backup was made with.
+//
+// Build command: `pnpm run build` (web app). Deploy command: `pnpm run deploy` (D1 migrations by
+// binding name, then `wrangler deploy`). Both come from the root package.json.
+//
+// Keep this file in step with packages/server/wrangler.jsonc (used by `deploy:cf`, the tests and
+// CI): test/wrangler-config.test.ts checks that the two agree. See that file for why each setting
+// is what it is. Only whole-line comments here: the test strips them to read the JSON.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sub2api-ticket",
+  "main": "packages/server/src/runtime/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "packages/web/dist",
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*", "!/assets/*.js", "!/assets/*.css"]
+  },
+  // Page loads carry the sub2api token in the query string: no invocation logs, redacted queries.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "invocation_logs": false }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sub2api-ticket",
+      "migrations_dir": "packages/server/migrations/sqlite"
+    }
+  ],
+  // Private bucket; files are only served through signed /api/files URLs.
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
+  // Mail, cleanup and automation (keep all three; see docs/UPGRADING.md).
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *", "*/5 * * * *"] },
+  "vars": {
+    "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
+    "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com",
+    "BOOTSTRAP_ADMIN_EMAILS": ""
+  }
+}

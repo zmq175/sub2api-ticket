@@ -11,6 +11,8 @@
 //      must use port 465 (TLS) or 587 (STARTTLS). For Cloudflare Email see `send_email` below.
 //   7. Optional: Turnstile on new tickets is configured in the app (Settings -> Limits) with the
 //      site key and secret key of a Turnstile widget for this app's host name.
+// The repository root has a copy of this config for the "Deploy to Cloudflare" button (paths from
+// the root, no database_id); test/wrangler-config.test.ts keeps the two in step.
 // Upgrading: keep all three cron triggers below (P4 added "*/5 * * * *"); see docs/UPGRADING.md.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -61,6 +63,8 @@
   // "send_email": [{ "name": "EMAIL" }],
   "vars": {
     "SUB2API_BASE_URL": "https://REPLACE-WITH-YOUR-SUB2API-HOST.example.com",
-    "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com"
+    "PUBLIC_URL": "https://REPLACE-WITH-YOUR-TICKET-HOST.example.com",
+    // Comma-separated emails that are always admins (sub2api admins already are); empty: none.
+    "BOOTSTRAP_ADMIN_EMAILS": ""
   }
 }

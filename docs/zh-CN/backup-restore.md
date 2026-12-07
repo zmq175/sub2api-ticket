@@ -1,0 +1,436 @@
+# 备份与恢复
+
+[English](../backup-restore.md) · sub2api-ticket 是非 sub2api 官方项目。
+
+本手册说明应用自己做的备份、用命令行恢复、Cloudflare 脚本、跨平台迁移，以及各平台自带的能力。
+
+- [备份是什么](#备份是什么)
+- [现在就保存 `APP_SECRET`](#现在就保存-app_secret)
+- [应用内备份](#应用内备份)
+- [Cloudflare Free 计划](#cloudflare-free-plan)
+- [用命令行恢复](#用命令行恢复)
+- [Cloudflare：备份与恢复脚本](#cloudflare备份与恢复脚本)
+- [跨平台迁移](#跨平台迁移)
+- [`APP_SECRET` 与 `--drop-secrets`](#app_secret-与---drop-secrets)
+- [平台自带的能力](#平台自带的能力)
+- [附件存储的版本控制与复制](#附件存储的版本控制与复制)
+- [恢复演练](#恢复演练)
+
+## 备份是什么
+
+一份备份是一个 `.tar.gz` 文件。它在所有运行环境（Workers、Docker、Node；D1、SQLite、PostgreSQL）上
+格式相同，所以可以恢复到任何一种：
+
+- `manifest.json`：应用版本、schema 版本、时间、是否包含附件；
+- 每张表一组 JSON Lines 文件：用户、团队、分类、标签、快捷回复、邮件模板、通知偏好、工单、消息、附件
+  记录、工单标签、通知、邮件投递记录、审计日志，以及**全部设置**；
+- 可选：附件文件本身；
+- `summary.json`：每张表的行数。
+
+不包含：限流计数、"有人正在查看"标记、备份列表本身。
+
+**备份里有个人信息和加密后的密钥。** 它包含全部工单、消息和用户邮箱，以及保存的 SMTP 密码、Resend
+API Key、Turnstile 密钥和 sub2api 管理 API Key（用从 `APP_SECRET` 派生的密钥加密）。备份**没有**口令
+加密，保护它的是：
+
+- 备份和附件放在同一个私有 bucket（或本地目录）的 `backups/` 下；
+- 只有管理员能查看、创建、删除和下载备份；
+- 下载走一个 5 分钟有效的链接，它绑定这份备份和申请下载的管理员，使用时会再查一次（中途被降级的
+  管理员会得到 `403`）。
+
+下载下来的备份和数据库本身一样敏感：请放在加密的存储上，不需要的副本及时删除。
+
+**不要重新打包备份。** 请保持下载时的原样。解压后再用 `tar` 打包（很多系统上默认是 GNU 格式）得到的
+归档会被恢复命令判为损坏。想看里面有什么，用 `tar tzf 文件.tar.gz` 列出即可。
+
+## 现在就保存 `APP_SECRET`
+
+备份里加密的密钥只能用创建备份时的 `APP_SECRET` 解开。`APP_SECRET` 不同时，恢复会被拒绝；加
+`--drop-secrets` 可以恢复除这些密钥之外的全部数据（见[下文](#app_secret-与---drop-secrets)）。
+
+- **所有部署方式**：部署时就把 `APP_SECRET` 另存到密码管理器。
+- **Cloudflare Workers / Deploy 按钮**：`APP_SECRET` 是 secret，控制台里无法再查看。没有另存就再也拿不
+  回来。
+- **Docker / Node**：它在 `.env` 或环境变量文件里。请把这个文件单独备份（不要和备份文件放在一起）。
+
+## 应用内备份
+
+管理员在 **数据 → 备份** 中管理备份。无需任何设置：定时备份默认开启。
+
+### 定时与保留份数
+
+- **每天自动备份**（默认开启），**时间** 默认为 `03:00`，按 **设置 → 常规** 里的时区。到点后
+  5 分钟内开始定时备份。
+- **保留份数**（默认 30，1–365）：每完成一份备份，超出这个数量的已完成备份（定时和手动一起算，从最旧
+  的开始）会被删除，失败超过 7 天的备份也同时删除。
+- **定时备份包含附件**（默认关闭）。附件会让备份变得很大；在 Cloudflare Free 计划上，带附件的备份通常
+  无法完成（见[下文](#cloudflare-free-plan)）。
+
+备份每 5 分钟推进一小步（Workers 的 cron，或 Node 上的进程内定时任务），所以大的备份要跑多轮。页面会
+显示当前写到的表和行数。
+
+### 立即备份
+
+**立即备份** 会排队一个手动备份，可以选择包含附件。**同一时间只有一个备份任务**：已有任务在排队或运行
+时，再创建会被拒绝（`409 BACKUP_RUNNING`），定时备份也会等它结束。
+
+### 下载
+
+**下载** 会生成一个 5 分钟有效的链接，浏览器保存为
+`sub2api-ticket-backup-<YYYYMMDD-HHmmss UTC>-<id>.tar.gz`。每次下载都记入审计日志（`backup.download`）。
+下载后可以用 `sub2api-ticket restore <文件> --check` 检查（见[下文](#命令与选项)）。
+
+### 删除，以及跳过某一天
+
+**删除** 在任何状态下都可以：运行中的备份会在下一步停下，然后删除它的文件和记录。
+
+**要跳过今天的定时备份，请在定时时间之前关闭"每天自动备份"**，第二天再打开。在定时时间之后删除今天的定时
+备份并不能跳过这一天：下一轮会发现今天还没有备份，于是重新创建。（在同一天、过了定时时间再重新打开，
+也会立即开始今天的备份。）
+
+### 备份存在哪里，以及它防不住什么
+
+| 运行环境 | 位置 |
+| --- | --- |
+| Cloudflare Workers | 附件所在的 R2 bucket，`backups/` 下 |
+| Docker / Node，`STORAGE_DRIVER=local` | `STORAGE_DIR/backups/`（Docker 中在 `/data` 卷里，和数据库在一起） |
+| Docker / Node，`STORAGE_DRIVER=s3` | 附件所在的 S3 bucket，`backups/` 下 |
+
+和数据库在同一块磁盘上的备份**防不住**这块磁盘损坏；和附件在同一个 bucket 里的备份也防不住 bucket 或
+账号出问题。**请定期把备份下载到别处**，或者把 `backups/` 前缀复制到第二个位置（见
+[版本控制与复制](#附件存储的版本控制与复制)）。
+
+<a id="cloudflare-free-plan"></a>
+## Cloudflare Free 计划
+
+Workers Free 计划每次 cron 调用只有 **10 ms CPU**（Paid 默认 30 秒）。应用无法知道你用的是哪个套餐，
+所以备份会自己适应：
+
+- 一步最多读 2,000 行，转成 JSON 并压缩。在 Free 上这常常超过 10 ms，Cloudflare 会中止这次调用。下一轮
+  发现后**把每步的行数减半**，最低 50 行。连续 3 步正常完成后，行数再翻倍（最高 2,000），这样偶尔一次
+  超时不会让后面的步骤一直很慢。
+- 行数已经是 50、仍连续 3 步被中止时，备份失败，原因为 **`CPU_LIMIT`**。**48 小时**内没有完成的备份失败，
+  原因为 **`TIMEOUT`**。两种情况下备份页面都会链接到这里。
+- 同一次 5 分钟调用里的自动化任务（SLA 预警、自动解决、自动关闭）在备份**之前**运行，不受影响。
+  Cloudflare 的指标里会出现 `exceededCpu` 记录。
+
+**吞吐量，按"行/天"估算。** 每次 5 分钟调用推进一步，一天 288 次。每步 `s` 行时，一天最多导出
+`288 × s` 行：
+
+| 每步行数 | 每天最多行数 | 常见于 |
+| --- | --- | --- |
+| 2,000 | 约 576,000 | Workers Paid |
+| 200 | 约 57,600 | Free，中等步长 |
+| 50（最低） | 约 14,400，再扣掉被中止的几次 | Free，最坏情况 |
+
+行数按所有表加起来算（通常大部分是消息）。几千张工单、几万条消息的站点，在 Free 上通常一到两天内写完。
+查看自己的数据量（`sub2api-ticket` 是 D1 数据库名；如果你起了别的名字，请换成你的）：
+
+```sh
+wrangler d1 execute sub2api-ticket --remote --command "SELECT
+  (SELECT count(*) FROM tickets) AS tickets, (SELECT count(*) FROM messages) AS messages,
+  (SELECT count(*) FROM audit_logs) AS audit, (SELECT count(*) FROM email_outbox) AS outbox,
+  (SELECT count(*) FROM notification_events) AS events"
+```
+
+Free 上还要注意：
+
+- **定时备份不要包含附件。** 一步只处理一个附件，几乎一定超过 10 ms。附件请用下面的脚本备份，或者
+  [复制 bucket](#附件存储的版本控制与复制)。
+- D1 Free 每天限读 500 万行。每天一次全量备份会把每一行读一遍。
+
+**什么时候改用本地脚本。** 备份以 `CPU_LIMIT` 或 `TIMEOUT` 失败，或者总行数超过最坏情况下大约两天的量
+（约 25,000 行）时，请在自己的电脑上用 [`scripts/cloudflare/backup.sh`](#backupsh) 备份（它走
+`wrangler d1 export`，不受 Worker 限制），按你自己的计划定时运行。应用内备份一直失败时，可以关闭
+**每天自动备份**。两次备份之间，**D1 Time Travel** 可以把数据库恢复到 Free 上最近 7 天（Paid 上 30 天）内的
+任意一分钟，见[平台自带的能力](#平台自带的能力)。
+
+在 Workers Paid 上，每一步的 CPU 远低于 30 秒的默认值，不需要调高 `limits.cpu_ms`。数据库超过几十万行
+时，脚本仍然更快。
+
+## 用命令行恢复
+
+**恢复只能用命令行**，应用里没有恢复按钮。命令是 `sub2api-ticket`（Docker 镜像里已在 `PATH` 中；源码
+部署时，执行 `pnpm --filter @sub2api-ticket/server build` 之后为 `node packages/server/dist/cli.js`，按
+[Node](#node) 一节以服务用户运行）。
+
+恢复会依次：
+
+1. **在写入任何东西之前完整检查归档**：格式和版本、gzip 校验和、每个条目名和列名是否在白名单内、行数是否
+   与 `summary.json` 一致，以及 `APP_SECRET` 核对。任何一项不对：退出码 3 或 4，什么都不写。
+2. 把目标数据库迁移到当前 schema。目标库已有数据（任意用户或工单）时拒绝，除非加 `--force`。刚部署好的
+   空实例不需要 `--force`。
+3. 清空备份涉及的所有表（加 `--force` 时即删除现有数据；备份列表保留），然后写入备份。旧版本的备份会在
+   途中迁移到新 schema；新版本的备份会被拒绝（请先升级应用）。
+4. 归档里有附件时，把附件文件写入配置的存储。
+5. 输出一行 JSON 报告。
+
+父记录缺失的行（备份过程中用户还在操作）会被丢弃或把引用置空，报告里按表统计数量。
+
+### 恢复之前
+
+- [ ] 目标运行的应用版本**与备份相同**，或者更新。
+- [ ] `APP_SECRET` **就是创建备份时的那个**（或者你接受 `--drop-secrets`）。
+- [ ] **应用已停止**，恢复期间没有人写入。
+- [ ] 目标库不是空的：先保存它现在的数据，再用 `--force`。
+- [ ] 归档能通过 `sub2api-ticket restore <文件> --check`。
+
+### Docker
+
+容器以 `node` 用户（uid 1000）运行，所以归档必须对它可读。
+
+```sh
+docker compose stop app
+docker compose run --rm -v "$PWD/backups:/restore:ro" app \
+  sub2api-ticket restore /restore/sub2api-ticket-backup-20261208-030012-0193a4c2.tar.gz
+docker compose start app
+```
+
+`docker compose run` 使用与应用相同的环境（`.env` 里的 `APP_SECRET`、数据库和存储设置）。使用 PostgreSQL
+配置时，每条命令都加 `-f docker-compose.postgres.yml`。容器能读到的任何路径都可以，包括 `/data` 下的
+文件。归档很大时，可以给临时数据库换个空间充足的位置：`--tmp-dir /data/restore-tmp`（结束后会删除）。
+
+### Node
+
+```sh
+sudo systemctl stop sub2api-ticket
+# 命令行以服务用户运行，所以归档必须对它可读。
+sudo install -o sub2api-ticket -g sub2api-ticket -m 600 \
+  sub2api-ticket-backup-….tar.gz /var/lib/sub2api-ticket/restore.tar.gz
+sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
+  -p EnvironmentFile=/etc/sub2api-ticket/env \
+  -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
+  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz
+sudo rm /var/lib/sub2api-ticket/restore.tar.gz
+sudo systemctl start sub2api-ticket
+```
+
+命令行必须以服务用户、使用服务的环境运行：环境变量文件只有 root 能读，`/var/lib/sub2api-ticket` 下的数据库
+和附件目录属于 `sub2api-ticket`。`systemd-run` 同时解决这两点，并返回命令行的退出码。用户、路径和工作目录
+与 [Node](deploy/node.md#systemd) 里的 unit 一致；你的不同时请相应修改。需要保存 JSON 报告时，把 `--pty`
+换成 `--pipe`，例如 `… --pipe … > report.json`。
+
+### 命令与选项
+
+```text
+sub2api-ticket backup  --out <file> [--with-attachments] [--from-d1-export <dump.sql>]
+sub2api-ticket restore <file> [--force] [--drop-secrets] [--skip-attachments] [--check]
+                              [--to-d1-sql <out.sql>] [--tmp-dir <dir>]
+sub2api-ticket --version | --help
+```
+
+| 选项 | 含义 |
+| --- | --- |
+| `backup --out <file>` | 把配置的数据库（Node / Docker）备份到 `<file>`。应用运行时也可以执行；为迁移做备份时请先停止应用。 |
+| `--with-attachments` | 包含附件文件（需要 `STORAGE_*` 设置）。 |
+| `--from-d1-export <dump.sql>` | 从 `wrangler d1 export` 导出的 SQL 文件而不是数据库生成备份（`backup.sh` 使用）。 |
+| `restore <file>` | 恢复到配置的数据库和存储。 |
+| `--force` | 恢复到已有数据的数据库，替换现有数据。 |
+| `--drop-secrets` | 不恢复加密的密钥（见[下文](#app_secret-与---drop-secrets)）。 |
+| `--skip-attachments` | 只恢复数据行，不恢复附件文件。 |
+| `--check` | 只检查归档（包括 `APP_SECRET` 核对），不碰任何数据库。 |
+| `--to-d1-sql <out.sql>` | 不写数据库，而是生成给 D1 用的 SQL 文件（`restore.sh` 使用）。 |
+| `--tmp-dir <dir>` | 临时中转数据库的位置（默认：系统临时目录）。 |
+
+### 各命令需要的环境变量
+
+命令行读取与服务端相同的变量（见[配置](configuration.md)），但只要求当前命令用到的那些；从不要求
+`SUB2API_BASE_URL` 和 `PUBLIC_URL`。
+
+| 命令 | 必填 | 可选 |
+| --- | --- | --- |
+| `backup --out` | `APP_SECRET`；`DB_DRIVER` 及 `SQLITE_PATH` 或 `DATABASE_URL` | `STORAGE_*`（`--with-attachments` 时必填） |
+| `backup --from-d1-export` | `APP_SECRET` | `STORAGE_*`（`--with-attachments` 时必填；R2 走 S3 接口） |
+| `restore`（写数据库） | `APP_SECRET`；`DB_DRIVER` 及 `SQLITE_PATH` 或 `DATABASE_URL` | `STORAGE_*` |
+| `restore --to-d1-sql` | `APP_SECRET` | `STORAGE_*` |
+| `restore --check` | `APP_SECRET` | – |
+
+- `APP_SECRET` 永远必填：备份要记录一个由它派生的核对值，恢复时要拿它核对（即使加了 `--drop-secrets`，
+  恢复后的应用也要用这个 `APP_SECRET` 运行）。
+- 未设置 `STORAGE_DRIVER` 时，恢复会跳过附件文件，并在 stderr 给出警告（报告里计为 missing）；
+  `backup --with-attachments` 则以退出码 1 停止。
+- `STORAGE_*` 指 `STORAGE_DRIVER`，以及它对应的 `STORAGE_DIR` 或各个 `S3_*` 变量。
+
+### 退出码
+
+| 码 | 名称 | 含义 |
+| --- | --- | --- |
+| 0 | `OK` | 成功。 |
+| 1 | `USAGE` | 参数错误、变量缺失或无效，或者意外错误。 |
+| 2 | `TARGET_NOT_EMPTY` | 目标库已有用户或工单；加 `--force` 替换。 |
+| 3 | `BACKUP_INCOMPATIBLE` / `BACKUP_CORRUPT` | 备份来自更新的版本、不是本应用的备份、被截断、已损坏或被重新打包。没有写入任何东西。 |
+| 4 | `SECRET_MISMATCH` | `APP_SECRET` 与备份的不同，或者备份没有核对值；请使用原来的 `APP_SECRET`，或加 `--drop-secrets`。没有写入任何东西。 |
+| 5 | `STORAGE_FAILED` | 读写附件文件失败。 |
+
+### 输出
+
+进度写到 stderr。stdout 只有一行 JSON：
+
+```json
+{"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,
+ "tables":{"tickets":{"rows":1520,"dropped":0,"nulled":0},"…":{}},
+ "attachments":{"restored":310,"missing":0},"secrets":"kept"}
+```
+
+`dropped` 和 `nulled` 统计父记录缺失的行；`secrets` 为 `kept` 或 `dropped`。
+
+## Cloudflare：备份与恢复脚本
+
+两个脚本都在你自己的电脑上运行，使用 `wrangler`（已用 `wrangler login` 登录，或设置了
+`CLOUDFLARE_API_TOKEN`）和上面的命令行。请在与线上 Worker **同一版本**的源码目录里运行，先执行
+`pnpm install` 和 `pnpm --filter @sub2api-ticket/server build`。
+
+| 变量 | 默认值 | 含义 |
+| --- | --- | --- |
+| `APP_SECRET` | –（必填） | Worker 的 `APP_SECRET`。 |
+| `D1_DATABASE` | `DB` | D1 数据库（绑定名或数据库名）。 |
+| `WRANGLER_CONFIG` | `packages/server/wrangler.jsonc` | 你的部署所用的 wrangler 配置：Deploy 按钮部署（仓库根目录）和 release 部署包里都是 `wrangler.jsonc`。 |
+| `D1_TARGET` | `--remote` | `--remote`，或者 `--local`（本地 D1，用于测试和演练）。 |
+| `SUB2API_TICKET_CLI` | `node packages/server/dist/cli.js` | 如何运行命令行。 |
+| `STORAGE_DRIVER=s3` 和 `S3_*` | – | 只在处理附件时需要：通过 S3 接口访问 R2。`S3_ENDPOINT=https://<账号 ID>.r2.cloudflarestorage.com`、`S3_BUCKET=sub2api-ticket-attachments`、`S3_REGION=auto`，以及一个对该 bucket 有 Object Read & Write 权限的 R2 API 令牌的密钥。 |
+
+### backup.sh
+
+```sh
+APP_SECRET=… scripts/cloudflare/backup.sh ./sub2api-ticket-backup.tar.gz [--with-attachments]
+```
+
+它执行 `wrangler d1 export`，再把 SQL 转成一份普通备份（`sub2api-ticket backup --from-d1-export`）。导出
+期间该数据库的其他请求会被阻塞，请在低峰期运行。它不受 Worker 限制，因此是 Free 计划上的备份方式。
+
+### restore.sh
+
+```sh
+APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz [--force] [--drop-secrets]
+```
+
+执行顺序：
+
+1. 执行 D1 迁移（`wrangler d1 migrations apply`）；
+2. 确认数据库的 schema 与命令行一致，否则停止：**请先部署同一版本**；
+3. 数据库里有用户或工单时拒绝，除非加 `--force`（退出码 2）；
+4. `--remote` 时**先记录 D1 Time Travel 书签**（`wrangler d1 time-travel info`），打印出来并写入
+   `restore-bookmark-<时间>.txt`；
+5. 把备份转成 SQL（`--to-d1-sql`），用 `wrangler d1 execute --file` 执行。
+
+**没有自动回滚。** 导入中途失败时，数据库可能停在导入了一半的状态。此时脚本以非零退出，并打印把数据库
+恢复到导入之前的命令：
+
+```sh
+wrangler d1 time-travel restore sub2api-ticket --bookmark=<书签>
+```
+
+（脚本打印时会填入你的数据库）。确认情况后由你手动执行，脚本不会替你执行。如果你自己手动导入 SQL 文件，请先用
+`wrangler d1 time-travel info sub2api-ticket` 记下书签。`--local` 没有 Time Travel：第 4 步会跳过并给出提示。
+
+### 在 release 部署包里使用
+
+每个 GitHub release 附带的 Workers 部署包（见 [Cloudflare](deploy/cloudflare.md#release-部署包)）里有
+`scripts/cloudflare/`。在解压后的部署包目录里，设置 `WRANGLER_CONFIG=wrangler.jsonc`。部署包里没有
+命令行，所以请把 `SUB2API_TICKET_CLI` 指向从同一版本源码构建的命令行，例如
+`SUB2API_TICKET_CLI="node /path/to/sub2api-ticket/packages/server/dist/cli.js"`，并安装 `wrangler`
+（`npm install -g wrangler`）。
+
+## 跨平台迁移
+
+各处的归档格式相同，所以 Cloudflare ↔ Docker、SQLite ↔ PostgreSQL 的迁移就是一边备份、另一边恢复：
+
+1. **两边版本相同。** 必要时先升级旧的一边。
+2. 新的一边使用**相同的 `APP_SECRET`**。否则密钥会被丢弃、需要重新填写（所有人也要重新登录）。
+3. **部署新的一边**，配好数据库和存储，但先不对外启用。
+4. **停止旧的一边的写入**（停止应用；Workers 则挑一个没人用的时间），然后做备份：
+   - 在应用里 **立即备份**（需要迁移附件文件时勾选包含附件），然后 **下载**；
+   - 或在 Node / Docker 上执行 `sub2api-ticket backup --out … [--with-attachments]`；
+   - 或在 Cloudflare 上执行 `scripts/cloudflare/backup.sh … [--with-attachments]`。
+5. **在新的一边恢复**：[Docker](#docker)、[Node](#node) 或 [`restore.sh`](#restoresh)（要把附件恢复到
+   R2，请给它 R2 的 `S3_*` 变量）。
+6. **归档里没有附件？** 把旧存储里 `att/` 下的对象按相同的 key 复制到新存储，例如
+   `rclone copy old:bucket/att new:bucket/att`（local 驱动的旧文件在 `STORAGE_DIR/att/` 下）。
+7. **切换**：把 sub2api 菜单指向新的 `PUBLIC_URL`（见 [sub2api 菜单](sub2api-menu.md)）。迁移之前发出的
+   邮件里仍是旧地址。
+8. **检查**：以管理员身份从 sub2api 打开应用，打开一张带图片的工单，发一封测试邮件，看一下 `/healthz`。
+
+Docker / Node 上 SQLite ↔ PostgreSQL 也一样：新的一边设置 `DB_DRIVER=postgres` 和 `DATABASE_URL`（反之亦然）。
+
+## `APP_SECRET` 与 `--drop-secrets`
+
+备份记录的是由 `APP_SECRET` 派生的核对值，而不是密钥本身。恢复时拿它与当前的 `APP_SECRET` 比较：
+
+- **相同**：全部恢复，包括加密的密钥；
+- **不同，或者备份没有核对值**（`secretCheck: null`，只有不是本应用生成的归档才会这样）：以退出码 4
+  拒绝。请使用原来的 `APP_SECRET`，或加 `--drop-secrets`。
+
+加 `--drop-secrets` 时，除加密的密钥外全部恢复：SMTP 密码、Resend API Key、Turnstile 密钥和 sub2api 管理
+API Key 被清空，邮件、Turnstile 和用户上下文面板被关闭，报告里写 `"secrets":"dropped"`。之后由管理员
+重新填写这些密钥并重新开启功能。用旧密钥签名的会话和邮件链接不再可用：用户刷新 sub2api 即可，新邮件
+会带新链接。
+
+## 平台自带的能力
+
+这些是应用备份的补充；它们都不包含存放在 R2 或 S3 上的附件。
+
+- **D1 Time Travel**（Cloudflare）：数据库在最近 **Free 7 天、Paid 30 天**内任意一分钟的状态，无需设置。
+
+  ```sh
+  wrangler d1 time-travel info sub2api-ticket                       # 当前书签
+  wrangler d1 time-travel restore sub2api-ticket --timestamp=2026-12-08T03:00:00Z
+  ```
+
+  它会替换整个数据库。适合"撤销最近一小时"；它不是 Cloudflare 之外的副本。
+- **PostgreSQL**：按你自己的计划执行 `pg_dump`，例如使用 compose 配置时：
+
+  ```sh
+  docker compose -f docker-compose.postgres.yml exec -T db pg_dump -U tickets -Fc tickets > tickets.dump
+  ```
+
+  用 `pg_restore --clean --if-exists` 恢复。复用 sub2api 的数据库服务器时，只导出本应用的库。
+- **SQLite**：应用运行时用 `VACUUM INTO` 做一致的快照：
+
+  ```sh
+  docker compose exec app node -e "require('better-sqlite3')('/data/tickets.db').exec(\"VACUUM INTO '/data/tickets-snapshot.db'\")"
+  ```
+
+  或者停止应用后复制整个 `/data` 卷（见 `docker-compose.yml` 末尾的注释），这样也包括本地附件。
+
+## 附件存储的版本控制与复制
+
+附件和备份都在存储 bucket 里，所以 bucket 也要保护。注意版本控制会保留被删除的对象，包括旧备份（含个人
+信息）：请加一条让旧版本过期的规则。
+
+- **AWS S3**：开启版本控制，再让旧版本过期：
+
+  ```sh
+  aws s3api put-bucket-versioning --bucket sub2api-ticket-attachments \
+    --versioning-configuration Status=Enabled
+  aws s3api put-bucket-lifecycle-configuration --bucket sub2api-ticket-attachments \
+    --lifecycle-configuration '{"Rules":[{"ID":"expire-old-versions","Status":"Enabled",
+      "Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}'
+  ```
+
+  需要另一个区域的副本时，添加复制规则（S3 控制台 → bucket → **Management → Replication rules**；两个
+  bucket 都要开启版本控制）。
+- **阿里云 OSS**：在 OSS 控制台为 bucket 开启**版本控制**，为历史版本添加生命周期规则，需要时再配置
+  **跨区域复制**到第二个 bucket。
+- **MinIO**：`mc version enable myminio/sub2api-ticket-attachments`；第二个站点用 `mc replicate add`。
+- **Cloudflare R2** 没有对象版本控制。请用 rclone 定期把 bucket 复制到第二个 bucket（最好在另一个账号或
+  另一家服务商），用 `copy` 而不是 `sync`，这样删除不会被同步过去：
+
+  ```sh
+  rclone copy r2:sub2api-ticket-attachments offsite:sub2api-ticket-attachments-copy
+  ```
+
+  R2 的**存储桶锁（bucket lock）**可以保护这份副本。不要给应用自己的 bucket 加锁：应用会删除对象（未使用
+  的上传、数据保留、旧备份），加锁后这些删除都会失败。
+
+## 恢复演练
+
+在真正需要之前演练一次恢复，每次升级后再演练：
+
+- [ ] 取最新一份已完成的备份（**下载**，Cloudflare 上也可以用 `backup.sh`）。
+- [ ] `sub2api-ticket restore <文件> --check` 退出码为 0。
+- [ ] 恢复到一个临时实例（例如用新卷的 Docker + SQLite，相同的 `APP_SECRET`）；不加 `--force` 退出码为 0。
+- [ ] 报告里的行数与备份页面上该备份的行数一致；`dropped` 和 `nulled` 为 0 或能解释。
+- [ ] 临时实例能启动，`/healthz` 为 `ok`，邮件设置仍显示"已设置"。
+- [ ] 换一个 `APP_SECRET`：退出码 4；加 `--drop-secrets`：成功，且 `"secrets":"dropped"`。
+- [ ] Cloudflare 上，用 `D1_TARGET=--local` 运行 `restore.sh`，把备份导入本地 D1（不涉及账号）。
+- [ ] 记下耗时和归档大小；删除临时数据（其中有个人信息）。

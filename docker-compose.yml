@@ -6,7 +6,8 @@
 services:
   app:
     build: .
-    image: sub2api-ticket:latest
+    # Release image (from v0.1.0); `docker compose up --build` builds this tag from source instead.
+    image: ghcr.io/zmq175/sub2api-ticket:${TICKET_VERSION:-latest}
     restart: unless-stopped
     ports:
       - "8080:8080"
