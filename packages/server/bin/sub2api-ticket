@@ -1,0 +1,7 @@
+#!/bin/sh
+# sub2api-ticket command line: backup and restore (see `sub2api-ticket --help`).
+# Runs the bundled dist/cli.js next to this script's real location, so it also works through the
+# /usr/local/bin symlink in the Docker image.
+set -eu
+self=$(readlink -f "$0")
+exec node "$(dirname "$self")/../dist/cli.js" "$@"
