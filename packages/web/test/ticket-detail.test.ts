@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { resetAttachmentConfigCache } from '../src/attachments'
+import { auth } from '../src/auth'
 import MessageTimeline from '../src/components/MessageTimeline.vue'
 import { i18n } from '../src/i18n'
 import TicketDetail from '../src/pages/TicketDetail.vue'
@@ -130,5 +131,74 @@ describe('TicketDetail context', () => {
     const dts = w.findAll('dt').map((d) => d.text())
     expect(dts).toEqual(labels)
     expect(dts).not.toContain('apiKeyName')
+  })
+})
+
+describe('TicketDetail in a link (scoped) session', () => {
+  // The server's scoped-session whitelist (contracts: "受限会话只能访问以下接口").
+  const WHITELIST: [string, RegExp][] = [
+    ['GET', /^\/api\/me$/],
+    ['GET', /^\/api\/tickets\/1$/],
+    ['GET', /^\/api\/agent\/tickets\/1$/],
+    ['POST', /^\/api\/tickets\/1\/messages$/],
+    ['GET', /^\/api\/attachments\/config$/],
+    ['POST', /^\/api\/attachments$/],
+    ['DELETE', /^\/api\/attachments\/[^/]+$/],
+    ['GET', /^\/api\/categories$/],
+  ]
+  const onWhitelist = (method: string, path: string) =>
+    WHITELIST.some(([m, re]) => m === method && re.test(path))
+  const calls = (f: ReturnType<typeof vi.fn>) =>
+    f.mock.calls.map((c) => [String((c[1] as RequestInit | undefined)?.method ?? 'GET'), c[0]])
+
+  afterEach(() => {
+    auth.user = null
+    auth.role = 'user'
+    auth.scope = null
+  })
+
+  function mountAs(role: 'user' | 'agent', scoped: boolean, path: string) {
+    nav.route = reactive({ path, params: { number: '1' } })
+    auth.user = { id: 'u', email: 'u@x.com', username: 'u', role } as never
+    auth.role = role
+    auth.scope = scoped ? { ticketNumber: 1 } : null
+    const f = stubApi()
+    const w = mount(TicketDetail, {
+      global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+    })
+    return { f, w }
+  }
+
+  it('an ordinary requester session offers "close ticket"', async () => {
+    i18n.global.locale.value = 'en'
+    const { w } = mountAs('user', false, '/t/1')
+    await flushPromises()
+    expect(w.find('button.btn-danger').exists()).toBe(true)
+  })
+
+  it.each([
+    ['user', '/t/1'],
+    ['agent', '/agent/t/1'],
+  ] as const)('a scoped %s sees no action outside the link whitelist', async (role, path) => {
+    i18n.global.locale.value = 'en'
+    const { f, w } = mountAs(role, true, path)
+    await flushPromises()
+    expect(w.text()).toContain('Help')
+    // Close is not on the whitelist (it would answer 403 SCOPE_RESTRICTED).
+    expect(w.find('button.btn-danger').exists()).toBe(false)
+    expect(w.text()).not.toContain(i18n.global.t('detail.closeTicket'))
+    // Staff-only controls (internal note, status change, staff panel) are not offered either.
+    expect(w.text()).not.toContain(i18n.global.t('detail.internalNote'))
+    expect(w.find('select').exists()).toBe(false)
+    expect(w.find('#notify-replies').exists()).toBe(false)
+    // Reply through the box: every request the page made is on the whitelist.
+    await w.find('textarea').setValue('thanks')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const made = calls(f)
+    expect(made).toContainEqual(['POST', '/api/tickets/1/messages'])
+    for (const [method, url] of made) {
+      expect(onWhitelist(method, url), `${method} ${url}`).toBe(true)
+    }
   })
 })

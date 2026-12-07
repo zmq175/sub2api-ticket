@@ -10,6 +10,7 @@ export interface UsersTable {
   username: string
   sub2apiRole: string
   status: string
+  locale: string | null
   createdAt: number
   updatedAt: number
 }
@@ -109,6 +110,54 @@ export interface AttachmentsTable {
   linkedAt: number | null
 }
 
+export interface NotificationPrefsTable {
+  userId: string
+  prefsJson: string
+  updatedAt: number
+}
+
+export interface NotificationEventsTable {
+  id: string
+  ticketId: string
+  recipientId: string
+  kind: string
+  actorId: string | null
+  messageId: string | null
+  payloadJson: string | null
+  createdAt: number
+  outboxId: string | null
+}
+
+export interface EmailOutboxTable {
+  id: string
+  kind: string
+  ticketId: string | null
+  recipientId: string | null
+  toEmail: string
+  locale: string
+  subject: string
+  textBody: string
+  htmlBody: string
+  headersJson: string
+  status: string
+  attempts: Generated<number>
+  nextAttemptAt: number | null
+  leaseUntil: number | null
+  lastError: string | null
+  providerMessageId: string | null
+  createdAt: number
+  sentAt: number | null
+  updatedAt: number
+}
+
+export interface EmailTemplatesTable {
+  kind: string
+  locale: string
+  subject: string
+  body: string
+  updatedAt: number
+}
+
 export interface Database {
   users: UsersTable
   teamMembers: TeamMembersTable
@@ -120,6 +169,10 @@ export interface Database {
   rateLimits: RateLimitsTable
   settings: SettingsTable
   attachments: AttachmentsTable
+  notificationPrefs: NotificationPrefsTable
+  notificationEvents: NotificationEventsTable
+  emailOutbox: EmailOutboxTable
+  emailTemplates: EmailTemplatesTable
 }
 
 export type Db = Kysely<Database>

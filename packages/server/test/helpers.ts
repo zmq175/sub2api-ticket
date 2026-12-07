@@ -5,10 +5,14 @@ import { createApp } from '../src/app'
 import { createPostgresDb, createSqliteDb } from '../src/db/dialects'
 import { migrateNode } from '../src/db/migrate'
 import type { Db, Dialect } from '../src/db/schema'
-import type { AppDeps } from '../src/deps'
+import type { AppDeps, MailCapabilities, MailDeps } from '../src/deps'
+import { NODE_MAIL_CAPABILITIES } from '../src/deps'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
 import { createLogger } from '../src/logging/logger'
+import { connectNode } from '../src/mail/socket-node'
+import type { ClientIpSource } from '../src/security/client-ip'
+import { LINK_TTL_MS, signTicketLink } from '../src/security/ticket-link'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import { createFakeSub2api } from './fake-sub2api'
@@ -69,9 +73,17 @@ export async function closeAll(): Promise<void> {
 export async function createTestContext({
   dialect,
   storage,
+  mailCapabilities,
+  mail,
+  clientIpSource = 'socket',
 }: {
   dialect: Dialect
   storage?: BlobStore
+  mailCapabilities?: MailCapabilities
+  /** Defaults to the Node SMTP socket; pass `cloudflareSend` to fake the Cloudflare binding. */
+  mail?: Partial<MailDeps>
+  /** Defaults to the Node default (`socket`). */
+  clientIpSource?: ClientIpSource
 }) {
   const db = await freshDb(dialect)
   const logs: string[] = []
@@ -91,6 +103,9 @@ export async function createTestContext({
     now: () => t,
     logger: createLogger('debug', (l) => logs.push(l)),
     storage: storage ?? createMemoryStore(),
+    mailCapabilities: mailCapabilities ?? NODE_MAIL_CAPABILITIES,
+    mail: { connect: connectNode, ...mail },
+    clientIpSource,
   }
   return {
     app: createApp(deps),
@@ -160,4 +175,33 @@ export async function seedCategory(ctx: TestContext, active = true): Promise<str
     })
     .execute()
   return id
+}
+
+/** POSTs `{ number, k }` to /api/auth/link (the deep-link exchange). */
+export async function exchangeLink(
+  ctx: TestContext,
+  number: number,
+  k: string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return await ctx.app.request('/api/auth/link', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ number, k }),
+  })
+}
+
+/** Signs a link code for (ticket, user) the way notification mails do and exchanges it. */
+export async function linkSession(
+  ctx: TestContext,
+  t: { ticketId: string; number: number; userId: string; exp?: number },
+): Promise<{ session: string; expiresAt: number }> {
+  const k = await signTicketLink(ctx.deps.env.APP_SECRET, {
+    ticketId: t.ticketId,
+    userId: t.userId,
+    exp: t.exp ?? ctx.deps.now() + LINK_TTL_MS,
+  })
+  const r = await exchangeLink(ctx, t.number, k)
+  if (r.status !== 200) throw new Error(`link exchange failed: ${r.status} ${await r.text()}`)
+  return (await r.json()) as { session: string; expiresAt: number }
 }

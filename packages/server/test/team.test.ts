@@ -268,3 +268,86 @@ describe.each(dialectsUnderTest())('team and roles (%s)', (d) => {
     }
   })
 })
+
+describe.each(dialectsUnderTest())('listAssignees (%s)', (d) => {
+  test('one query, same roles as resolveRole for admins, agents, removed members and users', async () => {
+    const { listAssignees, resolveRole } = await import('../src/domain/users')
+    const { uuidv7 } = await import('../src/ids')
+    const c = await createTestContext({ dialect: d })
+    c.deps.env.BOOTSTRAP_ADMIN_EMAILS = ['boot@x.com']
+    const people = [
+      { id: 1, email: 'root@x.com', role: 'admin' as const }, // sub2api admin
+      { id: 2, email: 'Boot@X.com', role: 'user' as const }, // bootstrap admin (case-insensitive)
+      { id: 3, email: 'agent@x.com', role: 'user' as const, member: 'agent' },
+      { id: 4, email: 'teamadmin@x.com', role: 'user' as const, member: 'admin' },
+      { id: 5, email: 'gone@x.com', role: 'user' as const, member: 'agent', active: 0 },
+      { id: 6, email: 'user@x.com', role: 'user' as const },
+      {
+        id: 7,
+        email: 'disabled@x.com',
+        role: 'user' as const,
+        member: 'agent',
+        status: 'disabled',
+      },
+      { id: 8, email: 'odd@x.com', role: 'user' as const, member: 'viewer' },
+    ]
+    for (const p of people) {
+      c.sub2api.addUser({ token: `t${p.id}`, id: p.id, email: p.email, role: p.role })
+      const r = await c.app.request('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: `t${p.id}` }),
+      })
+      expect(r.status).toBe(200)
+      const userId = (await j(r)).user.id as string
+      if (p.member) {
+        await c.db
+          .insertInto('teamMembers')
+          .values({
+            id: uuidv7(),
+            userId,
+            sub2apiUserId: p.id,
+            emailLower: p.email.toLowerCase(),
+            role: p.member,
+            active: p.active ?? 1,
+            createdBy: null,
+            createdAt: c.deps.now(),
+          })
+          .execute()
+      }
+      if (p.status) {
+        await c.db.updateTable('users').set({ status: p.status }).where('id', '=', userId).execute()
+      }
+    }
+
+    let queries = 0
+    const counted = c.db.withPlugin({
+      transformQuery: (a) => {
+        queries++
+        return a.node
+      },
+      transformResult: async (a) => a.result,
+    })
+    const got = await listAssignees({ ...c.deps, db: counted })
+    expect(queries).toBe(1)
+
+    const expected = []
+    const users = await c.db
+      .selectFrom('users')
+      .selectAll()
+      .where('status', '=', 'active')
+      .orderBy('username')
+      .orderBy('id')
+      .execute()
+    for (const u of users) {
+      const role = await resolveRole(c.db, u, c.deps.env.BOOTSTRAP_ADMIN_EMAILS)
+      if (role === 'agent' || role === 'admin') {
+        expected.push({ id: u.id, username: u.username, email: u.email, role })
+      }
+    }
+    expect(got).toEqual(expected)
+    expect(got.map((a) => `${a.email}:${a.role}`).sort()).toEqual(
+      ['Boot@X.com:admin', 'agent@x.com:agent', 'root@x.com:admin', 'teamadmin@x.com:admin'].sort(),
+    )
+  })
+})

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { jobsForCron } from '../src/jobs/scheduled'
 
 // wrangler.jsonc only uses whole-line comments, so dropping them yields plain JSON.
 const config = JSON.parse(
@@ -29,7 +30,15 @@ describe('wrangler.jsonc', () => {
 
   test('only hashed JS/CSS bypass the Worker; everything else gets security headers', () => {
     const p: string[] = config.assets.run_worker_first
-    for (const path of ['/', '/?token=x', '/agent/t/1', '/assets/missing.png', '/assets/x']) {
+    for (const path of [
+      '/',
+      '/?token=x',
+      '/agent/t/1',
+      '/assets/missing.png',
+      '/assets/x',
+      // RFC 8058 one-click POST must reach the Worker, not the static asset layer
+      '/unsubscribe',
+    ]) {
       expect(runsWorkerFirst(p, path)).toBe(true)
     }
     for (const path of ['/assets/index-abc123.js', '/assets/index-abc123.css']) {
@@ -43,8 +52,10 @@ describe('wrangler.jsonc', () => {
     ])
   })
 
-  test('declares cron trigger and R2 binding', () => {
-    expect(config.triggers).toEqual({ crons: ['*/15 * * * *'] })
+  test('declares the minute (mail) and 15-minute (cleanup) crons and R2 binding', () => {
+    expect(config.triggers).toEqual({ crons: ['* * * * *', '*/15 * * * *'] })
+    // each cron string selects its own jobs in scheduled()
+    for (const cron of config.triggers.crons) expect(jobsForCron(cron)?.length).toBeGreaterThan(0)
     expect(config.r2_buckets.map((b: { binding: string }) => b.binding)).toContain('ATTACHMENTS')
   })
 })

@@ -36,6 +36,14 @@ services:
       APP_SECRET: ${APP_SECRET:?set APP_SECRET (>= 32 chars)}
       BOOTSTRAP_ADMIN_EMAILS: ${BOOTSTRAP_ADMIN_EMAILS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Behind a reverse proxy that appends the client address to X-Forwarded-For (nginx:
+      # `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) and ONLY reachable through it,
+      # uncomment so per-IP rate limits see real clients (otherwise all clients share one bucket).
+      # Never set it when clients can reach the app directly: they could then spoof their IP.
+      # TRUST_PROXY: "1"
+
+      # Email notifications need no variables here: an admin configures them in the app under
+      # Email -> Settings (SMTP / Resend). Upgrading from P2: see docs/UPGRADING.md.
 
       # Attachments default to the local disk under /data (same volume as the database). To use an
       # S3-compatible object store instead (MinIO, Cloudflare R2, Alibaba Cloud OSS, ...), uncomment

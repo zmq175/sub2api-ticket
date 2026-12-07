@@ -12,10 +12,11 @@ import { createApp } from '../app'
 import { createPostgresDb, createSqliteDb } from '../db/dialects'
 import { migrateNode } from '../db/migrate'
 import type { Db } from '../db/schema'
-import type { AppDeps } from '../deps'
+import { type AppDeps, NODE_MAIL_CAPABILITIES } from '../deps'
 import { type Env, parseEnv } from '../env'
 import { startNodeScheduler } from '../jobs/scheduled'
 import { createLogger, type Logger } from '../logging/logger'
+import { connectNode } from '../mail/socket-node'
 import { createLocalStore } from '../storage/local'
 import { createS3Store } from '../storage/s3'
 import type { BlobStore } from '../storage/types'
@@ -114,6 +115,9 @@ export async function startNodeServer(
       now: () => Date.now(),
       logger,
       storage,
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: { connect: connectNode },
+      clientIpSource: env.TRUST_PROXY ? 'x-forwarded-for' : 'socket',
     }
     const api = createApp(deps)
 
@@ -137,7 +141,7 @@ export async function startNodeServer(
       const s = serve({ fetch: app.fetch, port: env.PORT }, () => res(s))
       s.once('error', rej)
     })
-    scheduler = startNodeScheduler(deps)
+    scheduler = startNodeScheduler(deps, env.SCHEDULER_INTERVAL_MS)
   } catch (err) {
     await db.destroy()
     throw err

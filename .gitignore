@@ -13,3 +13,4 @@ test-results/
 .DS_Store
 *.tsbuildinfo
 .claude/
+.worktrees/

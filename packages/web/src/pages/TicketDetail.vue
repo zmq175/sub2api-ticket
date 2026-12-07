@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
+import { auth, isStaff } from '../auth'
 import { categories, categoryName, loadCategories } from '../categories'
 import MessageTimeline from '../components/MessageTimeline.vue'
 import PriorityBadge from '../components/PriorityBadge.vue'
@@ -18,6 +19,37 @@ const { t } = useI18n()
 const errorText = useErrorText()
 
 const agentMode = computed(() => route.path.startsWith('/agent'))
+const scoped = computed(() => !!auth.scope)
+const showStaffPanel = computed(() => agentMode.value && !scoped.value)
+// Email preference of the requester: shared by all tickets; not for staff or link sessions.
+const showEmailToggle = computed(() => !agentMode.value && !scoped.value && !isStaff())
+const notifyReplies = ref(true)
+const notifyReady = ref(false)
+const notifyBusy = ref(false)
+
+async function loadNotify() {
+  try {
+    const r = await api<{ replies?: boolean }>('/api/me/notifications')
+    notifyReplies.value = r.replies !== false
+    notifyReady.value = true
+  } catch {
+    // The toggle is optional: without it the page works as before.
+  }
+}
+
+async function setNotify(value: boolean) {
+  const previous = notifyReplies.value
+  notifyReplies.value = value
+  notifyBusy.value = true
+  try {
+    await api('/api/me/notifications', { method: 'PUT', body: JSON.stringify({ replies: value }) })
+  } catch (e) {
+    notifyReplies.value = previous
+    error.value = errorText(e)
+  } finally {
+    notifyBusy.value = false
+  }
+}
 const number = computed(() => String(route.params.number))
 const ticket = ref<TicketDto | null>(null)
 const messages = ref<MessageDto[]>([])
@@ -82,7 +114,9 @@ async function onExpired() {
 
 onMounted(async () => {
   loadCategories().catch(() => {})
-  if (agentMode.value) {
+  if (showEmailToggle.value) loadNotify()
+  if (showStaffPanel.value) {
+    // Not on the link-session whitelist: scoped agents never see the staff panel.
     api<AssigneeDto[]>('/api/agent/assignees')
       .then((a) => {
         assignees.value = a
@@ -99,6 +133,8 @@ watch(number, () => {
 })
 
 const isClosed = computed(() => ticket.value?.status === 'closed')
+// Closing is not on the link-session whitelist (it would answer 403 SCOPE_RESTRICTED).
+const canClose = computed(() => !agentMode.value && !scoped.value && !isClosed.value)
 const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
 const contextEntries = computed(() =>
   Object.entries(ticket.value?.context ?? {}).map(([k, v]) => [
@@ -110,12 +146,15 @@ const contextEntries = computed(() =>
 
 <template>
   <section>
-    <RouterLink :to="agentMode ? '/agent' : '/'" class="text-sm text-gray-500 hover:text-primary">
+    <RouterLink
+      v-if="!scoped"
+      :to="agentMode ? '/agent' : '/'"
+      class="text-sm text-gray-500 hover:text-primary">
       ← {{ $t('detail.back') }}
     </RouterLink>
     <p v-if="error" class="error-text my-3">{{ error }}</p>
     <p v-if="!ticket && !error" class="mt-4 text-gray-500">{{ $t('common.loading') }}</p>
-    <div v-if="ticket" class="mt-3 grid gap-4" :class="agentMode ? 'lg:grid-cols-[1fr_18rem]' : ''">
+    <div v-if="ticket" class="mt-3 grid gap-4" :class="showStaffPanel ? 'lg:grid-cols-[1fr_18rem]' : ''">
       <div class="min-w-0 space-y-4">
         <header class="card p-4">
           <div class="flex flex-wrap items-start gap-2">
@@ -123,7 +162,7 @@ const contextEntries = computed(() =>
               <span class="text-gray-400">{{ ticket.numberLabel }}</span> {{ ticket.subject }}
             </h1>
             <button
-              v-if="!agentMode && !isClosed"
+              v-if="canClose"
               class="btn-danger ml-auto"
               :disabled="busy"
               @click="closeTicket"
@@ -152,10 +191,23 @@ const contextEntries = computed(() =>
         <p v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
           {{ $t('detail.closedNotice') }}
         </p>
-        <ReplyBox v-else ref="replyBox" :staff="agentMode" :busy="busy" @submit="reply" />
+        <ReplyBox v-else ref="replyBox" :staff="agentMode && !scoped" :busy="busy" @submit="reply" />
+        <label
+          v-if="showEmailToggle && notifyReady"
+          class="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300"
+        >
+          <input
+            id="notify-replies"
+            type="checkbox"
+            :checked="notifyReplies"
+            :disabled="notifyBusy"
+            @change="setNotify(($event.target as HTMLInputElement).checked)"
+          />
+          {{ $t('detail.emailMe') }}
+        </label>
       </div>
       <StaffPanel
-        v-if="agentMode"
+        v-if="showStaffPanel"
         :ticket="ticket"
         :categories="categories"
         :assignees="assignees"

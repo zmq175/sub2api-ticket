@@ -5,6 +5,7 @@ import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import { parseEnv } from '../src/env'
 import { startNodeServer } from '../src/runtime/node'
+import { signUnsubscribe } from '../src/security/ticket-link'
 import { migrationsDir } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'st-node-'))
@@ -56,6 +57,51 @@ describe('node runtime', () => {
       expect(js.status).toBe(200)
       expect(js.headers.get('content-type')).toContain('javascript')
       expect(js.headers.get('x-content-type-options')).toBe('nosniff')
+    } finally {
+      await s.close()
+    }
+  })
+
+  test('GET /unsubscribe is the SPA shell; one-click POST /unsubscribe is the app', async () => {
+    const s = await startNodeServer(env(dbPath), { webDist })
+    try {
+      // valid token for a user that does not exist: accepted, nothing written
+      const t = await signUnsubscribe(
+        'x'.repeat(32),
+        '0190b000-0000-7000-8000-0000000000ee',
+        'replies',
+      )
+      const g = await fetch(`${s.url}/unsubscribe?t=${t}`)
+      expect(g.status).toBe(200)
+      expect(await g.text()).toContain('spa-shell')
+      const p = await fetch(`${s.url}/unsubscribe?t=${t}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'List-Unsubscribe=One-Click',
+      })
+      expect(p.status).toBe(200)
+      expect(p.headers.get('content-type')).toContain('text/plain')
+      expect(p.headers.get('x-content-type-options')).toBe('nosniff')
+    } finally {
+      await s.close()
+    }
+  })
+
+  test('unsubscribe rate limit keys on the socket: spoofed IP headers do not reset it', async () => {
+    // own database: other tests here also POST from 127.0.0.1 within the same minute
+    const s = await startNodeServer(env(join(dir, 'ratelimit.db')), { webDist })
+    try {
+      const send = (i: number) =>
+        fetch(`${s.url}/unsubscribe?t=bad`, {
+          method: 'POST',
+          headers: {
+            'cf-connecting-ip': `1.0.0.${i}`,
+            'x-real-ip': `2.0.0.${i}`,
+            'x-forwarded-for': `3.0.0.${i}`,
+          },
+        })
+      for (let i = 0; i < 30; i++) expect((await send(i)).status).toBe(403)
+      expect((await send(99)).status).toBe(429)
     } finally {
       await s.close()
     }
@@ -135,7 +181,7 @@ describe('node runtime', () => {
     await expect(fetch(`${s.url}/healthz`)).rejects.toThrow()
   })
 
-  test('runs scheduled jobs 60s after start (purging old orphans) and stops on close', async () => {
+  test('runs scheduled jobs from SCHEDULER_INTERVAL_MS (purging old orphans) and stops on close', async () => {
     const p = join(dir, 'sched.db')
     const seed = new BetterSqlite3(p)
     const old = Date.now() - 49 * 3600 * 1000
@@ -159,8 +205,10 @@ describe('node runtime', () => {
     insert('a2', '00000000-0000-0000-0000-000000000002')
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] })
     try {
-      const s = await startNodeServer(env(p), { webDist })
-      await vi.advanceTimersByTimeAsync(60_000)
+      // A non-default interval counts ticks as minutes: the first tick (minute 0) runs every job,
+      // including the 15-minute purge, independent of the wall clock.
+      const s = await startNodeServer({ ...env(p), SCHEDULER_INTERVAL_MS: 1000 }, { webDist })
+      await vi.advanceTimersByTimeAsync(1000)
       await vi.waitFor(() => expect(count()).toBe(0), { interval: 20, timeout: 5000 })
       await s.close()
       insert('a3', '00000000-0000-0000-0000-000000000003')

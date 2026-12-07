@@ -20,6 +20,7 @@
     "jose": "^6.3.0",
     "kysely": "^0.29.9",
     "kysely-d1": "^0.4.0",
+    "marked": "^18.4.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
@@ -29,6 +30,8 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.15.5",
+    "selfsigned": "^5.5.0",
+    "smtp-server": "^3.21.9",
     "tsup": "^9.0.0",
     "typescript": "6.0.3",
     "vitest": "4.1.12",

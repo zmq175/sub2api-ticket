@@ -2,10 +2,11 @@
 import type { Hono } from 'hono'
 import { createApp } from '../app'
 import { createD1Db } from '../db/d1'
-import type { AppDeps } from '../deps'
+import { type AppDeps, type MailDeps, workerMailCapabilities } from '../deps'
 import { parseEnv } from '../env'
-import { runScheduledJobs } from '../jobs/scheduled'
+import { jobsForCron, runJobs, runScheduledJobs } from '../jobs/scheduled'
 import { createLogger } from '../logging/logger'
+import { connectWorker } from '../mail/socket-worker'
 import { securityHeaderValues } from '../security/headers'
 import { createR2Store } from '../storage/r2'
 
@@ -21,6 +22,17 @@ export interface WorkerEnv {
   APP_SECRET: string
   BOOTSTRAP_ADMIN_EMAILS?: string
   LOG_LEVEL?: string
+  /** Cloudflare Email `send_email` binding; its presence enables the cloudflare provider. */
+  EMAIL?: SendEmail
+}
+
+/** Workers mail plumbing: TCP sockets for SMTP, and the EMAIL binding when it is configured. */
+export function createWorkerMail(env: Pick<WorkerEnv, 'EMAIL'>): MailDeps {
+  const binding = env.EMAIL
+  return {
+    connect: connectWorker,
+    cloudflareSend: binding ? (m) => binding.send(m) : undefined,
+  }
 }
 
 /** A required binding is absent from wrangler.jsonc: a deployment error, not a request error. */
@@ -58,13 +70,20 @@ function getApp(env: WorkerEnv): { app: Hono; deps: AppDeps } {
     now: () => Date.now(),
     logger: createLogger(parsed.LOG_LEVEL),
     storage: createR2Store(env.ATTACHMENTS),
+    mailCapabilities: workerMailCapabilities(env.EMAIL != null),
+    mail: createWorkerMail(env),
+    clientIpSource: 'cf-connecting-ip',
   }
   cached = { env, app: createApp(deps), deps }
   return cached
 }
 
-function isApiPath(pathname: string): boolean {
-  return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')
+/** Requests the Hono app answers; everything else (including GET /unsubscribe) is the SPA. */
+function routesToApp(req: Request): boolean {
+  const { pathname } = new URL(req.url)
+  if (pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/')) return true
+  // RFC 8058 one-click unsubscribe (mail clients POST to the List-Unsubscribe URL).
+  return req.method === 'POST' && pathname === '/unsubscribe'
 }
 
 function logMisconfig(err: MissingBindingError): void {
@@ -73,7 +92,7 @@ function logMisconfig(err: MissingBindingError): void {
 
 export default {
   async fetch(req: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    if (isApiPath(new URL(req.url).pathname)) {
+    if (routesToApp(req)) {
       let app: Hono
       try {
         app = getApp(env).app
@@ -95,7 +114,7 @@ export default {
     for (const [k, v] of Object.entries(securityHeaderValues(origin))) out.headers.set(k, v)
     return out
   },
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext) {
     let deps: AppDeps
     try {
       deps = getApp(env).deps
@@ -104,6 +123,16 @@ export default {
       logMisconfig(err)
       return
     }
-    ctx.waitUntil(runScheduledJobs(deps))
+    // Two crons (wrangler.jsonc): the minute one coalesces and delivers mail, the 15-minute one
+    // cleans up; when both fire at :00/:15 each invocation does only its own jobs, so each stays
+    // inside D1's per-invocation query budget. An unknown cron falls back to minute scheduling.
+    // Wall time: ≤ 15 min per cron invocation; one run delivers at most 10 mails × 45 s.
+    const list = jobsForCron(controller.cron)
+    if (!list) {
+      deps.logger.warn('unknown cron trigger; running the jobs due by the minute instead', {
+        cron: controller.cron,
+      })
+    }
+    ctx.waitUntil(list ? runJobs(deps, list) : runScheduledJobs(deps, controller.scheduledTime))
   },
 }

@@ -21,7 +21,10 @@ const statusSchema = z.enum(TICKET_STATUSES)
 export const INT4_MAX = 2147483647
 const contextString = z.string().max(200).optional()
 
-export const ExchangeBody = z.object({ token: z.string().min(1).max(4096) })
+export const ExchangeBody = z.object({
+  token: z.string().min(1).max(4096),
+  lang: z.string().max(16).optional(),
+})
 
 export const CreateTicketBody = z.object({
   subject: subjectSchema,

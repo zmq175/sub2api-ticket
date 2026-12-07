@@ -11,6 +11,7 @@
       "!pnpm-lock.yaml",
       "!.superpowers",
       "!.claude",
+      "!.worktrees",
       "!docs"
     ]
   },

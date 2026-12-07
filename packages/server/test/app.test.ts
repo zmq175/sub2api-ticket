@@ -11,7 +11,7 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     const { app } = await createTestContext({ dialect: d })
     const res = await app.request('/healthz')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ ok: true, db: true, storage: true })
+    expect(await res.json()).toEqual({ ok: true, db: true, storage: true, email: 'disabled' })
     expect(res.headers.get('content-security-policy')).toContain(
       'frame-ancestors https://sub2api.test',
     )
@@ -32,7 +32,7 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     }
     const res = await createApp(broken).request('/healthz')
     expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ ok: false, db: false, storage: true })
+    expect(await res.json()).toEqual({ ok: false, db: false, storage: true, email: 'failing' })
   })
 
   test('healthz 503 when storage check fails (db still reported)', async () => {
@@ -45,7 +45,7 @@ describe.each(dialectsUnderTest())('app (%s)', (d) => {
     }
     const res = await createApp({ ...deps, storage }).request('/healthz')
     expect(res.status).toBe(503)
-    expect(await res.json()).toEqual({ ok: false, db: true, storage: false })
+    expect(await res.json()).toEqual({ ok: false, db: true, storage: false, email: 'disabled' })
     expect(logs.join('\n')).toContain('healthz storage check failed')
   })
 

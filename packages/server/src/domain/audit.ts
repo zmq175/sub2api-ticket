@@ -11,6 +11,13 @@ export type AuditAction =
   | 'ticket.update'
   | 'ticket.assign'
   | 'settings.update'
+  | 'email.settings'
+  | 'email.notifications'
+  | 'email.template.update'
+  | 'email.template.reset'
+  | 'email.test'
+  | 'email.outbox.resend'
+  | 'email.outbox.resend_failed'
 
 export interface AuditEntry {
   actorId: string | null

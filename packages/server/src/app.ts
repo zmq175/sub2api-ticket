@@ -5,10 +5,12 @@ import { sql } from 'kysely'
 import { ZodError } from 'zod'
 import { registerAuthRoutes } from './auth/routes'
 import type { AppDeps } from './deps'
+import { emailHealthState } from './domain/outbox'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
 import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
+import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
 import { registerTicketRoutes } from './routes/tickets'
 import { securityHeaders } from './security/headers'
 
@@ -22,7 +24,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
 
   app.get('/healthz', async (c) => {
     // Both checks always run so the response (and logs) show every failing dependency.
-    const [db, storage] = await Promise.all([
+    const [db, storage, email] = await Promise.all([
       sql`select 1`.execute(deps.db).then(
         () => true,
         (err) => {
@@ -37,9 +39,14 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
           return false
         },
       ),
+      // Informational only: never affects `ok` or the status code.
+      emailHealthState(deps).catch((err) => {
+        deps.logger.error('healthz email check failed', { err })
+        return 'failing' as const
+      }),
     ])
     const ok = db && storage
-    return c.json({ ok, db, storage }, ok ? 200 : 503)
+    return c.json({ ok, db, storage, email }, ok ? 200 : 503)
   })
 
   const api = new Hono()
@@ -59,9 +66,12 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
   registerAttachmentRoutes(api, deps)
+  registerEmailRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)
+  // RFC 8058 one-click target (POST only; GET /unsubscribe is the SPA page in each runtime).
+  registerOneClickUnsubscribe(app, deps)
 
   app.onError((err, c) => {
     if (err instanceof AppError) {

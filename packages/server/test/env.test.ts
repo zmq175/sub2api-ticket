@@ -67,6 +67,14 @@ describe('parseEnv', () => {
     expect(parseEnv({ ...s3, S3_FORCE_PATH_STYLE: '1' }).S3_FORCE_PATH_STYLE).toBe(true)
     expect(() => parseEnv({ ...s3, S3_FORCE_PATH_STYLE: 'maybe' })).toThrow(/S3_FORCE_PATH_STYLE/)
   })
+  test('TRUST_PROXY defaults to false; 1/true enable it', () => {
+    expect(parseEnv(base).TRUST_PROXY).toBe(false)
+    expect(parseEnv({ ...base, TRUST_PROXY: '' }).TRUST_PROXY).toBe(false)
+    expect(parseEnv({ ...base, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(true)
+    expect(parseEnv({ ...base, TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true)
+    expect(parseEnv({ ...base, TRUST_PROXY: '0' }).TRUST_PROXY).toBe(false)
+    expect(() => parseEnv({ ...base, TRUST_PROXY: 'yes' })).toThrow(/TRUST_PROXY/)
+  })
   test('unknown STORAGE_DRIVER rejected', () => {
     expect(() => parseEnv({ ...base, STORAGE_DRIVER: 'ftp' })).toThrow(/STORAGE_DRIVER/)
   })
