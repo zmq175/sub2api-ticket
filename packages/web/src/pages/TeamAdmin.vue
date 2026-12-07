@@ -56,7 +56,7 @@ const remove = (m: TeamMemberDto) => {
 
 /** The server refuses to demote, disable or remove yourself (CANNOT_MODIFY_SELF). */
 const isSelf = (m: TeamMemberDto) => !!auth.user && m.userId === auth.user.id
-const prefsOn = (m: TeamMemberDto) => NOTIFICATION_PREF_KEYS.filter((k) => m.notificationPrefs?.[k])
+const prefsOn = (m: TeamMemberDto) => NOTIFICATION_PREF_KEYS.filter((k) => m.notificationPrefs[k])
 
 onMounted(load)
 </script>

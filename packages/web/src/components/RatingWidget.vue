@@ -4,7 +4,7 @@ import { nextTick, onMounted, ref, watch } from 'vue'
 import { ApiError, api } from '../api'
 import { useErrorText } from '../format'
 
-const props = defineProps<{ ticketNumber: number; rating: TicketRatingDto | null | undefined }>()
+const props = defineProps<{ ticketNumber: number; rating: TicketRatingDto | null }>()
 /** The server already had a rating (409 ALREADY_RATED): the parent reloads the ticket. */
 const emit = defineEmits<{ stale: [] }>()
 
@@ -13,7 +13,7 @@ const STARS = [1, 2, 3, 4, 5] as const
 
 const errorText = useErrorText()
 const root = ref<HTMLElement | null>(null)
-const current = ref<TicketRatingDto | null>(props.rating ?? null)
+const current = ref<TicketRatingDto | null>(props.rating)
 const stars = ref(0)
 const comment = ref('')
 const busy = ref(false)
@@ -41,11 +41,11 @@ async function submit() {
   error.value = ''
   const text = comment.value.trim()
   try {
-    await api(`/api/tickets/${props.ticketNumber}/rating`, {
+    const r = await api<{ rating: TicketRatingDto }>(`/api/tickets/${props.ticketNumber}/rating`, {
       method: 'POST',
       body: JSON.stringify(text ? { rating: stars.value, comment: text } : { rating: stars.value }),
     })
-    current.value = { rating: stars.value, comment: text || null, at: Date.now() }
+    current.value = r.rating
   } catch (e) {
     error.value = errorText(e)
     if (e instanceof ApiError && e.code === 'ALREADY_RATED') emit('stale')

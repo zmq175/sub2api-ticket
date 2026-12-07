@@ -578,7 +578,15 @@ describe('TeamAdmin (P4)', () => {
     auth.user = null
     auth.role = 'user'
   })
-  const member = (id: string, userId: string, prefs?: Record<string, boolean>) => ({
+  // The server always sends notificationPrefs (defaults, all on, for members who never saved any).
+  const ALL_ON = {
+    newTicket: true,
+    assigned: true,
+    userReply: true,
+    replies: true,
+    slaWarning: true,
+  }
+  const member = (id: string, userId: string, prefs: Record<string, boolean> = ALL_ON) => ({
     id,
     userId,
     email: `${userId}@x.test`,
@@ -587,7 +595,7 @@ describe('TeamAdmin (P4)', () => {
     role: 'admin',
     active: true,
     pending: false,
-    ...(prefs ? { notificationPrefs: prefs } : {}),
+    notificationPrefs: prefs,
   })
 
   it('greys out the controls on your own row and shows notification preferences', async () => {

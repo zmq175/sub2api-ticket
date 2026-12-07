@@ -46,7 +46,8 @@ async function exportCsv(kind: 'daily' | 'agents') {
   }
 }
 
-const pct = (v: number | null | undefined) => (v == null ? '—' : `${Math.round(v * 10) / 10}%`)
+/** `*MetPct` is already a percentage (0–100, one decimal). */
+const pct = (v: number | null) => (v == null ? '—' : `${Math.round(v * 10) / 10}%`)
 const dailyMax = computed(() =>
   Math.max(1, ...(stats.value?.daily ?? []).flatMap((d) => [d.created, d.resolved])),
 )

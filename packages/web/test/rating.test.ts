@@ -37,7 +37,7 @@ const base = {
 type State = { status: string; rating: unknown }
 let state: State
 let fetchMock: ReturnType<typeof vi.fn>
-let ratingResponse: () => Response
+let ratingResponse: (init: RequestInit) => Response
 let reopenFails = false
 
 function stubApi() {
@@ -46,9 +46,10 @@ function stubApi() {
     if (path === '/api/tickets/7/reopen' && init.method === 'POST') {
       if (reopenFails) return json({ error: { code: 'INVALID_TRANSITION', message: 'x' } }, 409)
       state.status = 'open'
-      return json({ ...base, ...state })
+      // Contract: the requester's detail view, like GET /api/tickets/:number.
+      return json({ ticket: { ...base, ...state }, messages: [] })
     }
-    if (path === '/api/tickets/7/rating' && init.method === 'POST') return ratingResponse()
+    if (path === '/api/tickets/7/rating' && init.method === 'POST') return ratingResponse(init)
     if (path === '/api/me/notifications') return json({ replies: true })
     if (path === '/api/attachments/config')
       return json({
@@ -81,7 +82,11 @@ beforeEach(() => {
   auth.scope = null
   state = { status: 'resolved', rating: null }
   reopenFails = false
-  ratingResponse = () => json({ rating: 4, comment: 'great', at: 5 })
+  // Like the server: 200 { rating: { rating, comment (trimmed, '' → null), at } }.
+  ratingResponse = (init) => {
+    const b = JSON.parse(init.body as string) as { rating: number; comment?: string }
+    return json({ rating: { rating: b.rating, comment: b.comment?.trim() || null, at: 5 } })
+  }
   resetAttachmentConfigCache()
   stubApi()
 })

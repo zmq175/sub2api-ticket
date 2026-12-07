@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { RequesterPrefsDto } from '@sub2api-ticket/shared'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -33,8 +34,8 @@ const notifyBusy = ref(false)
 
 async function loadNotify() {
   try {
-    const r = await api<{ replies?: boolean }>('/api/me/notifications')
-    notifyReplies.value = r.replies !== false
+    const r = await api<RequesterPrefsDto>('/api/me/notifications')
+    notifyReplies.value = r.replies
     notifyReady.value = true
   } catch {
     // The toggle is optional: without it the page works as before.
