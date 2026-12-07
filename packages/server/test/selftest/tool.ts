@@ -4,6 +4,7 @@
 //   tool seed <migrations-dir> <seed.db>           seeds a new SQLite database (APP_SECRET seals)
 //   tool counts <seed.db> <report.json>            restore report rows == seed rows, none dropped
 //   tool compare <seed.db> <restored.db>           same data (links row aside), generation raised
+//   tool blobs <seed.db> <dir>                     an object in a local store for every attachment
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { RestoreReport } from '@sub2api-ticket/shared'
@@ -11,6 +12,7 @@ import { canonicalDump } from '../../src/backup/canonical'
 import { createSqliteDb } from '../../src/db/dialects'
 import { migrateNode } from '../../src/db/migrate'
 import type { Db } from '../../src/db/schema'
+import { createLocalStore } from '../../src/storage/local'
 import { dumpWithoutLinks, linkGeneration } from '../fixtures/backup-seed'
 import { seedDataset } from '../fixtures/seed-dataset'
 
@@ -29,7 +31,7 @@ async function withDb<T>(file: string, f: (db: Db) => Promise<T>): Promise<T> {
 }
 
 async function main([cmd, a, b]: string[]): Promise<void> {
-  if (!a || !b) fail('usage: tool seed|counts|compare <arg> <arg>')
+  if (!a || !b) fail('usage: tool seed|counts|compare|blobs <arg> <arg>')
   if (cmd === 'seed') {
     const secret = process.env.APP_SECRET
     if (!secret) fail('APP_SECRET is not set')
@@ -69,6 +71,13 @@ async function main([cmd, a, b]: string[]): Promise<void> {
     process.stderr.write(
       `selftest: data equals the seed; links generation ${wantGen} -> ${gotGen}\n`,
     )
+  } else if (cmd === 'blobs') {
+    const rows = await withDb(a, (db) =>
+      db.selectFrom('attachments').select(['storageKey', 'mime']).execute(),
+    )
+    if (rows.length === 0) fail('the seed has no attachments')
+    const store = createLocalStore(b)
+    for (const r of rows) await store.put(r.storageKey, new TextEncoder().encode('selftest'), r.mime)
   } else {
     fail(`unknown command ${cmd}`)
   }

@@ -12,6 +12,11 @@
 #   → restore into SQLite: the same data as the seed (links row aside, its generation raised)
 #   → a sign-in right after the import (one more user) passes; a backup with a future links
 #     generation restored twice: same generation, both imports verified (nonce)
+#   → a backup with attachments and no STORAGE_DRIVER: exit 1, D1 unchanged; --skip-attachments: ok
+#   → a (simulated: --remote mapped to --local) remote D1 holding 25,000 extra audit rows: the
+#     import is estimated above 90,000 rows written and refused (exit 1, D1 unchanged);
+#     --allow-large imports it and saves the (faked) Time Travel bookmark
+#   → in a release-bundle layout the scripts use the bundle's wrangler.jsonc without WRANGLER_CONFIG
 #   → restore.sh refusals that leave D1 unchanged (d1_migrations compared before and after):
 #     a non-empty D1 behind the command line without --force (exit 2, nothing migrated) and a D1
 #     ahead of it (exit 1); and a deployment whose migrations end before the command line's (exit 1).
@@ -80,13 +85,26 @@ users_of() { rows_of "$1" "SELECT id FROM users ORDER BY id"; }
 # runs the real wrangler, except for `d1 export` and `d1 execute --file` with
 #   TEST_WRANGLER=declined    like a declined "Ok to proceed?" prompt (wrangler 4.171 then exits 0
 #                             having done nothing; the export leaves an empty file);
-#   TEST_WRANGLER=live-write  the import, then a sign-in on the live Worker (one more user).
+#   TEST_WRANGLER=live-write  the import, then a sign-in on the live Worker (one more user);
+#   TEST_WRANGLER=remote      every --remote runs --local; `d1 time-travel info` is faked.
 mkdir -p "$work/declined/scripts" "$work/declined/bin"
 cp -R "$scripts" "$work/declined/scripts/cloudflare"
 cat >"$work/declined/bin/wrangler" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 mode=${TEST_WRANGLER:-}
+# TEST_WRANGLER=remote: a remote D1 played by the local one; Time Travel answers a fixed bookmark.
+if [ "$mode" = remote ]; then
+  if [ "${1:-} ${2:-} ${3:-}" = "d1 time-travel info" ]; then
+    echo '{"bookmark":"selftest-bookmark"}'
+    exit 0
+  fi
+  args=()
+  for a in "$@"; do
+    if [ "$a" = --remote ]; then args+=(--local); else args+=("$a"); fi
+  done
+  exec "$REAL_WRANGLER" "${args[@]}"
+fi
 if [ "$mode" = declined ] && [ "${1:-} ${2:-}" = "d1 export" ]; then
   while [ $# -gt 0 ]; do
     if [ "$1" = --output ]; then : >"$2"; fi
@@ -116,6 +134,8 @@ EOF
 chmod +x "$work/declined/bin/wrangler"
 declined() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER=declined "$@"; }
 live_write() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER=live-write "$@"; }
+remote() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER=remote D1_TARGET=--remote "$@"; }
+plain_wrangler() { PATH="$work/declined/bin:$PATH" REAL_WRANGLER="$real_wrangler" TEST_WRANGLER='' "$@"; }
 links_of() { rows_of "$1" "SELECT value_json FROM settings WHERE key = 'links'"; }
 
 step "restore.sh with another APP_SECRET: exit 4, D1 untouched"
@@ -143,6 +163,62 @@ step "restore.sh --force with a declined import over the same data: exit 1 (link
 expect_exit 1 declined bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force 2>"$work/err"
 grep -q 'email-link row is not the imported one' "$work/err" || fail "no nonce error: $(cat "$work/err")"
 
+step "restore.sh of a backup with attachments, no STORAGE_DRIVER: exit 1, D1 unchanged"
+node "$tool" blobs "$work/seed.db" "$work/blobs"
+DB_DRIVER=sqlite SQLITE_PATH="$work/seed.db" STORAGE_DRIVER=local STORAGE_DIR="$work/blobs" \
+  "${cli[@]}" backup --out "$work/att.tar.gz" --with-attachments >/dev/null
+d1 "$WRANGLER_CONFIG" "INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role,
+  status, created_at, updated_at) VALUES ('marker-u', 888888, 'm@x.com', 'm', 'user', 'active', 1, 1)" >/dev/null
+before="$(migrations_of "$WRANGLER_CONFIG") $(users_of "$WRANGLER_CONFIG")"
+expect_exit 1 bash "$scripts/restore.sh" "$work/att.tar.gz" --force 2>"$work/err"
+grep -q 'STORAGE_DRIVER is not set' "$work/err" || fail "no attachments error: $(cat "$work/err")"
+if [ "$(migrations_of "$WRANGLER_CONFIG") $(users_of "$WRANGLER_CONFIG")" != "$before" ]; then
+  fail "restore.sh changed D1 before refusing a backup with attachments"
+fi
+
+step "restore.sh --skip-attachments of the same backup"
+expect_exit 0 bash "$scripts/restore.sh" "$work/att.tar.gz" --force --skip-attachments >/dev/null
+if users_of "$WRANGLER_CONFIG" | grep -q '"marker-u"'; then fail "the --skip-attachments restore did not import"; fi
+
+step "restore.sh --force into a (simulated) remote D1 with 25,000 extra audit rows: refused, D1 unchanged"
+d1 "$WRANGLER_CONFIG" "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 25000)
+  INSERT INTO audit_logs (id, action, target_type, target_id, created_at)
+  SELECT 'bulk-' || x, 'ticket.update', 'ticket', 'x', 1 FROM n" >/dev/null
+audit_of() { rows_of "$1" "SELECT count(*) AS n FROM audit_logs"; }
+bulk=$(audit_of "$WRANGLER_CONFIG")
+before="$(migrations_of "$WRANGLER_CONFIG") $bulk"
+expect_exit 1 remote bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force 2>"$work/err"
+grep -q 'allows 100,000 rows written per day' "$work/err" || fail "no rows-written refusal: $(cat "$work/err")"
+grep -q -- '--allow-large' "$work/err" || fail "the refusal does not name --allow-large: $(cat "$work/err")"
+if [ "$(migrations_of "$WRANGLER_CONFIG") $(audit_of "$WRANGLER_CONFIG")" != "$before" ]; then
+  fail "restore.sh changed D1 before refusing a large import"
+fi
+
+step "restore.sh --force --allow-large into the (simulated) remote D1"
+mkdir -p "$work/remote-cwd"
+(
+  cd "$work/remote-cwd"
+  SUB2API_TICKET_CLI="node $root/packages/server/dist/cli.js" \
+    expect_exit 0 remote bash "$work/declined/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" --force --allow-large >/dev/null
+)
+grep -q '^selftest-bookmark$' "$work"/remote-cwd/restore-bookmark-*.txt || fail "no bookmark file"
+if [ "$(audit_of "$WRANGLER_CONFIG")" = "$bulk" ]; then
+  fail "the --allow-large import did not replace the audit rows"
+fi
+
+step "in a release-bundle layout, the scripts use the bundle's wrangler.jsonc"
+bundle="$work/bundle"
+wrangler_dir "$bundle" "$server/migrations"
+mkdir -p "$bundle/scripts" "$bundle/cli"
+cp -R "$scripts" "$bundle/scripts/cloudflare"
+ln -s "$server/dist" "$bundle/cli/dist"
+ln -s "$server/node_modules" "$bundle/cli/node_modules"
+(
+  cd "$work"
+  unset WRANGLER_CONFIG
+  expect_exit 0 plain_wrangler bash "$bundle/scripts/cloudflare/restore.sh" "$work/seed.tar.gz" >/dev/null
+)
+users_of "$bundle/wrangler.jsonc" | grep -q '"rt-u0"' || fail "the bundle's D1 was not restored"
 
 step "backup.sh"
 expect_exit 0 bash "$scripts/backup.sh" "$work/d1.tar.gz" >/dev/null

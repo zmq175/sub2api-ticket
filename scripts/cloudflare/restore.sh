@@ -2,21 +2,28 @@
 # Restores a sub2api-ticket backup into the D1 database of a Cloudflare Workers deployment.
 #
 # Usage: scripts/cloudflare/restore.sh <backup.tar.gz> [--force] [--drop-secrets]
+#                                      [--skip-attachments] [--allow-large]
 #
-#   --force         replace a database that already has users or tickets (otherwise exit 2)
-#   --drop-secrets  restore with a different APP_SECRET: the stored secrets are dropped
+#   --force             replace a database that already has users or tickets (otherwise exit 2)
+#   --drop-secrets      restore with a different APP_SECRET: the stored secrets are dropped
+#   --skip-attachments  restore without the backup's attachment files (otherwise a backup with
+#                       attachments needs STORAGE_DRIVER=s3: exit 1 before D1 is touched)
+#   --allow-large       go on although the import is estimated at more than 90,000 rows written
+#                       (D1 Free allows 100,000 a day: the import would stop half way there)
 #
 # Environment:
 #   APP_SECRET          the Worker's APP_SECRET (required)
 #   D1_DATABASE         the D1 database, binding or database name (default: DB)
-#   WRANGLER_CONFIG     the deployment's wrangler config (default: packages/server/wrangler.jsonc)
+#   WRANGLER_CONFIG     the deployment's wrangler config (default: the release bundle's
+#                       wrangler.jsonc when run from the bundle, otherwise
+#                       packages/server/wrangler.jsonc)
 #   D1_TARGET           --remote (default) or --local
 #   SUB2API_TICKET_CLI  how to run the command line, split on spaces (so no path with spaces).
 #                       Default: in the release bundle its cli/dist/cli.js (after
 #                       `npm install --omit=dev --prefix cli`), otherwise
 #                       node packages/server/dist/cli.js (a checkout, after the server build)
-#   STORAGE_DRIVER=s3 and S3_*  restore the attachments into R2 through its S3 API; without
-#                       STORAGE_DRIVER the attachments are skipped (with a warning)
+#   STORAGE_DRIVER=s3 and S3_*  restore the attachments into R2 through its S3 API; a backup
+#                       with attachments and no STORAGE_DRIVER is refused unless --skip-attachments
 # Relative paths are relative to the current directory (defaults: the repository root).
 #
 # Order of work (nothing in D1 changes before step 4):
@@ -25,6 +32,9 @@
 #   1. schema: a D1 whose newest migration is newer than the command line's is refused (exit 1:
 #      use the command line of the deployed version); a D1 without migrations is new;
 #   2. a database with users or tickets is refused without --force (exit 2); missing tables: empty;
+#      then the rows the import writes are estimated: (backup rows + rows already in D1, which are
+#      deleted) × (1 + the table's indexes), as D1 bills them. Above 90,000 with --remote: exit 1
+#      unless --allow-large (D1 Free: 100,000 rows written per day; Workers Paid, or several days);
 #   3. `wrangler d1 migrations apply` (read-only above this line), then the newest migration must
 #      be the command line's: otherwise exit 1 (deploy the same version first);
 #   4. --remote: the current D1 Time Travel bookmark is printed and saved to
@@ -40,17 +50,22 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <backup.tar.gz> [--force] [--drop-secrets]" >&2
+  echo "usage: $0 <backup.tar.gz> [--force] [--drop-secrets] [--skip-attachments] [--allow-large]" >&2
   exit 1
 }
 
 archive=''
 force=0
+large=0
+skipping=0
 drop=()
+skip=()
 for arg in "$@"; do
   case "$arg" in
     --force) force=1 ;;
     --drop-secrets) drop=(--drop-secrets) ;;
+    --skip-attachments) skip=(--skip-attachments) skipping=1 ;;
+    --allow-large) large=1 ;;
     -*) echo "error: unknown option $arg" >&2; usage ;;
     *)
       if [ -n "$archive" ]; then usage; fi
@@ -69,7 +84,6 @@ if [ -z "${APP_SECRET:-}" ]; then
 fi
 
 db=${D1_DATABASE:-DB}
-config=${WRANGLER_CONFIG:-packages/server/wrangler.jsonc}
 target=${D1_TARGET:---remote}
 case "$target" in
   --remote | --local) ;;
@@ -77,8 +91,15 @@ case "$target" in
 esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# The release bundle has its command line in cli/, two levels above this script.
-bundled=$(cd "$here/../.." && pwd)/cli
+# The release bundle has its command line in cli/ and its wrangler.jsonc two levels above this
+# script (a checkout has neither cli/dist/cli.js there).
+bundle=$(cd "$here/../.." && pwd)
+bundled=$bundle/cli
+if [ -f "$bundled/dist/cli.js" ] && [ -f "$bundle/wrangler.jsonc" ]; then
+  config=${WRANGLER_CONFIG:-$bundle/wrangler.jsonc}
+else
+  config=${WRANGLER_CONFIG:-packages/server/wrangler.jsonc}
+fi
 if [ -n "${SUB2API_TICKET_CLI:-}" ]; then
   read -r -a cli <<<"$SUB2API_TICKET_CLI"
 elif [ -f "$bundled/dist/cli.js" ]; then
@@ -118,6 +139,59 @@ d1_value() {
   local out
   out=$("${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --json --command "$1")
   json_field "0.results.0.$2" <<<"$out"
+}
+
+# d1_json <sql>: the JSON output of one query.
+d1_json() {
+  "${wrangler[@]}" d1 execute "$db" "$target" --config "$config" --json --command "$1"
+}
+
+# json_field_keys <path> < json: the keys of the object at a dot path, one per line.
+json_field_keys() {
+  node -e '
+    let s = ""
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      let v = JSON.parse(s)
+      for (const k of process.argv[1].split(".")) v = v == null ? undefined : v[k]
+      if (typeof v !== "object" || v === null) process.exit(1)
+      for (const k of Object.keys(v)) if (/^[a-z_]+$/.test(k)) console.log(k)
+    })' "$1"
+}
+
+# json_names < d1 json: the `name` column of every result row, one per line.
+json_names() {
+  node -e '
+    let s = ""
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      for (const r of JSON.parse(s)[0].results) if (/^[a-z_]+$/.test(r.name)) console.log(r.name)
+    })'
+}
+
+# json_first_row < d1 json: the first result row as JSON.
+json_first_row() {
+  node -e '
+    let s = ""
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      process.stdout.write(JSON.stringify(JSON.parse(s)[0].results[0] ?? {}))
+    })'
+}
+
+# Above this many estimated rows written, a --remote import needs --allow-large (D1 Free: 100,000
+# rows written per day, less what the live site writes meanwhile).
+ROWS_WRITTEN_MAX=90000
+
+# rows_written_estimate <report json> <existing counts json>: sum over the tables the import empties
+# and fills of (backup rows + existing rows) × (1 + indexes).
+rows_written_estimate() {
+  node -e '
+    const report = JSON.parse(process.argv[1])
+    const existing = JSON.parse(process.argv[2])
+    let n = 0
+    for (const [t, idx] of Object.entries(report.indexes)) {
+      const rows = (report.tables[t]?.rows ?? 0) + Number(existing[t] ?? 0)
+      n += rows * (1 + idx)
+    }
+    process.stdout.write(String(n))' "$1" "$2"
 }
 
 # has_tables <name>...: whether all these tables exist (a new D1 has none of them). A failed
@@ -166,6 +240,12 @@ echo "== 0. checking the backup and APP_SECRET" >&2
 report=$("${cli[@]}" restore "$archive" --check ${drop[@]+"${drop[@]}"})
 expected=$(json_field targetMigration <<<"$report")
 want_rows=$(($(json_field tables.users.rows <<<"$report") + $(json_field tables.tickets.rows <<<"$report")))
+attachments=$(json_field attachments.missing <<<"$report")
+if [ "$attachments" != 0 ] && [ -z "${STORAGE_DRIVER:-}" ] && [ "$skipping" != 1 ]; then
+  echo "error: the backup holds $attachments attachments, but STORAGE_DRIVER is not set." >&2
+  echo "Set STORAGE_DRIVER=s3 and S3_* (R2 through its S3 API) to restore them, or add --skip-attachments to restore without them. Nothing was changed." >&2
+  exit 1
+fi
 
 echo "== 1. checking the D1 schema ($db $target)" >&2
 latest=$(newest_migration)
@@ -183,6 +263,30 @@ rows=$(row_count)
 if [ "$rows" != 0 ] && [ "$force" != 1 ]; then
   echo "error: the D1 database already has $rows users and tickets; add --force to replace everything in it. Nothing was changed." >&2
   exit 2
+fi
+
+echo "== 2b. estimating the rows written by the import" >&2
+# Rows already in the tables the import empties: each delete is a row written too. (Table names
+# come from the report and are checked against [a-z_]+ before they go into SQL.)
+list=$(json_field_keys indexes <<<"$report" | sed "s/.*/'&'/" | paste -sd, -)
+out=$(d1_json "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ($list)") ||
+  { echo "error: could not read the D1 database $db ($target)" >&2; exit 1; }
+counts=$(json_names <<<"$out" | sed 's/.*/(SELECT count(*) FROM "&") AS "&"/' | paste -sd, -)
+existing='{}'
+if [ -n "$counts" ]; then
+  out=$(d1_json "SELECT $counts") ||
+    { echo "error: could not read the D1 database $db ($target)" >&2; exit 1; }
+  existing=$(json_first_row <<<"$out")
+fi
+estimate=$(rows_written_estimate "$report" "$existing")
+echo "about $estimate rows written (D1 bills each written row once per index as well)" >&2
+if [ "$estimate" -gt "$ROWS_WRITTEN_MAX" ]; then
+  if [ "$target" = --remote ] && [ "$large" != 1 ]; then
+    echo "error: this import would write about $estimate rows. The Cloudflare Workers Free plan allows 100,000 rows written per day, and D1 refuses every write (the import and the live site alike) once they are used up, which would leave the database half imported." >&2
+    echo "On Workers Paid, or if you accept that risk, add --allow-large. Nothing was changed." >&2
+    exit 1
+  fi
+  echo "warning: more than $ROWS_WRITTEN_MAX rows written; on the Workers Free plan (100,000 a day) the import can stop half way." >&2
 fi
 
 echo "== 3. applying the D1 migrations" >&2
@@ -223,7 +327,7 @@ import_failed() {
 
 echo "== 5. importing" >&2
 sql="$work/restore.sql"
-"${cli[@]}" restore "$archive" --to-d1-sql "$sql" ${drop[@]+"${drop[@]}"}
+"${cli[@]}" restore "$archive" --to-d1-sql "$sql" ${drop[@]+"${drop[@]}"} ${skip[@]+"${skip[@]}"}
 # Every --to-d1-sql run writes a `links` row with a fresh nonce (ruling T6-3): finding exactly that
 # nonce in D1 afterwards proves the import ran. (The generation, max(backup's + 1, now), can repeat.)
 nonce=$(grep -o "^INSERT INTO \"settings\" .* VALUES ('links', '{[^']*\"nonce\":\"[0-9a-f-]*\"" "$sql" |

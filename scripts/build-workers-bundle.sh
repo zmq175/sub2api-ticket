@@ -137,7 +137,7 @@ const header = [
   '// The Worker is prebuilt (worker/index.js, no_bundle). Set vars and bindings, then run',
   '// `wrangler d1 migrations apply DB --remote && wrangler deploy` in this directory.',
   '// Backup / restore: `npm install --omit=dev --prefix cli` once, then',
-  '// `WRANGLER_CONFIG=wrangler.jsonc scripts/cloudflare/backup.sh` (or restore.sh) in this directory.',
+  '// `scripts/cloudflare/backup.sh` (or restore.sh) in this directory: they use this file.',
   '',
 ].join('\n')
 fs.writeFileSync(path.join(stage, 'wrangler.jsonc'), `${header}${JSON.stringify(config, null, 2)}\n`)

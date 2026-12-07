@@ -8,7 +8,9 @@
 # Environment:
 #   APP_SECRET          the Worker's APP_SECRET (required)
 #   D1_DATABASE         the D1 database, binding or database name (default: DB)
-#   WRANGLER_CONFIG     the deployment's wrangler config (default: packages/server/wrangler.jsonc)
+#   WRANGLER_CONFIG     the deployment's wrangler config (default: the release bundle's
+#                       wrangler.jsonc when run from the bundle, otherwise
+#                       packages/server/wrangler.jsonc)
 #   D1_TARGET           --remote (default) or --local
 #   SUB2API_TICKET_CLI  how to run the command line, split on spaces (so no path with spaces).
 #                       Default: in the release bundle its cli/dist/cli.js (after
@@ -44,7 +46,6 @@ if [ -z "${APP_SECRET:-}" ]; then
 fi
 
 db=${D1_DATABASE:-DB}
-config=${WRANGLER_CONFIG:-packages/server/wrangler.jsonc}
 target=${D1_TARGET:---remote}
 case "$target" in
   --remote | --local) ;;
@@ -52,8 +53,15 @@ case "$target" in
 esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# The release bundle has its command line in cli/, two levels above this script.
-bundled=$(cd "$here/../.." && pwd)/cli
+# The release bundle has its command line in cli/ and its wrangler.jsonc two levels above this
+# script (a checkout has neither cli/dist/cli.js there).
+bundle=$(cd "$here/../.." && pwd)
+bundled=$bundle/cli
+if [ -f "$bundled/dist/cli.js" ] && [ -f "$bundle/wrangler.jsonc" ]; then
+  config=${WRANGLER_CONFIG:-$bundle/wrangler.jsonc}
+else
+  config=${WRANGLER_CONFIG:-packages/server/wrangler.jsonc}
+fi
 if [ -n "${SUB2API_TICKET_CLI:-}" ]; then
   read -r -a cli <<<"$SUB2API_TICKET_CLI"
 elif [ -f "$bundled/dist/cli.js" ]; then
