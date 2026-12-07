@@ -37,7 +37,7 @@ import { atomic } from '../db/atomic'
 import { migrateNode, migrationFiles } from '../db/migrate'
 import { migrationsDir } from '../db/migrations-dir'
 import type { Database, Db } from '../db/schema'
-import { linkGenerationOf } from '../domain/links'
+import { linkGenerationOf, nextLinkGeneration } from '../domain/links'
 import { LINKS_KEY } from '../domain/settings-keys'
 import { type BlobStore, isAttachmentKey } from '../storage/types'
 import { writeD1Sql } from './d1-sql'
@@ -574,9 +574,11 @@ async function fixTicketCounter(db: Db): Promise<void> {
 
 /**
  * Ruling T6-3: a restored `links` row is older than links issued (and maybe revoked) since the
- * backup, which would verify again. Raise the generation to max(restored + 1, now) so every
- * outstanding mail code, link session and link-signed URL stops verifying. Runs on staging, so
- * both the target copy and the D1 SQL file (computed at export time) carry the new value.
+ * backup, which would verify again. Store a new generation from `nextLinkGeneration` (the same rule
+ * as an admin's "revoke links": max(restored + 1, now); now + REPAIR_MARGIN_MS when the restored
+ * row is unreadable) with a fresh nonce, so every outstanding mail code, link session and signed
+ * attachment URL stops verifying. Runs on staging, so both the target copy and the D1 SQL file
+ * (computed at export time) carry it.
  */
 async function bumpLinkGeneration(db: Db, now: number): Promise<number> {
   const row = await db
@@ -588,15 +590,12 @@ async function bumpLinkGeneration(db: Db, now: number): Promise<number> {
   try {
     stored = row ? JSON.parse(row.valueJson) : undefined
   } catch {
-    stored = undefined
+    // Unknown, not 0: linkGenerationOf(null) is null and takes the repair margin.
+    stored = null
   }
-  const generation = Math.max(linkGenerationOf(stored) + 1, now)
-  // T6-3: this branch stores `links = { generation }`. Task 6 (main) changes the row to
-  // `{ generation, nonce }` with a fresh nonce; on merge, write that shape here (new random nonce).
-  const valueJson = JSON.stringify({
-    ...(stored && typeof stored === 'object' ? stored : {}),
-    generation,
-  })
+  const generation = nextLinkGeneration(linkGenerationOf(stored), now)
+  // Exactly the shape revokeLinks writes; nothing of the restored row is kept.
+  const valueJson = JSON.stringify({ generation, nonce: crypto.randomUUID() })
   await db
     .insertInto('settings')
     .values({ key: LINKS_KEY, valueJson, updatedAt: now })

@@ -79,7 +79,18 @@ const MAX_ATTEMPTS = 5
  * outpaces it during a burst of revocations, and clocks drift), so the new one is the clock plus
  * this margin rather than the clock itself.
  */
-const REPAIR_MARGIN_MS = 3_600_000
+export const REPAIR_MARGIN_MS = 3_600_000
+
+/**
+ * The generation that revokes everything issued under `prev`: `max(prev + 1, now)`, or
+ * `now + REPAIR_MARGIN_MS` when `prev` is unknown (an unreadable row), never above
+ * `Number.MAX_SAFE_INTEGER - 1`. Shared by `revokeLinks` and the restore command (ruling T6-3), so
+ * the two cannot drift apart.
+ */
+export function nextLinkGeneration(prev: number | null, now: number): number {
+  const next = prev === null ? now + REPAIR_MARGIN_MS : Math.max(prev + 1, now)
+  return Math.min(next, Number.MAX_SAFE_INTEGER - 1)
+}
 
 /**
  * Raises the generation and audits `links.revoke { generation }`. Normally the new generation is
@@ -113,9 +124,7 @@ export async function revokeLinks(
     }
     await hooks.afterRead?.()
     const now = deps.now()
-    const prev = linkGenerationOf(current)
-    const next = prev === null ? now + REPAIR_MARGIN_MS : Math.max(prev + 1, now)
-    const generation = Math.min(next, Number.MAX_SAFE_INTEGER - 1)
+    const generation = nextLinkGeneration(linkGenerationOf(current), now)
     const valueJson = JSON.stringify({ generation, nonce: crypto.randomUUID() })
     const write = row
       ? db

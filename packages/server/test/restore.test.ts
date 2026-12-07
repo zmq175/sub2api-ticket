@@ -16,6 +16,7 @@ import { tarEntry } from '../src/backup/tar'
 import { backupToFile } from '../src/cli/backup'
 import { RestoreError, type RestoreOptions, restoreArchive } from '../src/cli/restore'
 import type { Db, Dialect } from '../src/db/schema'
+import { nextLinkGeneration, REPAIR_MARGIN_MS } from '../src/domain/links'
 import { emailHealthState } from '../src/domain/outbox'
 import { openSecret, sealSecret } from '../src/security/secret-box'
 import { createMemoryStore } from '../src/storage/memory'
@@ -888,11 +889,12 @@ describe('restore (sqlite)', () => {
 
 describe('fix round 1', () => {
   /** The base archive with `links = { generation }` set in its settings. */
-  async function withLinks(generation: number): Promise<string> {
+  async function withLinks(value: number | string): Promise<string> {
+    const valueJson = typeof value === 'number' ? JSON.stringify({ generation: value }) : value
     return rewriteArchive(await base(), join(newDir(), 'links.tar.gz'), (es) => {
       const name = 'tables/settings/00001.jsonl'
       const rows = jsonlRows(es.find((e) => e.name === name) as Entry)
-      const links = { key: 'links', updated_at: T, value_json: JSON.stringify({ generation }) }
+      const links = { key: 'links', updated_at: T, value_json: valueJson }
       const next = [...rows, links].sort((a, b) => String(a.key).localeCompare(String(b.key)))
       return es.map((e) => {
         if (e.name === name) return jsonlEntry(name, next)
@@ -925,6 +927,47 @@ describe('fix round 1', () => {
     const target3 = await freshDb('sqlite')
     await restoreWith(await base(), { target: { db: target3, dialect: 'sqlite' } }).run
     expect(await linkGeneration(target3)).toBeGreaterThanOrEqual(start)
+  })
+
+  async function linksRow(db: Db): Promise<Record<string, unknown>> {
+    const row = await db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'links')
+      .executeTakeFirstOrThrow()
+    return JSON.parse(row.valueJson) as Record<string, unknown>
+  }
+
+  test('T6-3: an unreadable restored links row gets now + REPAIR_MARGIN_MS', async () => {
+    const start = Date.now()
+    const target = await freshDb('sqlite')
+    await restoreWith(await withLinks('{not json'), { target: { db: target, dialect: 'sqlite' } })
+      .run
+    const g = (await linkGeneration(target)) as number
+    expect(g).toBeGreaterThanOrEqual(start + REPAIR_MARGIN_MS)
+    expect(g).toBeLessThanOrEqual(Date.now() + REPAIR_MARGIN_MS)
+  })
+
+  test('T6-3: a restored generation at the ceiling is clamped, never wrapped', async () => {
+    const top = Number.MAX_SAFE_INTEGER - 1
+    const target = await freshDb('sqlite')
+    await restoreWith(await withLinks(top), { target: { db: target, dialect: 'sqlite' } }).run
+    expect(await linkGeneration(target)).toBe(top)
+    expect(nextLinkGeneration(top, Date.now())).toBe(top)
+    expect(nextLinkGeneration(null, top)).toBe(top)
+  })
+
+  test('T6-3: the stored row is exactly { generation, nonce } with a new nonce', async () => {
+    const backupNonce = '0190b000-0000-7000-8000-00000000abcd'
+    const target = await freshDb('sqlite')
+    await restoreWith(
+      await withLinks(JSON.stringify({ generation: 3, nonce: backupNonce, extra: 1 })),
+      { target: { db: target, dialect: 'sqlite' } },
+    ).run
+    const row = await linksRow(target)
+    expect(Object.keys(row).sort()).toEqual(['generation', 'nonce'])
+    expect(row.nonce).toMatch(/^[0-9a-f-]{36}$/)
+    expect(row.nonce).not.toBe(backupNonce)
   })
 
   test('T6-3: the D1 SQL file carries a generation computed at export time', async () => {
