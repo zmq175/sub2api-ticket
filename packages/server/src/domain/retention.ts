@@ -26,6 +26,13 @@ export const RETENTION_BATCH_D1 = 50
 /** Files purged per run: on D1 each is an R2 call inside a 50-subrequest Free invocation. */
 const ATTACHMENTS_PER_RUN_D1 = 10
 const ATTACHMENTS_PER_RUN_NODE = 100
+/**
+ * Unpurged old files read per run, from a cursor kept in settings (`retention.cursor`). Old files
+ * of tickets that never close (auto-close off) are read once per pass over the range, not on
+ * every run: on D1 a run reads at most about 2 × 200 rows (files and their tickets).
+ */
+export const ATTACHMENT_SCAN_D1 = 200
+export const ATTACHMENT_SCAN_NODE = 2000
 
 /**
  * Budget for one `purgeRetention` run on D1 (part of the 5-minute cron's ≤ 38). Measured: 4 at
@@ -35,6 +42,9 @@ const ATTACHMENTS_PER_RUN_NODE = 100
 export const EXPECTED_RETENTION_D1_QUERIES = 6
 
 const DAY_MS = 86_400_000
+
+/** Where the closed-file scan goes on, `{ after: created_at | null }` (owner: this module). */
+export const RETENTION_CURSOR_KEY = 'retention.cursor'
 
 /** Stored value (from `readSettingsJson`), field by field over the defaults. */
 export function retentionSettingsFrom(stored: unknown): RetentionSettings {
@@ -162,30 +172,40 @@ export function retentionDeletes(
 }
 
 /**
- * Unpurged files of tickets closed before `cutoff`, oldest upload first. Driven by the partial
- * index `attachments_unpurged_created_idx (created_at) WHERE purged_at IS NULL` (0006): a file
- * of a ticket closed before the cutoff was uploaded before it too, so the range reads only
- * unpurged files older than the cutoff (the candidates, plus old files of tickets still open or
- * closed recently) and never the purged history; tickets are looked up by primary key. Driving
- * from tickets instead would read every ticket ever closed before the cutoff on each run.
+ * One window of the closed-file scan: up to `scan` unpurged files older than `cutoff` (and newer
+ * than the cursor `after`), oldest upload first, each with its ticket's status. Driven by the
+ * partial index `attachments_unpurged_created_idx (created_at) WHERE purged_at IS NULL` (0006):
+ * the purged history is never read, tickets are looked up by primary key, and the LIMIT bounds
+ * the rows read per run (about 2 × `scan`) however many old files belong to tickets that never
+ * close (auto-close off). The caller picks the files of tickets closed before the cutoff.
  */
-export function closedAttachmentsQuery(db: Db, cutoff: number, limit: number): CompiledQuery {
-  return db
+export function closedAttachmentsQuery(
+  db: Db,
+  cutoff: number,
+  after: number | null,
+  scan: number,
+): CompiledQuery {
+  let q = db
     .selectFrom('attachments')
-    .innerJoin('tickets', 'tickets.id', 'attachments.ticketId')
-    .select(['attachments.id as id', 'attachments.storageKey as storageKey'])
+    .leftJoin('tickets', 'tickets.id', 'attachments.ticketId')
+    .select([
+      'attachments.id as id',
+      'attachments.storageKey as storageKey',
+      'attachments.createdAt as createdAt',
+      'tickets.status as status',
+      'tickets.closedAt as closedAt',
+    ])
     .where('attachments.purgedAt', 'is', null)
     .where('attachments.createdAt', '<', cutoff)
-    .where('tickets.status', '=', 'closed')
-    .where('tickets.closedAt', '<', cutoff)
-    .orderBy('attachments.createdAt')
-    .limit(limit)
-    .compile()
+  if (after !== null) q = q.where('attachments.createdAt', '>', after)
+  return q.orderBy('attachments.createdAt').limit(scan).compile()
 }
 
 export interface RetentionHooks {
   /** Test seam: runs after the attachment select, before any file is deleted. */
   afterSelect?: () => Promise<unknown>
+  /** Test seam: files scanned per run (default ATTACHMENT_SCAN_D1 / ATTACHMENT_SCAN_NODE). */
+  attachmentScan?: number
 }
 
 /**
@@ -205,7 +225,8 @@ export async function purgeRetention(
 ): Promise<RetentionResult> {
   const { db } = deps
   const out: RetentionResult = { events: 0, outbox: 0, audit: 0, attachments: 0, storageDown: 0 }
-  const s = await getRetentionSettings(deps)
+  const stored = await readSettingsJson(db, [RETENTION_KEY, RETENTION_CURSOR_KEY])
+  const s = retentionSettingsFrom(stored.get(RETENTION_KEY))
   const now = deps.now()
 
   const batch = deps.dialect === 'd1' ? RETENTION_BATCH_D1 : RETENTION_BATCH
@@ -230,6 +251,7 @@ export async function purgeRetention(
     out.attachments = await purgeClosedAttachments(
       deps,
       now - s.closedAttachmentDays * DAY_MS,
+      cursorFrom(stored.get(RETENTION_CURSOR_KEY)),
       now,
       hooks,
     )
@@ -237,23 +259,83 @@ export async function purgeRetention(
   return out
 }
 
-/** Two D1 queries: select, then one batch marking what was deleted. Returns the files deleted. */
+/** `{ after }` as stored; null (start from the oldest file) when missing or unreadable. */
+function cursorFrom(stored: unknown): number | null {
+  const after = (stored as { after?: unknown } | null)?.after
+  return typeof after === 'number' && Number.isSafeInteger(after) ? after : null
+}
+
+interface ScannedFile {
+  id: string
+  storageKey: string
+  createdAt: number
+  status: string | null
+  closedAt: number | null
+}
+
+/**
+ * Where the next run's window starts (files with `created_at` above it), from this run's window:
+ * - the purge limit was reached: just before the first match left over;
+ * - a full window: before its last upload time, so files sharing it are read again rather than
+ *   skipped (unless the whole window shares one time: then past it, so the scan always advances);
+ * - the end of the range: from the start again (tickets close later; old files of open ones are
+ *   read once per pass);
+ * - and never past a file whose delete failed, so the next run retries it.
+ */
+function nextCursor(
+  window: ScannedFile[],
+  scan: number,
+  leftover: ScannedFile | undefined,
+  failed: ScannedFile[],
+): number | null {
+  let next: number | null
+  const first = window[0]
+  const last = window.at(-1)
+  if (leftover) next = leftover.createdAt - 1
+  else if (!first || !last || window.length < scan) next = null
+  else next = first.createdAt === last.createdAt ? last.createdAt : last.createdAt - 1
+  for (const f of failed) next = next === null ? null : Math.min(next, f.createdAt - 1)
+  return next
+}
+
+/**
+ * Two D1 queries: the window select, then one batch marking what was deleted and storing the
+ * cursor. Returns the files deleted.
+ */
 async function purgeClosedAttachments(
   deps: AppDeps,
   cutoff: number,
+  after: number | null,
   now: number,
   hooks: RetentionHooks,
 ): Promise<number> {
   const { db } = deps
-  const limit = deps.dialect === 'd1' ? ATTACHMENTS_PER_RUN_D1 : ATTACHMENTS_PER_RUN_NODE
-  const { rows } = await db.executeQuery<{ id: string; storageKey: string }>(
-    closedAttachmentsQuery(db, cutoff, limit),
+  const d1 = deps.dialect === 'd1'
+  const limit = d1 ? ATTACHMENTS_PER_RUN_D1 : ATTACHMENTS_PER_RUN_NODE
+  const scan = hooks.attachmentScan ?? (d1 ? ATTACHMENT_SCAN_D1 : ATTACHMENT_SCAN_NODE)
+  const { rows: window } = await db.executeQuery<ScannedFile>(
+    closedAttachmentsQuery(db, cutoff, after, scan),
   )
-  if (rows.length === 0) return 0
+  const matches = window.filter(
+    (f) => f.status === 'closed' && f.closedAt !== null && f.closedAt < cutoff,
+  )
+  const rows = matches.slice(0, limit)
+  const cursor = (failed: ScannedFile[]) =>
+    settingWriteQuery(
+      db,
+      RETENTION_CURSOR_KEY,
+      { after: nextCursor(window, scan, matches[limit], failed) },
+      now,
+    )
+  if (rows.length === 0) {
+    if (after !== null || window.length >= scan) await db.executeQuery(cursor([]))
+    return 0
+  }
   await hooks.afterSelect?.()
 
   const removed: string[] = []
   const foreign: string[] = []
+  const failed: ScannedFile[] = []
   for (const part of chunks(rows, 10)) {
     await Promise.all(
       part.map(async (r) => {
@@ -271,6 +353,7 @@ async function purgeClosedAttachments(
           removed.push(r.id)
         } catch (err) {
           // Left unmarked: the next run tries again.
+          failed.push(r)
           deps.logger.warn('retention: attachment delete failed', { err, storageKey: r.storageKey })
         }
       }),
@@ -288,6 +371,7 @@ async function purgeClosedAttachments(
   const marked = await atomic(db, deps.dialect, [
     ...removedParts.map(markQuery),
     ...chunks(foreign).map(markQuery),
+    cursor(failed),
   ])
   // Counted from what the marks changed (a concurrent run may have marked some already).
   return marked.slice(0, removedParts.length).reduce((n, x) => n + x, 0)

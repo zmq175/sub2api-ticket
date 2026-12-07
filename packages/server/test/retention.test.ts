@@ -7,6 +7,7 @@ import {
   purgeRetention,
   putRetentionSettings,
   RETENTION_BATCH,
+  RETENTION_CURSOR_KEY,
   retentionDeletes,
 } from '../src/domain/retention'
 import { uuidv7 } from '../src/ids'
@@ -445,6 +446,75 @@ describe.each(dialectsUnderTest())('data retention (%s)', (d) => {
     expect((await row()).purgedAt).not.toBeNull()
   })
 
+  test('the closed-file scan reads a bounded window per run from a stored cursor: old files of open tickets do not stop it', async () => {
+    const c = await setup()
+    // three old images on tickets that never close (auto-close off), then one on a closed ticket
+    const open: Awaited<ReturnType<typeof c.ticketWithImage>>[] = []
+    for (let i = 0; i < 3; i++) {
+      open.push(await c.ticketWithImage())
+      c.advance(1000)
+    }
+    const closed = await c.ticketWithImage()
+    await c.close(closed.number)
+    c.advance(31 * DAY)
+    await c.setRetention({ outboxDays: 90, auditDays: 0, closedAttachmentDays: 30 })
+    const run = () => purgeRetention(c.deps, { attachmentScan: 2 })
+    const cursor = async () => {
+      const row = await c.db
+        .selectFrom('settings')
+        .select('valueJson')
+        .where('key', '=', RETENTION_CURSOR_KEY)
+        .executeTakeFirst()
+      return row ? (JSON.parse(row.valueJson) as { after: number | null }).after : undefined
+    }
+    // window 1: open[0], open[1]; window 2: open[1] (again: just before the window's last time),
+    // open[2]; window 3: open[2], closed → purged
+    expect(await run()).toMatchObject({ attachments: 0 })
+    expect(await cursor()).toBe(open[1]?.att.createdAt - 1)
+    expect(await run()).toMatchObject({ attachments: 0 })
+    expect(await cursor()).toBe(open[2]?.att.createdAt - 1)
+    expect(await run()).toMatchObject({ attachments: 1 })
+    expect(c.s.deletes).toEqual([closed.att.storageKey])
+    // the end of the range: the next pass starts from the oldest file again
+    expect(await run()).toMatchObject({ attachments: 0 })
+    expect(await cursor()).toBeNull()
+    const unpurged = await c.db
+      .selectFrom('attachments')
+      .select('id')
+      .where('purgedAt', 'is', null)
+      .execute()
+    expect(unpurged.map((r) => r.id).sort()).toEqual(open.map((t) => t.att.id).sort())
+  })
+
+  test('the closed-file scan never moves past a file whose delete failed', async () => {
+    const c = await setup()
+    const first = await c.ticketWithImage()
+    await c.close(first.number)
+    c.advance(1000)
+    const second = await c.ticketWithImage()
+    await c.close(second.number)
+    c.advance(1000)
+    const third = await c.ticketWithImage()
+    c.advance(31 * DAY)
+    await c.setRetention({ outboxDays: 90, auditDays: 0, closedAttachmentDays: 30 })
+    const del = c.s.store.delete
+    c.s.store.delete = async (key) => {
+      if (key === first.att.storageKey) throw new Error('delete failed')
+      return del(key)
+    }
+    // a full window of two: the second file is purged, the first is kept for the next run
+    expect(await purgeRetention(c.deps, { attachmentScan: 2 })).toMatchObject({ attachments: 1 })
+    c.s.store.delete = del
+    expect(await purgeRetention(c.deps, { attachmentScan: 2 })).toMatchObject({ attachments: 1 })
+    expect(c.s.deletes).toEqual([second.att.storageKey, first.att.storageKey])
+    const left = await c.db
+      .selectFrom('attachments')
+      .select('id')
+      .where('purgedAt', 'is', null)
+      .execute()
+    expect(left.map((r) => r.id)).toEqual([third.att.id])
+  })
+
   test('orphan purge skips when storage.check throws', async () => {
     const c = await setup()
     const id = uuidv7()
@@ -584,7 +654,8 @@ describe('retention query plans (sqlite)', () => {
     const s = { outboxDays: 7, auditDays: 30, closedAttachmentDays: 30 }
     const queries = [
       ...retentionDeletes(c.db, s, now).map((d) => [d.kind, d.query] as const),
-      ['attachments', closedAttachmentsQuery(c.db, now - 30 * DAY, 10)] as const,
+      ['attachments', closedAttachmentsQuery(c.db, now - 30 * DAY, null, 200)] as const,
+      ['attachmentsAfter', closedAttachmentsQuery(c.db, now - 30 * DAY, now - 60 * DAY, 200)] as const,
     ]
     const plans: Record<string, string[]> = {}
     for (const [name, q] of queries) {
@@ -610,6 +681,9 @@ describe('retention query plans (sqlite)', () => {
     )
     expect(plans.attachments).toContain(
       'SEARCH attachments USING INDEX attachments_unpurged_created_idx (created_at<?)',
+    )
+    expect(plans.attachmentsAfter).toContain(
+      'SEARCH attachments USING INDEX attachments_unpurged_created_idx (created_at>? AND created_at<?)',
     )
   })
 })

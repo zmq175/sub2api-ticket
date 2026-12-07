@@ -2,7 +2,11 @@ import { env } from 'cloudflare:workers'
 import { expect, test } from 'vitest'
 import { createD1Db } from '../../src/db/d1'
 import type { AppDeps } from '../../src/deps'
-import { EXPECTED_RETENTION_D1_QUERIES, purgeRetention } from '../../src/domain/retention'
+import {
+  ATTACHMENT_SCAN_D1,
+  EXPECTED_RETENTION_D1_QUERIES,
+  purgeRetention,
+} from '../../src/domain/retention'
 import { parseEnv } from '../../src/env'
 import { createLogger } from '../../src/logging/logger'
 import { createR2Store } from '../../src/storage/r2'
@@ -14,9 +18,11 @@ const DAY = 86_400_000
  * D1 Free counts rows read per day (5 M): an hourly run over a large, mostly unexpired history must
  * read about what it deletes, not the tables. Seeded: 2000 recent rows in each of the outbox,
  * events and audit tables, 1000 closed tickets whose files were purged long ago, 500 open tickets
- * with recent files; expired: 3 + 3 + 3 rows and 2 files.
+ * with recent files and 1000 old files (tickets that never close: auto-close off); expired:
+ * 3 + 3 + 3 rows and 2 files. The closed-file scan reads one window (ATTACHMENT_SCAN_D1 files and
+ * their tickets), not every old file.
  */
-const ROWS_READ_MAX = 100
+const ROWS_READ_MAX = 2 * ATTACHMENT_SCAN_D1 + 100
 
 test('a retention run over mostly unexpired data reads only the expired candidates (meta.rows_read)', async () => {
   const now = Date.now()
@@ -59,6 +65,13 @@ test('a retention run over mostly unexpired data reads only the expired candidat
        SELECT printf('0190e001-0000-7000-8000-%012d', x), 'rr-u', 'rr-t-' || x,
          printf('att/2026/01/0190e001-0000-7000-8000-%012d', x), 'image/png', 1, ? FROM n`,
     ).bind(old - DAY),
+    // 1000 old files of open tickets, uploaded after the expired ones (auto-close off: they stay)
+    env.DB.prepare(
+      `${range(1000)} INSERT INTO attachments (id, uploader_id, ticket_id, storage_key, mime, size,
+         created_at)
+       SELECT printf('0190e002-0000-7000-8000-%012d', x), 'rr-u', 'rr-t-' || (1001 + x % 500),
+         printf('att/2026/01/0190e002-0000-7000-8000-%012d', x), 'image/png', 1, ? + x FROM n`,
+    ).bind(old),
     env.DB.prepare(
       `${range(2003)} INSERT INTO email_outbox (id, kind, to_email, locale, subject, text_body,
          html_body, headers_json, status, created_at, updated_at)
@@ -95,9 +108,15 @@ test('a retention run over mostly unexpired data reads only the expired candidat
     const r = await purgeRetention(deps)
     expect(r).toEqual({ events: 3, outbox: 3, audit: 3, attachments: 2, storageDown: 0 })
     expect(counted.count()).toBeLessThanOrEqual(EXPECTED_RETENTION_D1_QUERIES)
-    // about 10 k rows in the four tables; the run reads a few dozen
+    // about 11 k rows in the four tables; the run reads one window of files and a few dozen more
     expect(counted.rowsRead()).toBeLessThanOrEqual(ROWS_READ_MAX)
+    // the next run goes on after the window: still one window of rows read
+    const before = counted.rowsRead()
+    expect(await purgeRetention(deps)).toMatchObject({ attachments: 0 })
+    expect(counted.rowsRead() - before).toBeLessThanOrEqual(ROWS_READ_MAX)
   } finally {
-    await env.DB.prepare("DELETE FROM settings WHERE key = 'retention'").run()
+    await env.DB.prepare(
+      "DELETE FROM settings WHERE key IN ('retention', 'retention.cursor')",
+    ).run()
   }
 })
