@@ -20,7 +20,7 @@ import { GENERAL_KEY, NOTIFICATIONS_KEY } from './settings-keys'
  */
 export type StoredGeneral = GeneralSettings & { logo: string | null; logoHash: string | null }
 
-const DEFAULT_PRIMARY_COLOR = '#2563eb'
+const DEFAULT_PRIMARY_COLOR = '#14b8a6'
 export const DEFAULT_TIMEZONE = 'UTC'
 
 const LogoDataUrl = z

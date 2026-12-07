@@ -39,14 +39,14 @@ function show(a: AttachmentDto, e: MouseEvent) {
       <div
         v-if="a.url === null"
         data-test="attachment-unavailable"
-        class="flex h-32 w-32 items-center justify-center rounded-lg border border-dashed border-gray-300 p-2 text-center text-xs text-gray-500 sm:h-40 sm:w-40 dark:border-gray-600 dark:text-gray-400"
+        class="flex h-32 w-32 items-center justify-center rounded-lg border border-dashed border-gray-300 p-2 text-center text-xs text-gray-500 sm:h-40 sm:w-40 dark:border-dark-600 dark:text-dark-400"
       >
         {{ a.purgedAt !== null ? $t('attachments.purged') : $t('attachments.unavailable') }}
       </div>
       <button
         v-else
         type="button"
-        class="overflow-hidden rounded-lg border border-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-gray-700"
+        class="overflow-hidden rounded-lg border border-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-dark-700"
         @click="show(a, $event)"
       >
         <img

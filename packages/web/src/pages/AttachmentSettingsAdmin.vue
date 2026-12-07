@@ -81,8 +81,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-xl">
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('attachmentSettings.title') }}</h1>
+  <section class="max-w-xl">
+    <h1 class="page-title mb-6">{{ $t('attachmentSettings.title') }}</h1>
     <p v-if="error" class="error-text mb-3">
       {{ error }}
       <button

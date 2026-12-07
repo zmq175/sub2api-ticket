@@ -46,5 +46,6 @@ export function applyUiParams(loc: Location, storage: Storage) {
   ui.langFromUrl = !!urlLang
   ui.embedded = mode === 'embedded'
   document.documentElement.classList.toggle('dark', ui.dark)
+  document.documentElement.classList.toggle('embedded', ui.embedded)
   document.documentElement.lang = ui.locale
 }

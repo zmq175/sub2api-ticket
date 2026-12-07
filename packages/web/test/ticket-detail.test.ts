@@ -175,7 +175,7 @@ describe('TicketDetail in a link (scoped) session', () => {
     i18n.global.locale.value = 'en'
     const { w } = mountAs('user', false, '/t/1')
     await flushPromises()
-    expect(w.find('button.btn-danger').exists()).toBe(true)
+    expect(w.find('[data-test="close-ticket"]').exists()).toBe(true)
   })
 
   it.each([
@@ -187,7 +187,7 @@ describe('TicketDetail in a link (scoped) session', () => {
     await flushPromises()
     expect(w.text()).toContain('Help')
     // Close is not on the whitelist (it would answer 403 SCOPE_RESTRICTED).
-    expect(w.find('button.btn-danger').exists()).toBe(false)
+    expect(w.find('[data-test="close-ticket"]').exists()).toBe(false)
     expect(w.text()).not.toContain(i18n.global.t('detail.closeTicket'))
     // Staff-only controls (internal note, status change, staff panel) are not offered either.
     expect(w.text()).not.toContain(i18n.global.t('detail.internalNote'))

@@ -3,6 +3,8 @@ import { TICKET_STATUSES } from '@sub2api-ticket/shared'
 import { onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { categories, loadCategories } from '../categories'
+import Icon from '../components/Icon.vue'
+import PageHeader from '../components/PageHeader.vue'
 import Pager from '../components/Pager.vue'
 import TicketTable from '../components/TicketTable.vue'
 import { useErrorText } from '../format'
@@ -43,31 +45,65 @@ onMounted(() => {
 
 <template>
   <section>
-    <div class="mb-4 flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold">{{ $t('nav.myTickets') }}</h1>
-      <RouterLink to="/new" class="btn-primary ml-auto">{{ $t('tickets.new') }}</RouterLink>
-    </div>
-    <div class="mb-4 flex flex-wrap gap-1 text-sm">
+    <PageHeader :title="$t('nav.myTickets')" :description="$t('tickets.myDescription')">
+      <RouterLink to="/new" class="btn-primary">
+        <Icon name="plus" />
+        {{ $t('tickets.new') }}
+      </RouterLink>
+    </PageHeader>
+    <div
+      class="mb-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-xl bg-gray-100 p-1 text-sm dark:bg-dark-800"
+      role="group"
+      data-test="status-filter"
+    >
       <button
         v-for="s in ['', ...TICKET_STATUSES]"
         :key="s"
-        class="rounded-full px-3 py-1"
+        type="button"
+        class="shrink-0 rounded-lg px-3 py-1.5 font-medium whitespace-nowrap transition-colors"
         :class="
           status === s
-            ? 'bg-primary text-white'
-            : 'bg-gray-200 text-gray-700 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-200'
+            ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+            : 'text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-gray-200'
         "
+        :aria-pressed="status === s"
         @click="status = s"
       >
-        {{ s ? $t(`status.${s}`) : $t('common.all') }}
+        {{ s ? $t(s === 'waiting_user' ? 'tickets.needsReply' : `status.${s}`) : $t('common.all') }}
       </button>
     </div>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
-    <p v-if="loading && !data" class="text-gray-500">{{ $t('common.loading') }}</p>
+    <div v-if="loading && !data" class="card divide-y divide-gray-100 dark:divide-dark-700/60">
+      <div v-for="n in 3" :key="n" class="space-y-2 px-5 py-4">
+        <div class="h-4 w-2/5 animate-pulse rounded bg-gray-200 dark:bg-dark-700" />
+        <div class="h-3 w-1/4 animate-pulse rounded bg-gray-100 dark:bg-dark-700/60" />
+      </div>
+      <span class="sr-only">{{ $t('common.loading') }}</span>
+    </div>
     <template v-else-if="data">
-      <p v-if="!data.items.length" class="card p-8 text-center text-gray-500">
-        {{ $t('tickets.empty') }}
-      </p>
+      <div v-if="!data.items.length" class="card flex flex-col items-center px-6 py-14 text-center">
+        <span
+          class="mb-4 flex size-14 items-center justify-center rounded-2xl bg-primary-soft text-primary-ink dark:bg-primary/15 dark:text-primary-ink-dark"
+        >
+          <Icon name="inbox" :size="26" />
+        </span>
+        <template v-if="status">
+          <p class="text-base font-semibold text-gray-900 dark:text-white">
+            {{ $t('tickets.emptyFiltered') }}
+          </p>
+          <button type="button" class="btn-secondary mt-5" @click="status = ''">
+            {{ $t('tickets.showAll') }}
+          </button>
+        </template>
+        <template v-else>
+          <p class="text-base font-semibold text-gray-900 dark:text-white">
+            {{ $t('tickets.empty') }}
+          </p>
+          <p class="mt-1.5 max-w-sm text-sm text-gray-500 dark:text-dark-400">
+            {{ $t('tickets.emptyBody') }}
+          </p>
+        </template>
+      </div>
       <template v-else>
         <TicketTable :items="data.items" :categories="categories" />
         <Pager v-model:page="page" :page-size="data.pageSize" :total="data.total" />

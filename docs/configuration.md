@@ -56,12 +56,12 @@ command needs) plus a few of their own; they are listed in
    more under **Categories**.
 4. **General settings.** Set the site name, logo, theme color, default language and, before you
    set up business hours, the time zone under **Settings → General**.
-5. **Email.** Email is off until an admin turns it on under **Email → Settings** (SMTP, Resend or,
+5. **Email.** Email is off until an admin turns it on under **Settings → Email settings** (SMTP, Resend or,
    on Workers, Cloudflare Email). Send a test mail from that page. Details:
    [UPGRADING: turning email on](UPGRADING.md#turning-email-on).
 6. **Backups.** Scheduled backups are on by default (daily at 03:00 in the general time zone). A
    scheduled backup starts only within 2 hours after that time, so on the day you deploy later
-   than that the first one runs the next day. Check **Data → Backups**, and keep your `APP_SECRET`
+   than that the first one runs the next day. Check **Settings → Backups**, and keep your `APP_SECRET`
    somewhere safe: [backup and restore](backup-restore.md).
 
 ### Who is an admin
@@ -123,9 +123,9 @@ Email is configured in the app, not in the environment:
 - Providers: **SMTP** (TLS or STARTTLS; unencrypted `none` only on Node / Docker for an internal
   relay), **Resend** and **Cloudflare Email** (Workers paid plan, `send_email` binding named
   `EMAIL`). On Workers SMTP must use port 465 or 587.
-- Templates (Chinese and English) are under **Email → Templates**, deliveries with retry and
-  re-send under **Email → Delivery log**. The delivery log is cleaned up after 90 days by default
-  (**Data → Retention**).
+- Templates (Chinese and English) are under **Settings → Templates**, deliveries with retry and
+  re-send under **Settings → Delivery log**. The delivery log is cleaned up after 90 days by default
+  (**Settings → Retention**).
 - `/healthz` reports `email: disabled | ok | failing`; point your monitoring at it.
 
 How it behaves in detail, including deep links in mail and revoking them:

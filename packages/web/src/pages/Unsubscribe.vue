@@ -54,11 +54,11 @@ async function confirm() {
     </template>
     <template v-else-if="done">
       <p class="text-sm font-medium" data-test="unsubscribed">{{ $t('unsubscribe.done') }}</p>
-      <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ $t(what) }}</p>
-      <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ $t('unsubscribe.doneHint') }}</p>
+      <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ $t(what) }}</p>
+      <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ $t('unsubscribe.doneHint') }}</p>
     </template>
     <template v-else>
-      <p class="text-sm text-gray-500 dark:text-gray-400" data-test="unsubscribe-what">{{ $t(what) }}</p>
+      <p class="text-sm text-gray-500 dark:text-dark-400" data-test="unsubscribe-what">{{ $t(what) }}</p>
       <p v-if="error" class="error-text mt-3">{{ error }}</p>
       <button class="btn-primary mt-4" data-test="confirm-unsubscribe" :disabled="busy" @click="confirm">
         {{ busy ? $t('unsubscribe.working') : $t('unsubscribe.confirm') }}

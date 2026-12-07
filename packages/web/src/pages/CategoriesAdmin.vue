@@ -113,8 +113,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="mx-auto max-w-4xl">
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('categories.title') }}</h1>
+  <section class="max-w-4xl">
+    <h1 class="page-title mb-6">{{ $t('categories.title') }}</h1>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <form class="card mb-4 grid gap-3 p-4 sm:grid-cols-2" @submit.prevent="save">
       <label class="block">
@@ -172,7 +172,7 @@ onMounted(() => {
           <tr
             v-for="c in list"
             :key="c.id"
-            class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+            class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
             :class="c.active ? '' : 'opacity-60'"
           >
             <td class="px-4 py-2 text-gray-500">{{ c.sort }}</td>

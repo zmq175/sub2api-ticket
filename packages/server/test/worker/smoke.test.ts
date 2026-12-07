@@ -540,7 +540,7 @@ describe('workers runtime (D1)', () => {
       siteName: '工单中心',
       openInSiteUrl: 'https://sub2api.test',
       logoUrl: null,
-      primaryColor: '#2563eb',
+      primaryColor: '#14b8a6',
       defaultLocale: 'zh',
       turnstileSiteKey: null,
     })

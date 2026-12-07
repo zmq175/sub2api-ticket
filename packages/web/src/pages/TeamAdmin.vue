@@ -62,8 +62,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-4xl">
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('team.title') }}</h1>
+  <section class="max-w-4xl">
+    <h1 class="page-title mb-6">{{ $t('team.title') }}</h1>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <form class="card mb-4 flex flex-wrap items-end gap-3 p-4" @submit.prevent="add">
       <label class="block min-w-64 flex-1">
@@ -87,7 +87,7 @@ onMounted(load)
             v-for="m in members"
             :key="m.id"
             :data-test="`member-${m.id}`"
-            class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+            class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
           >
             <td class="px-4 py-2">
               <div class="font-medium">
@@ -105,7 +105,7 @@ onMounted(load)
                 <span
                   v-for="k in prefsOn(m)"
                   :key="k"
-                  class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                  class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
                 >
                   {{ $t(`team.prefs.${k}`) }}
                 </span>

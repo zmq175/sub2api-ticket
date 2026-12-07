@@ -100,16 +100,16 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
 </script>
 
 <template>
-  <section class="mx-auto max-w-5xl">
-    <h1 class="mb-4 text-xl font-semibold">{{ $t('emailTemplates.title') }}</h1>
+  <section class="max-w-5xl">
+    <h1 class="page-title mb-6">{{ $t('emailTemplates.title') }}</h1>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <p v-if="notice" role="status" class="mb-3 text-sm text-teal-700 dark:text-teal-300">{{ notice }}</p>
     <div class="grid gap-4 md:grid-cols-[14rem_1fr]">
-      <ul class="card divide-y divide-gray-100 self-start text-sm dark:divide-gray-700">
+      <ul class="card divide-y divide-gray-100 self-start text-sm dark:divide-dark-700">
         <li v-for="x in templates" :key="`${x.kind}/${x.locale}`">
           <button
             type="button"
-            class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-gray-700"
+            class="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700"
             :class="current === x ? 'bg-primary/10 font-medium text-primary' : ''"
             :data-test="`tpl-${x.kind}-${x.locale}`"
             @click="select(x)"
@@ -136,7 +136,7 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
           <ul class="mt-1 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
             <li v-for="v in current.variables" :key="v" data-test="variable-row">
               <code
-                class="mr-1 rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-700"
+                class="mr-1 rounded bg-gray-100 px-1 py-0.5 dark:bg-dark-700"
                 data-test="variable"
               >{{ v }}</code>
               <span v-if="describe(v)">{{ describe(v) }}</span>
@@ -163,7 +163,7 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
             {{ $t('emailTemplates.reset') }}
           </button>
         </div>
-        <div v-if="preview" class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-700">
+        <div v-if="preview" class="space-y-2 border-t border-gray-100 pt-3 dark:border-dark-700">
           <p class="text-sm">
             <span class="text-gray-500">{{ $t('emailTemplates.previewSubject') }}:</span>
             <span data-test="preview-subject">{{ preview.subject }}</span>
@@ -173,13 +173,13 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
           <iframe
             sandbox=""
             :srcdoc="preview.html"
-            class="h-80 w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700"
+            class="h-80 w-full rounded-lg border border-gray-200 bg-white dark:border-dark-700"
             data-test="preview-frame"
             :title="$t('emailTemplates.previewHtml')"
           />
           <p class="label">{{ $t('emailTemplates.previewText') }}</p>
           <pre
-            class="whitespace-pre-wrap rounded-lg bg-gray-50 p-3 text-xs dark:bg-gray-900"
+            class="whitespace-pre-wrap rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-900"
             data-test="preview-text"
           >{{ preview.text }}</pre>
         </div>

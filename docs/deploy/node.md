@@ -136,7 +136,7 @@ server {
 
 ## Backups
 
-The in-app backups (**Data → Backups**) are written to `STORAGE_DIR/backups/` or the S3 bucket. The
+The in-app backups (**Settings → Backups**) are written to `STORAGE_DIR/backups/` or the S3 bucket. The
 command line restores them:
 
 ```sh

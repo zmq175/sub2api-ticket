@@ -20,7 +20,7 @@ const errorText = useErrorText()
 
 const form = reactive<GeneralSettings>({
   siteName: '',
-  primaryColor: '#2563eb',
+  primaryColor: '#14b8a6',
   defaultLocale: 'zh',
   timezone: 'UTC',
   openInSiteUrl: '',
@@ -138,8 +138,8 @@ async function checkSub2api() {
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-6">
-    <h1 class="text-xl font-semibold">{{ $t('generalSettings.title') }}</h1>
+  <section class="max-w-2xl space-y-6">
+    <h1 class="page-title">{{ $t('generalSettings.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
 
     <form
@@ -159,8 +159,8 @@ async function checkSub2api() {
           <input
             id="gen-color-picker"
             type="color"
-            class="h-9 w-12 cursor-pointer rounded border border-gray-300 dark:border-gray-600"
-            :value="colorOk ? form.primaryColor.trim() : '#2563eb'"
+            class="h-9 w-12 cursor-pointer rounded border border-gray-300 dark:border-dark-600"
+            :value="colorOk ? form.primaryColor.trim() : '#14b8a6'"
             :aria-label="$t('generalSettings.primaryColor')"
             @input="form.primaryColor = ($event.target as HTMLInputElement).value"
           />
@@ -203,14 +203,14 @@ async function checkSub2api() {
     </form>
 
     <div class="card space-y-3 p-4">
-      <h2 class="text-sm font-semibold">{{ $t('generalSettings.logo') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('generalSettings.logo') }}</h2>
       <div class="flex flex-wrap items-center gap-3">
         <img
           v-if="logoSrc"
           :src="logoSrc"
           alt=""
           data-test="logo-preview"
-          class="h-12 max-w-48 rounded border border-gray-200 object-contain p-1 dark:border-gray-700"
+          class="h-12 max-w-48 rounded border border-gray-200 object-contain p-1 dark:border-dark-700"
         />
         <span v-else class="text-sm text-gray-500">{{ $t('generalSettings.logoNone') }}</span>
         <label class="btn-ghost cursor-pointer" :class="{ 'pointer-events-none opacity-50': logoBusy || !loaded }">
@@ -243,7 +243,7 @@ async function checkSub2api() {
     </div>
 
     <div class="card space-y-3 p-4">
-      <h2 class="text-sm font-semibold">{{ $t('generalSettings.sub2api') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('generalSettings.sub2api') }}</h2>
       <div>
         <span class="label">{{ $t('generalSettings.sub2apiBaseUrl') }}</span>
         <code class="text-sm" data-test="sub2api-url">{{ info.sub2apiBaseUrl || '—' }}</code>

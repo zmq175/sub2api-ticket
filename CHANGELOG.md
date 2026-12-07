@@ -18,6 +18,13 @@ First release.
 - **Ticket center for sub2api**: embeds into sub2api via iframe and signs users in by exchanging
   their sub2api token for a session; roles (user, agent, admin), team management and categories;
   ticket creation, replies, internal notes and a ticket state machine; Chinese and English UI.
+  The interface now looks like a page of sub2api: its teal default color (`#14b8a6`, was
+  `#2563eb`; a theme color set in General settings still wins), its buttons, cards, tables and
+  dark palette. Inside sub2api the page uses the full width and keeps clear of sub2api's "open in
+  new tab" button. Users see no navigation, only their tickets, with tickets waiting for their
+  reply marked "Your reply needed"; staff get one row of tabs (My tickets, Queue, Canned replies,
+  Statistics, Settings), and admin settings are a grouped side list (a select on narrow screens).
+  Opened outside sub2api (from an email link), a slim bar shows the logo and site name.
 - **Runtimes**: Cloudflare Workers (D1, R2) or Node / Docker (SQLite or PostgreSQL, local disk or
   S3-compatible storage), with migrations for all three databases.
 - **Image attachments**: upload by picker, drag and drop or paste, with client-side compression;

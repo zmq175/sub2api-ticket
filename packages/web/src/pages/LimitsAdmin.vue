@@ -76,8 +76,8 @@ const turnstileIncomplete = computed(
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-4">
-    <h1 class="text-xl font-semibold">{{ $t('limits.title') }}</h1>
+  <section class="max-w-2xl space-y-4">
+    <h1 class="page-title">{{ $t('limits.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
     <form
       id="limits-form"
@@ -86,7 +86,7 @@ const turnstileIncomplete = computed(
       @input="edited"
       @change="edited"
     >
-      <h2 class="text-sm font-semibold">{{ $t('limits.perUser') }}</h2>
+      <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('limits.perUser') }}</h2>
       <div class="grid gap-3 sm:grid-cols-2">
         <label v-for="f in FIELDS" :key="f.key" class="block">
           <span class="label">{{ $t(`limits.${f.key}`) }}</span>
@@ -103,7 +103,7 @@ const turnstileIncomplete = computed(
         </label>
       </div>
 
-      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
         <legend class="text-sm font-semibold">{{ $t('limits.turnstile') }}</legend>
         <p class="text-xs text-gray-500">{{ $t('limits.turnstileHint') }}</p>
         <label class="flex items-center gap-2 text-sm">

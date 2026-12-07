@@ -185,8 +185,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="mx-auto max-w-6xl space-y-6">
-    <h1 class="text-xl font-semibold">{{ $t('backups.title') }}</h1>
+  <section class="max-w-6xl space-y-6">
+    <h1 class="page-title">{{ $t('backups.title') }}</h1>
 
     <div
       role="note"
@@ -201,7 +201,7 @@ onMounted(async () => {
 
     <div class="card space-y-3 p-4">
       <div class="flex flex-wrap items-center gap-3">
-        <h2 class="text-sm font-semibold">{{ $t('backups.jobs') }}</h2>
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('backups.jobs') }}</h2>
         <label class="ml-auto flex items-center gap-2 text-sm">
           <input id="bk-now-attachments" v-model="withAttachments" type="checkbox" />
           {{ $t('backups.includeAttachments') }}
@@ -232,7 +232,7 @@ onMounted(async () => {
 
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
-          <thead class="border-b border-gray-100 text-xs text-gray-500 dark:border-gray-700">
+          <thead class="border-b border-gray-100 text-xs text-gray-500 dark:border-dark-700">
             <tr>
               <th class="px-3 py-2">{{ $t('backups.col.time') }}</th>
               <th class="px-3 py-2">{{ $t('backups.col.trigger') }}</th>
@@ -253,7 +253,7 @@ onMounted(async () => {
             <template v-for="b in items" :key="b.id">
               <tr
                 data-test="backup-row"
-                class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+                class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
               >
                 <td class="whitespace-nowrap px-3 py-2">{{ fmtTime(b.createdAt) }}</td>
                 <td class="px-3 py-2">{{ triggerText(b) }}</td>
@@ -295,7 +295,7 @@ onMounted(async () => {
                   </button>
                 </td>
               </tr>
-              <tr v-if="b.status === 'failed' && b.error" class="border-b border-gray-100 dark:border-gray-700/50">
+              <tr v-if="b.status === 'failed' && b.error" class="border-b border-gray-100 dark:border-dark-700/50">
                 <td colspan="8" class="px-3 pb-3">
                   <p
                     data-test="backup-failure"
@@ -324,7 +324,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="mx-auto max-w-2xl space-y-3">
+    <div class="max-w-2xl space-y-3">
       <FormStatus
         :error="settingsError"
         :load-failed="loadFailed"
@@ -338,7 +338,7 @@ onMounted(async () => {
         @input="edited"
         @change="edited"
       >
-        <h2 class="text-sm font-semibold">{{ $t('backups.schedule') }}</h2>
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('backups.schedule') }}</h2>
         <label class="flex items-center gap-2 text-sm">
           <input id="bk-enabled" v-model="form.enabled" type="checkbox" />
           {{ $t('backups.enabled') }}

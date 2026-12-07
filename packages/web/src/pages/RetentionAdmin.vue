@@ -97,8 +97,8 @@ const stateText = (v: DaysInput) =>
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-4">
-    <h1 class="text-xl font-semibold">{{ $t('retention.title') }}</h1>
+  <section class="max-w-2xl space-y-4">
+    <h1 class="page-title">{{ $t('retention.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
     <form
       id="retention-form"
@@ -129,7 +129,7 @@ const stateText = (v: DaysInput) =>
         </label>
       </div>
 
-      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <fieldset class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
         <legend class="sr-only">{{ $t('retention.closedAttachments') }}</legend>
         <label class="flex items-center gap-2 text-sm font-semibold">
           <input id="ret-att-on" v-model="form.attachmentsOn" type="checkbox" />

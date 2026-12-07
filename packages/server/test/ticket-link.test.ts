@@ -841,7 +841,7 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     expect(r.status).toBe(200)
     const branding = {
       logoUrl: null,
-      primaryColor: '#2563eb',
+      primaryColor: '#14b8a6',
       defaultLocale: 'zh',
       turnstileSiteKey: null,
     }

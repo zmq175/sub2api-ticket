@@ -97,7 +97,7 @@ test('agent handles ticket; internal note invisible to user', async ({ page, bro
   await openTicketAsUser(uf)
   await expect(uf.getByText(PUBLIC_REPLY)).toBeVisible()
   await expect(uf.getByText(INTERNAL_NOTE)).toHaveCount(0)
-  await expect(uf.locator('header').getByText('等待用户')).toBeVisible()
+  await expect(uf.locator('header').getByText('待你回复')).toBeVisible()
 
   await uf.locator('textarea').fill(USER_FOLLOWUP)
   await uf.getByRole('button', { name: '发送' }).click()

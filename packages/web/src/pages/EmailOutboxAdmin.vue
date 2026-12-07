@@ -77,9 +77,9 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-6xl">
+  <section class="max-w-6xl">
     <div class="mb-4 flex flex-wrap items-center gap-3">
-      <h1 class="text-xl font-semibold">{{ $t('emailOutbox.title') }}</h1>
+      <h1 class="page-title">{{ $t('emailOutbox.title') }}</h1>
       <button
         type="button"
         class="btn-ghost ml-auto"
@@ -108,7 +108,7 @@ onMounted(load)
     >{{ bulkResult }}</p>
     <div class="card overflow-x-auto">
       <table class="w-full text-left text-sm">
-        <thead class="border-b border-gray-100 text-xs text-gray-500 dark:border-gray-700">
+        <thead class="border-b border-gray-100 text-xs text-gray-500 dark:border-dark-700">
           <tr>
             <th class="px-3 py-2">{{ $t('emailOutbox.time') }}</th>
             <th class="px-3 py-2">{{ $t('emailOutbox.to') }}</th>
@@ -126,7 +126,7 @@ onMounted(load)
           <tr
             v-for="r in items"
             :key="r.id"
-            class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+            class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
           >
             <td class="whitespace-nowrap px-3 py-2">{{ fmtTime(r.createdAt) }}</td>
             <td class="px-3 py-2">{{ r.toEmail }}</td>

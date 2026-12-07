@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { RequesterPrefsDto } from '@sub2api-ticket/shared'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { auth, isStaff } from '../auth'
 import type { CannedValues } from '../canned'
 import { categories, categoryName, loadCategories } from '../categories'
+import Icon from '../components/Icon.vue'
 import MessageTimeline from '../components/MessageTimeline.vue'
 import PresenceBanner from '../components/PresenceBanner.vue'
 import PriorityBadge from '../components/PriorityBadge.vue'
@@ -17,6 +18,7 @@ import RequesterPanel from '../components/RequesterPanel.vue'
 import StaffPanel from '../components/StaffPanel.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { fmtTime, useContextEntries, useErrorText } from '../format'
+import { FAB_SAFE } from '../shell'
 import type { AssigneeDto, MessageDto, TicketDto } from '../types'
 
 const route = useRoute()
@@ -25,6 +27,7 @@ const errorText = useErrorText()
 
 const agentMode = computed(() => route.path.startsWith('/agent'))
 const scoped = computed(() => !!auth.scope)
+const fabSafe = inject(FAB_SAFE, ref(false))
 const showStaffPanel = computed(() => agentMode.value && !scoped.value)
 // Email preference of the requester: shared by all tickets; not for staff or link sessions.
 const showEmailToggle = computed(() => !agentMode.value && !scoped.value && !isStaff())
@@ -185,8 +188,12 @@ const cannedValues = computed<CannedValues | undefined>(() =>
     <RouterLink
       v-if="!scoped"
       :to="agentMode ? '/agent' : '/'"
-      class="text-sm text-gray-500 hover:text-primary">
-      ← {{ $t('detail.back') }}
+      class="btn-quiet -ml-3 text-sm"
+      :class="fabSafe ? 'mb-1' : ''"
+      data-test="back"
+    >
+      <Icon name="back" />
+      {{ $t('detail.back') }}
     </RouterLink>
     <p v-if="error" class="error-text my-3">{{ error }}</p>
     <p v-if="!ticket && !error" class="mt-4 text-gray-500">{{ $t('common.loading') }}</p>
@@ -198,14 +205,17 @@ const cannedValues = computed<CannedValues | undefined>(() =>
           :ticket-number="ticket.number"
           :mode="drafting && !isClosed ? 'replying' : 'viewing'"
         />
-        <header class="card p-4">
-          <div class="flex flex-wrap items-start gap-2">
-            <h1 class="text-lg font-semibold">
-              <span class="text-gray-400">{{ ticket.numberLabel }}</span> {{ ticket.subject }}
+        <header class="card p-5 sm:p-6">
+          <div class="flex flex-wrap items-start gap-3">
+            <h1 class="min-w-0 text-xl font-bold tracking-tight text-gray-900 dark:text-white">
+              <span class="mr-1 font-medium text-gray-400 tabular-nums dark:text-dark-500">{{
+                ticket.numberLabel
+              }}</span>
+              {{ ticket.subject }}
             </h1>
             <button
               v-if="canReopen"
-              class="btn-ghost ml-auto"
+              class="btn-secondary btn-sm ml-auto"
               :disabled="busy"
               data-test="reopen"
               @click="reopen"
@@ -214,24 +224,27 @@ const cannedValues = computed<CannedValues | undefined>(() =>
             </button>
             <button
               v-if="canClose"
-              class="btn-danger"
+              class="btn-secondary btn-sm"
               :class="canReopen ? '' : 'ml-auto'"
+              data-test="close-ticket"
               :disabled="busy"
               @click="closeTicket"
             >
               {{ $t('detail.closeTicket') }}
             </button>
           </div>
-          <div class="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
-            <StatusBadge :status="ticket.status" />
+          <div
+            class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-gray-500 dark:text-dark-400"
+          >
+            <StatusBadge :status="ticket.status" :requester="!agentMode" />
             <PriorityBadge :priority="ticket.priority" />
             <span>{{ categoryName(ticket.categoryId, categories) }}</span>
-            <span>{{ ticket.requester.username }} · {{ ticket.requester.email }}</span>
+            <span v-if="agentMode">{{ ticket.requester.username }} · {{ ticket.requester.email }}</span>
             <span>{{ $t('detail.createdAt') }} {{ fmtTime(ticket.createdAt) }}</span>
           </div>
           <dl
             v-if="contextEntries.length"
-            class="mt-3 grid gap-x-4 gap-y-1 border-t border-gray-100 pt-3 text-xs sm:grid-cols-2 dark:border-gray-700"
+            class="mt-4 grid gap-x-6 gap-y-1.5 border-t border-gray-100 pt-4 text-xs sm:grid-cols-2 dark:border-dark-700/60"
           >
             <div v-for="[k, v] in contextEntries" :key="k" class="flex gap-2">
               <dt class="text-gray-500">{{ k }}</dt>
@@ -247,7 +260,11 @@ const cannedValues = computed<CannedValues | undefined>(() =>
           :rating="ticket.rating"
           @stale="load"
         />
-        <div v-if="isClosed" class="card p-4 text-center text-sm text-gray-500">
+        <div
+          v-if="isClosed"
+          class="card flex flex-col items-center px-6 py-6 text-center text-sm text-gray-500 dark:text-dark-400"
+        >
+          <Icon name="lock" :size="20" class="mb-2 text-gray-400 dark:text-dark-500" />
           <p>{{ $t('detail.closedNotice') }}</p>
           <RouterLink
             v-if="canReference"

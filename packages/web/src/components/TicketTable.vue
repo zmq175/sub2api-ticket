@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { categoryName } from '../categories'
 import { fmtTime } from '../format'
 import type { CategoryDto, TicketDto } from '../types'
+import Icon from './Icon.vue'
 import PriorityBadge from './PriorityBadge.vue'
 import SlaBadge from './SlaBadge.vue'
 import StatusBadge from './StatusBadge.vue'
@@ -46,11 +47,42 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked
 </script>
 
 <template>
-  <div class="card overflow-x-auto">
-    <table class="w-full text-left text-sm">
-      <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
+  <!-- Requesters: a two-line list that reads the same in a phone-width frame. -->
+  <ul v-if="!agent" class="card divide-y divide-gray-100 overflow-hidden dark:divide-dark-700/60">
+    <li v-for="tk in items" :key="tk.id">
+      <RouterLink
+        :to="`/t/${tk.number}`"
+        class="group flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-gray-50 sm:px-5 dark:hover:bg-dark-800/40"
+        :class="tk.status === 'waiting_user' ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''"
+        data-test="ticket-row"
+      >
+        <div class="min-w-0 flex-1">
+          <p
+            class="truncate font-medium text-gray-900 group-hover:text-primary-ink dark:text-gray-100 dark:group-hover:text-primary-ink-dark"
+          >
+            {{ tk.subject }}
+          </p>
+          <p class="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-gray-500 dark:text-dark-400">
+            <span class="tabular-nums">{{ tk.numberLabel }}</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ categoryName(tk.categoryId, categories) }}</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ $t('tickets.updatedAt', { time: fmtTime(tk.lastActivityAt) }) }}</span>
+          </p>
+        </div>
+        <StatusBadge :status="tk.status" requester />
+        <Icon
+          name="chevronRight"
+          class="hidden text-gray-300 transition-transform group-hover:translate-x-0.5 sm:block dark:text-dark-600"
+        />
+      </RouterLink>
+    </li>
+  </ul>
+  <div v-else class="card overflow-x-auto">
+    <table class="data-table">
+      <thead>
         <tr>
-          <th v-if="selectable" class="w-8 py-2 pl-4">
+          <th v-if="selectable" class="w-8 !pr-0">
             <input
               type="checkbox"
               :checked="pageChecked"
@@ -59,25 +91,24 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked
               @change="togglePage(checked($event))"
             />
           </th>
-          <th class="px-4 py-2 font-medium">#</th>
-          <th class="px-4 py-2 font-medium">{{ $t('tickets.subject') }}</th>
-          <th v-if="agent" class="px-4 py-2 font-medium">{{ $t('tickets.requester') }}</th>
-          <th class="px-4 py-2 font-medium">{{ $t('tickets.category') }}</th>
-          <th class="px-4 py-2 font-medium">{{ $t('tickets.priority') }}</th>
-          <th class="px-4 py-2 font-medium">{{ $t('tickets.status') }}</th>
-          <th v-if="agent" class="px-4 py-2 font-medium">{{ $t('tickets.sla') }}</th>
-          <th v-if="agent" class="px-4 py-2 font-medium">{{ $t('tickets.assignee') }}</th>
-          <th class="px-4 py-2 font-medium">{{ $t('tickets.updated') }}</th>
+          <th>#</th>
+          <th>{{ $t('tickets.subject') }}</th>
+          <th>{{ $t('tickets.requester') }}</th>
+          <th>{{ $t('tickets.category') }}</th>
+          <th>{{ $t('tickets.priority') }}</th>
+          <th>{{ $t('tickets.status') }}</th>
+          <th>{{ $t('tickets.sla') }}</th>
+          <th>{{ $t('tickets.assignee') }}</th>
+          <th>{{ $t('tickets.updated') }}</th>
         </tr>
       </thead>
       <tbody>
         <tr
           v-for="tk in items"
           :key="tk.id"
-          class="border-b border-gray-100 last:border-0 hover:bg-gray-50 dark:border-gray-700/50 dark:hover:bg-gray-700/40"
-          :class="selectable && isSelected(tk.number) ? 'bg-primary/5' : ''"
+          :class="selectable && isSelected(tk.number) ? '!bg-primary/5' : ''"
         >
-          <td v-if="selectable" class="py-2 pl-4">
+          <td v-if="selectable" class="!pr-0">
             <input
               type="checkbox"
               :checked="isSelected(tk.number)"
@@ -87,38 +118,40 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked
               @change="toggle(tk.number, checked($event))"
             />
           </td>
-          <td class="whitespace-nowrap px-4 py-2 text-gray-500">{{ tk.numberLabel }}</td>
-          <td class="max-w-xs px-4 py-2">
+          <td class="whitespace-nowrap text-gray-500 tabular-nums dark:text-dark-400">
+            {{ tk.numberLabel }}
+          </td>
+          <td class="max-w-xs">
             <RouterLink
-              :to="agent ? `/agent/t/${tk.number}` : `/t/${tk.number}`"
-              class="block truncate font-medium hover:text-primary"
+              :to="`/agent/t/${tk.number}`"
+              class="block truncate font-medium text-gray-900 hover:text-primary-ink dark:text-gray-100 dark:hover:text-primary-ink-dark"
             >
               {{ tk.subject }}
             </RouterLink>
-            <span v-if="agent && tk.tags?.length" class="mt-0.5 flex flex-wrap gap-1">
+            <span v-if="tk.tags?.length" class="mt-1 flex flex-wrap gap-1">
               <span
                 v-for="tag in tk.tags"
                 :key="tag"
-                class="rounded-full bg-gray-100 px-1.5 text-xs text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                class="badge bg-gray-100 px-2 text-gray-600 dark:bg-dark-700 dark:text-dark-300"
                 data-test="row-tag"
                 >{{ tag }}</span
               >
             </span>
           </td>
-          <td v-if="agent" class="px-4 py-2 text-gray-600 dark:text-gray-300">
-            {{ tk.requester.email }}
-          </td>
-          <td class="whitespace-nowrap px-4 py-2">{{ categoryName(tk.categoryId, categories) }}</td>
-          <td class="px-4 py-2"><PriorityBadge :priority="tk.priority" /></td>
-          <td class="px-4 py-2"><StatusBadge :status="tk.status" /></td>
-          <td v-if="agent" class="px-4 py-2">
+          <td class="text-gray-600 dark:text-dark-300">{{ tk.requester.email }}</td>
+          <td class="whitespace-nowrap">{{ categoryName(tk.categoryId, categories) }}</td>
+          <td><PriorityBadge :priority="tk.priority" /></td>
+          <td><StatusBadge :status="tk.status" /></td>
+          <td>
             <SlaBadge v-if="tk.sla" :sla="tk.sla" />
-            <span v-else class="text-gray-400">—</span>
+            <span v-else class="text-gray-400 dark:text-dark-500">—</span>
           </td>
-          <td v-if="agent" class="px-4 py-2">
+          <td class="whitespace-nowrap">
             {{ tk.assignee?.username ?? $t('common.unassigned') }}
           </td>
-          <td class="whitespace-nowrap px-4 py-2 text-gray-500">{{ fmtTime(tk.lastActivityAt) }}</td>
+          <td class="whitespace-nowrap text-gray-500 dark:text-dark-400">
+            {{ fmtTime(tk.lastActivityAt) }}
+          </td>
         </tr>
       </tbody>
     </table>

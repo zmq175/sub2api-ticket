@@ -129,7 +129,7 @@ on your behalf?"**。**请回答 no**：`packages/server/wrangler.jsonc` 里已�
 - **Cloudflare Email**（可选，Workers Paid）：用 `wrangler email sending enable <域名>` 接入域名，在你部署用的
   `wrangler.jsonc` 顶层加上绑定 `"send_email": [{ "name": "EMAIL" }]` 并部署：`packages/server/wrangler.jsonc`
   里已有这一行的注释（取消注释即可）；Deploy 按钮创建的仓库根目录的 `wrangler.jsonc`（改完后推送）和 release
-  部署包里的 `wrangler.jsonc` 需要自己加上。然后在 **邮件 → 设置** 中选择
+  部署包里的 `wrangler.jsonc` 需要自己加上。然后在 **设置 → 邮件设置** 中选择
   "Cloudflare Email"。SMTP（465 或 587 端口）和 Resend 不需要绑定。
 - **日志**：配置里关闭了调用日志并隐去查询字符串，因为用户进入时地址里带着 sub2api 令牌。请保持这样。
 - **内存**：Worker 只有 128 MB，每次上传都在内存中处理：**附件设置 → 单张图片上限（MB）** 请设为 10 或更小。

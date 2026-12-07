@@ -62,8 +62,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-xl">
-    <h1 class="mb-1 text-xl font-semibold">{{ $t('notifPrefs.title') }}</h1>
+  <section class="max-w-xl">
+    <h1 class="page-title mb-1">{{ $t('notifPrefs.title') }}</h1>
     <p class="mb-4 text-sm text-gray-500">{{ $t('notifPrefs.hint') }}</p>
     <p v-if="error" class="error-text mb-3">
       {{ error }}

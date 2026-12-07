@@ -61,15 +61,15 @@ onMounted(load)
 <template>
   <section class="space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h1 class="text-xl font-semibold">{{ $t('stats.title') }}</h1>
+      <h1 class="page-title">{{ $t('stats.title') }}</h1>
       <div class="flex flex-wrap gap-2">
-        <div class="inline-flex overflow-hidden rounded-lg border border-gray-300 dark:border-gray-600" role="group">
+        <div class="inline-flex overflow-hidden rounded-lg border border-gray-300 dark:border-dark-600" role="group">
           <button
             v-for="n in DAY_OPTIONS"
             :key="n"
             type="button"
             class="px-3 py-1.5 text-sm"
-            :class="n === days ? 'bg-primary text-white' : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700'"
+            :class="n === days ? 'bg-primary text-white' : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700'"
             :aria-pressed="n === days"
             :data-test="`days-${n}`"
             @click="days = n"
@@ -135,7 +135,7 @@ onMounted(load)
               class="flex items-center gap-2 text-xs"
             >
               <span class="w-3 text-gray-500">{{ i + 1 }}</span>
-              <span class="h-2 flex-1 rounded bg-gray-100 dark:bg-gray-700">
+              <span class="h-2 flex-1 rounded bg-gray-100 dark:bg-dark-700">
                 <span class="block h-2 rounded bg-primary" :style="{ width: `${(n / ratingMax) * 100}%` }" />
               </span>
               <span class="w-8 text-right text-gray-500">{{ n }}</span>
@@ -147,7 +147,7 @@ onMounted(load)
 
       <div class="card p-4">
         <div class="mb-2 flex items-center justify-between">
-          <h2 class="text-sm font-semibold">{{ $t('stats.daily') }}</h2>
+          <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ $t('stats.daily') }}</h2>
           <div class="flex gap-3 text-xs text-gray-500">
             <span class="flex items-center gap-1"><span class="inline-block h-2 w-2 rounded-sm bg-primary" />{{ $t('stats.created') }}</span>
             <span class="flex items-center gap-1"><span class="inline-block h-2 w-2 rounded-sm bg-gray-400" />{{ $t('stats.resolved') }}</span>
@@ -181,7 +181,7 @@ onMounted(load)
       <div class="card overflow-x-auto">
         <h2 class="px-4 pt-4 text-sm font-semibold">{{ $t('stats.agents') }}</h2>
         <table class="w-full text-left text-sm">
-          <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-gray-700">
+          <thead class="border-b border-gray-200 text-xs text-gray-500 dark:border-dark-700">
             <tr>
               <th class="px-4 py-2 font-medium">{{ $t('stats.agent') }}</th>
               <th class="px-4 py-2 text-right font-medium">{{ $t('stats.openAssigned') }}</th>
@@ -194,7 +194,7 @@ onMounted(load)
               v-for="a in stats.agents"
               :key="a.userId"
               data-test="agent-row"
-              class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
+              class="border-b border-gray-100 last:border-0 dark:border-dark-700/50"
             >
               <td class="px-4 py-2">{{ a.name }}</td>
               <td class="px-4 py-2 text-right">{{ a.openAssigned }}</td>

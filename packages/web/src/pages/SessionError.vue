@@ -22,7 +22,7 @@ const key = computed(() =>
   <section class="card mx-auto mt-16 max-w-md p-8 text-center">
     <template v-if="linkError">
       <h1 class="mb-2 text-lg font-semibold">{{ $t('link.errorTitle') }}</h1>
-      <p class="text-sm text-gray-500 dark:text-gray-400">{{ $t(`errors.${auth.code}`) }}</p>
+      <p class="text-sm text-gray-500 dark:text-dark-400">{{ $t(`errors.${auth.code}`) }}</p>
       <a
         v-if="site"
         :href="site.openInSiteUrl"
@@ -36,7 +36,7 @@ const key = computed(() =>
     </template>
     <template v-else-if="linkExpired">
       <h1 class="mb-2 text-lg font-semibold">{{ $t('link.expiredTitle') }}</h1>
-      <p class="text-sm text-gray-500 dark:text-gray-400">{{ $t('link.expiredHint') }}</p>
+      <p class="text-sm text-gray-500 dark:text-dark-400">{{ $t('link.expiredHint') }}</p>
       <a
         v-if="site?.openInSiteUrl"
         :href="site.openInSiteUrl"
@@ -50,7 +50,7 @@ const key = computed(() =>
     </template>
     <template v-else>
       <h1 class="mb-2 text-lg font-semibold">{{ $t(`session.${key}Title`) }}</h1>
-      <p class="text-sm text-gray-500 dark:text-gray-400">{{ $t(`session.${key}Hint`) }}</p>
+      <p class="text-sm text-gray-500 dark:text-dark-400">{{ $t(`session.${key}Hint`) }}</p>
       <p v-if="auth.code" class="mt-3 text-xs text-gray-400">{{ auth.code }}</p>
     </template>
   </section>

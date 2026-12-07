@@ -102,7 +102,7 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
     expect(before.status).toBe(200)
     expect(await j(before)).toEqual({
       siteName: 'P3 Site',
-      primaryColor: '#2563eb',
+      primaryColor: '#14b8a6',
       defaultLocale: 'zh',
       timezone: 'UTC',
       openInSiteUrl: 'https://p3.example/',
@@ -187,7 +187,7 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
     await put('{not json')
     expect(await getGeneralSettings(deps)).toEqual({
       siteName: '工单中心',
-      primaryColor: '#2563eb',
+      primaryColor: '#14b8a6',
       defaultLocale: 'zh',
       timezone: 'UTC',
       // no explicit P3 address: '' ("the sub2api address"), never the literal SUB2API_BASE_URL
@@ -546,7 +546,7 @@ describe.each(dialectsUnderTest())('workspace settings (%s)', (d) => {
       siteName: '工单中心',
       openInSiteUrl: 'https://sub2api.test',
       logoUrl: null,
-      primaryColor: '#2563eb',
+      primaryColor: '#14b8a6',
       defaultLocale: 'zh',
       turnstileSiteKey: null,
     })
