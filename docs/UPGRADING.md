@@ -1,7 +1,381 @@
 # Upgrading
 
+- P3 → P4 (agent workspace): [English](#p3--p4-agent-workspace) · [中文](#p3--p4客服工作台)
 - P2 → P3 (email notifications): [English](#p2--p3-email-notifications) · [中文](#p2--p3邮件通知)
 - P1 → P2 (image attachments): [English](#p1--p2-image-attachments) · [中文](#p1--p2图片附件)
+
+## P3 → P4 (agent workspace)
+
+P4 turns the agent side into a workspace: SLA deadlines with business hours, automation
+(round-robin or per-category assignment, auto-resolve, auto-close, SLA warning mail), tags and
+bulk actions, canned replies, "someone is viewing" presence, satisfaction ratings, statistics with
+CSV export, an audit log, branding (site name, logo, color, default language, time zone), editable
+per-user limits with optional Cloudflare Turnstile, agent visibility, an optional sub2api user
+context panel and a **Revoke all email links** button.
+
+The database migration (`0005_workspace`) runs automatically on start (Docker / Node) or as part of
+`deploy:cf` (Cloudflare). There are **no new environment variables**. Read these before you deploy:
+
+1. **Cloudflare Workers: add the third cron trigger** `*/5 * * * *` (below).
+2. **Every email link sent before the upgrade stops working** (below).
+3. **Auto-resolve and auto-close are on by default** and also apply to existing tickets (below).
+   Set them to 0 right after the upgrade if you do not want that.
+4. The site name and the "open in site" address are now set under **Settings → General**.
+
+### Cloudflare Workers: a third cron trigger
+
+P4 runs automation every five minutes: SLA warnings, auto-resolve, auto-close and presence cleanup.
+The template `packages/server/wrangler.jsonc` already has it. If you keep your own config or ever
+customized `crons`, add `"*/5 * * * *"` to the two P3 triggers:
+
+```jsonc
+"triggers": { "crons": ["* * * * *", "*/15 * * * *", "*/5 * * * *"] },
+```
+
+Each trigger runs only its own jobs, so each stays inside the 50-query D1 budget of a Workers Free
+invocation; 288 more runs a day still fit the Free plan. Without the trigger nothing breaks, but no
+SLA warning is sent and tickets are never resolved or closed automatically. Check the triggers after
+deploying (dashboard → your Worker → Settings → Triggers, or the `triggers` line of
+`wrangler deploy`). Docker / Node needs nothing: the in-process scheduler runs these jobs.
+
+### Email links sent before P4 stop working
+
+Link codes are now signed with a key that includes the **link generation** (HKDF info
+`ticket-link:<generation>`, see "Revoking email links" below), and link sessions carry the generation
+they were opened in. Codes and restricted sessions from P3 have no generation, so after the upgrade:
+
+- opening a link from a mail sent before P4 shows "Could not open the email link" ("Invalid
+  link") with an **Open in site** button;
+- a restricted session opened through such a link before the upgrade ends at its next request.
+
+Users open the ticket in sub2api instead, or use the link in the next notification mail (new mails
+carry new links). Unsubscribe links are not affected. Ordinary sessions (the embedded app) are not
+affected either.
+
+### Revoking email links (replaces rotating `APP_SECRET`)
+
+**Email → Settings → Notification settings → Revoke all email links** (admins, with a confirmation)
+raises the link generation. At once:
+
+- every link code sent so far stops working, including links in mails still waiting in the delivery
+  log;
+- every restricted session opened through an email link ends (`401`);
+- mails sent afterwards carry new, working links.
+
+It does **not** sign out ordinary sessions, does not touch unsubscribe links (they never expire, by
+design), and does not affect stored secrets. Each use is in the audit log as `links.revoke`.
+
+One gap: image URLs are signed for 10 minutes, rounded up to a 5-minute boundary. An attachment URL
+that a link session loaded **before** the revoke keeps working for **up to about 15 minutes**.
+
+In P3 the only way to revoke links was rotating `APP_SECRET`. Use the button instead. Rotate
+`APP_SECRET` only if the secret itself leaked: it still signs everyone out and makes every stored
+secret unreadable. In P4 those are the SMTP password, the Resend API key, the **Turnstile secret
+key** and the **sub2api admin API key**; re-enter all of them after rotating. Until the Turnstile
+secret is re-entered, creating a ticket fails with `503 TURNSTILE_UNAVAILABLE` while Turnstile is on;
+the user context panel answers `409 USER_CONTEXT_DISABLED` until the admin key is re-entered.
+
+### Site name and "open in site" moved to General
+
+The site name and the "open in site" address are now edited under **Settings → General** (with the
+logo, theme color, default language and time zone). The P3 values are carried over: until General
+is saved for the first time, it shows (and mail uses) the values from the P3 email settings. After
+that only General counts. The email settings page no longer edits them and links to General instead;
+a `siteName` / `openInSiteUrl` sent to the P3 email settings API is ignored once General has been
+saved. Scripts should call `PUT /api/admin/settings/general`.
+
+**Default language**: **General → Default language** is the language of the web pages when the
+address has no `lang` parameter. At the moment it does **not** change the language of mail or the
+language stored for new users. Mail still uses the recipient's own language, then **Email → Settings
+→ Default email language**. Set both if you change it.
+
+**Time zone** (General, IANA name, default `UTC`) is used for business hours and for the daily
+buckets in statistics. Set it before you configure business hours.
+
+### SLA
+
+SLA is **on by default**, counted in business minutes, with business hours 24×7 until you change them
+under **Settings → SLA & automation**:
+
+| Priority | First response | Resolution |
+| --- | --- | --- |
+| urgent | 1 h | 8 h |
+| high | 4 h | 24 h |
+| normal | 8 h | 48 h |
+| low | 24 h | 96 h |
+
+- **Tickets created before the upgrade have no SLA.** They show "No SLA", are never warned about
+  and are not counted in the SLA percentages in statistics. Nothing is back-filled, and changing
+  their priority does not add deadlines.
+- While a ticket waits on the user, the resolution clock pauses (the first-response clock does not).
+  The first response is the first **public** agent reply.
+- Changing the targets, the business hours or turning SLA off applies to tickets created afterwards.
+  Existing deadlines are recomputed only when a ticket's priority changes or it stops waiting on the
+  user.
+- SLA warning mail (new kind `sla_warning`) goes to the assignee, or to agents with "new ticket"
+  mail on when the ticket is unassigned, once per deadline, when 60 minutes or less are left or the
+  deadline has passed. Agents can turn it off under **Notification preferences**. It needs email on
+  and, on Workers, the `*/5` trigger.
+
+### Automation
+
+- **Auto-resolve** (waiting on the user for more than 7 days, the requester gets the "resolved"
+  mail) and **auto-close** (resolved for more than 7 days) are **on by default** and also apply to
+  tickets from before the upgrade. The migration sets the "status changed" time of existing tickets
+  to their last update, resolution or closing time. So the first runs after the upgrade resolve old
+  waiting tickets and close old resolved tickets: up to 50 per job per run on Node, 10 on Workers,
+  every five minutes, until the backlog is done. To prevent this, set both values to `0` under
+  **Settings → SLA & automation** right after the upgrade (the first run is at most five minutes
+  away).
+- **Auto-assign** defaults to "none", so nothing changes. "Round robin" rotates over active agents
+  (members with the agent role who have signed in at least once); admins are not in the rotation.
+  A category's **default assignee** wins over round robin, even when auto-assign is "none".
+
+### Email templates
+
+- **`sla_warning`** is a new template kind (Chinese and English defaults). It uses the same ticket
+  variable as every other kind: **`{{ticket.no}}`** (for example `#000123`), not `ticket.number`.
+  Its own variables are `{{sla.target}}` (first response or resolution, in the mail's language) and
+  `{{sla.overdue}}` for `{{#if sla.overdue}}…{{/if}}`.
+- **Resolved mail and ratings**: the default `ticket_resolved` template now asks the requester to
+  rate the support, through the new variable **`{{rating.link}}`** (the ticket's rating form; the
+  "open in site" address when deep links are off). **If you customized the `ticket_resolved`
+  template, it does not show the rating link** until you add it, for example
+  `[Rate this support]({{rating.link}})`. Resetting the template to the default also brings it
+  back.
+- **A bare `{{link}}` in custom templates now arrives intact.** Before, a link written as a bare
+  `{{link}}` (not inside `[text]({{link}})`) went through Markdown, and the `_` and `-` in the link
+  code could turn into emphasis, so the mailed URL was broken. Now `{{link}}` and `{{rating.link}}`
+  are put in as-is, in the text and the HTML part. You do not need to change working templates. A bare
+  URL shows as plain text in the HTML part (most mail clients make it clickable). For a real link
+  button write `[View ticket]({{link}})`, as the defaults do.
+
+### Turnstile (optional)
+
+Turnstile is off by default. When it is on, it protects **creating a ticket** only.
+
+1. In the Cloudflare dashboard open **Turnstile → Add widget**. Add the host name of this app (the
+   host of `PUBLIC_URL`, not the sub2api host), and choose the "Managed" mode.
+2. Copy the **site key** and the **secret key**.
+3. In the app open **Settings → Limits**, paste both keys, tick **Require Turnstile when creating a
+   ticket** and save. Saving with Turnstile on but a key missing is refused (`422
+   TURNSTILE_INCOMPLETE`). The secret is stored encrypted, and the page only shows whether it is set.
+4. Create a test ticket as a user: the new-ticket form shows the Turnstile check.
+
+The server checks every token with `https://challenges.cloudflare.com/turnstile/v0/siteverify`
+(5-second timeout) and refuses when it cannot check: `400 TURNSTILE_FAILED` for a bad token,
+`503 TURNSTILE_UNAVAILABLE` when Cloudflare cannot be reached. On Docker / Node the server needs
+outbound HTTPS to `challenges.cloudflare.com`. The page's Content-Security-Policy already allows
+the Turnstile script and frame. The per-user limits on the same page start at the P3 values. A
+request that fails validation (`400`) no longer uses up quota.
+
+### sub2api user context (optional): know the risk
+
+**Settings → User context** shows agents the requester's sub2api balance, allowed groups, last use
+and 7-day usage next to a ticket. It is off by default. It calls sub2api's admin API
+(`GET /api/v1/admin/users/:id`, `GET /api/v1/admin/groups/all` and
+`GET /api/v1/admin/usage/stats`) with a **sub2api admin API key** that you store here (encrypted
+with `APP_SECRET`; it is never shown again or logged).
+
+- **An ordinary sub2api admin API key has full sub2api administrator rights.** Anyone who gets it
+  (from a leaked `APP_SECRET` and database, for example) controls your sub2api site. Agents only see
+  the fields above, but the key can do everything.
+- **Use a scoped key where you can.** sub2api supports scoped admin keys (prefix `adm_sc_`) with a
+  per-route policy. Create one that allows only the three `GET` routes above, with the
+  `users.balance.read` and `groups.read` permissions. The ticket center needs all three routes; with
+  one denied, the panel shows "Cannot reach the site" (`502 SUB2API_UNAVAILABLE`). A permission the key lacks just leaves that
+  field out (no balance without `users.balance.read`, no groups without `groups.read`). This was
+  checked against the sub2api source (`backend/internal/server/middleware/admin_auth.go`); check how
+  your sub2api version names the route permissions when you create the key.
+- Agents under the restricted visibility (below) only get context for tickets they can see; link
+  sessions never get it.
+
+### Other changes to know
+
+- **Agent visibility** (Settings → Agent visibility): default "all tickets", as before. "Assigned to
+  me and unassigned" hides other tickets from agents (not admins); hidden tickets answer `404`.
+- When an agent is deactivated or removed, their open tickets become unassigned (`in_progress` goes
+  back to `open`). Admins cannot demote, deactivate or remove themselves.
+- **Statistics** (agents and admins) and the **audit log** (admins) are new pages under Reports. CSV
+  exports are UTF-8 with a BOM, so Excel opens them correctly. Statistics use natural time; the SLA
+  percentages count only tickets with deadlines. The audit log is not cleaned up yet (planned for
+  P5).
+- The public `GET /api/categories` no longer includes `defaultAssigneeId` for requesters; the admin
+  list still has it.
+
+---
+
+## P3 → P4：客服工作台
+
+P4 把客服端做成了工作台：按营业时间计时的 SLA、自动化（轮流分配或按分类分配、自动解决、自动关闭、
+SLA 预警邮件）、标签与批量操作、快捷回复、"有人正在查看"提示、满意度评分、带 CSV 导出的统计、审计
+日志、品牌设置（站点名称、Logo、主题色、默认语言、时区）、可在后台修改的用户限额和可选的
+Cloudflare Turnstile、客服可见范围、可选的 sub2api 用户上下文，以及 **吊销所有邮件链接** 按钮。
+
+数据库迁移（`0005_workspace`）在 Docker / Node 启动时自动执行，Cloudflare 上由 `deploy:cf` 执行。
+**没有新增环境变量**。部署前请先看这几条：
+
+1. **Cloudflare Workers：加上第三个定时触发器** `*/5 * * * *`（见下文）。
+2. **升级前发出的邮件链接全部失效**（见下文）。
+3. **自动解决和自动关闭默认开启**，并且对已有工单同样生效（见下文）。不希望这样的话，升级后立即把
+   两个天数设为 0。
+4. 站点名称和"站内打开地址"改到 **设置 → 常规** 中修改。
+
+### Cloudflare Workers：第三个定时触发器
+
+P4 每 5 分钟运行一次自动化任务：SLA 预警、自动解决、自动关闭、清理"正在处理"标记。模板
+`packages/server/wrangler.jsonc` 里已经有了。如果你维护自己的配置，或者改过 `crons`，请在 P3 的两个
+触发器之外再加上 `"*/5 * * * *"`：
+
+```jsonc
+"triggers": { "crons": ["* * * * *", "*/15 * * * *", "*/5 * * * *"] },
+```
+
+每个触发器只运行自己的任务，因此都在 Workers 免费套餐每次调用 50 次 D1 查询的额度内；每天多出的
+288 次调用免费套餐也够用。缺少这个触发器不会报错，但不会发 SLA 预警，工单也永远不会被自动解决或
+关闭。部署后请确认触发器（控制台 → 你的 Worker → Settings → Triggers，或看 `wrangler deploy` 输出
+的 `triggers` 一行）。Docker / Node 不需要任何操作：这些任务由进程内的定时任务执行。
+
+### P4 之前发出的邮件链接失效
+
+链接访问码现在用包含**链接代际**的密钥签名（HKDF info 为 `ticket-link:<代际>`，见下文"吊销邮件链接"），
+受限会话也记录建立时的代际。P3 的访问码和受限会话没有代际，所以升级后：
+
+- 打开 P4 之前邮件里的链接，会显示"无法通过邮件链接打开"（"链接无效"），并提供 **在站内打开** 按钮；
+- 升级前通过这类链接建立的受限会话，在下一次请求时结束。
+
+用户可以改为在 sub2api 里打开工单，或者使用下一封通知邮件里的链接（新邮件带新链接）。退订链接不受
+影响，普通会话（嵌入 sub2api 使用）也不受影响。
+
+### 吊销邮件链接（代替更换 `APP_SECRET`）
+
+**邮件 → 设置 → 通知设置 → 吊销所有邮件链接**（仅管理员，需要确认）会把链接代际加一，立即生效：
+
+- 目前发出的所有链接访问码全部失效，包括投递记录里还在排队的邮件中的链接；
+- 所有通过邮件链接建立的受限会话立即结束（`401`）；
+- 之后发出的邮件带新的、可用的链接。
+
+它**不会**让普通会话退出，不影响退订链接（退订链接按设计永不过期），也不影响已保存的密钥。每次
+操作都会以 `links.revoke` 记入审计日志。
+
+有一个缺口：图片地址的签名有效期是 10 分钟，并向上取整到 5 分钟的整点。受限会话在吊销**之前**已经
+拿到的附件地址，吊销后**最多约 15 分钟**内仍然可用。
+
+P3 里作废链接的唯一办法是更换 `APP_SECRET`，现在请改用这个按钮。只有 `APP_SECRET` 本身泄露时才需要
+更换它：更换仍会让所有人退出登录，并让所有已保存的密钥无法解密。P4 中这些密钥包括 SMTP 密码、
+Resend API Key、**Turnstile 密钥（Secret Key）** 和 **sub2api 管理 API Key**，更换后请全部重新填写。
+在重新填写 Turnstile 密钥之前，只要 Turnstile 处于开启状态，新建工单会失败并返回
+`503 TURNSTILE_UNAVAILABLE`；在重新填写管理 API Key 之前，用户上下文返回 `409 USER_CONTEXT_DISABLED`。
+
+### 站点名称和"站内打开地址"移到"常规"
+
+站点名称和"站内打开地址"改为在 **设置 → 常规** 中修改（和 Logo、主题色、默认语言、时区在一起）。
+P3 的设置会被沿用：在第一次保存"常规"之前，它显示（邮件也使用）P3 邮件设置里的值；保存之后只以
+"常规"为准。邮件设置页面不再编辑这两项，改为提示去"常规"页面修改；第一次保存"常规"之后，通过 P3
+邮件设置接口提交的 `siteName` / `openInSiteUrl` 会被忽略。脚本请改用
+`PUT /api/admin/settings/general`。
+
+**默认语言**：**常规 → 默认语言** 是页面地址里没有 `lang` 参数时网页使用的语言。目前它**不影响**邮件
+语言，也不影响新用户保存的语言：邮件仍然先用收件人自己的语言，其次用 **邮件 → 设置 → 邮件默认语言**。
+如需修改，请两处都改。
+
+**时区**（常规，IANA 名称，默认 `UTC`）用于营业时间和统计的按天分桶。请在配置营业时间之前先设好。
+
+### SLA
+
+SLA **默认开启**，按营业分钟计时；在 **设置 → SLA 与自动化** 中修改之前，营业时间是 7×24：
+
+| 优先级 | 首次响应 | 解决 |
+| --- | --- | --- |
+| 紧急 | 1 小时 | 8 小时 |
+| 高 | 4 小时 | 24 小时 |
+| 普通 | 8 小时 | 48 小时 |
+| 低 | 24 小时 | 96 小时 |
+
+- **升级前创建的工单没有 SLA。** 它们显示"无 SLA"，不会触发预警，也不计入统计里的 SLA 达成率。不会
+  补算截止时间，修改它们的优先级也不会加上 SLA。
+- 工单处于"等待用户"时，解决时限暂停计时（首次响应时限不暂停）。首次响应以客服第一条**公开**回复
+  为准。
+- 修改时限、营业时间或关闭 SLA，只影响之后新建的工单。已有工单的截止时间只在修改优先级或结束
+  "等待用户"时重新计算。
+- SLA 预警邮件（新类型 `sla_warning`）发给处理人；未分配的工单发给开启了"新工单"邮件的客服。每个
+  截止时间只发一次，在剩余不超过 60 分钟或已经超时时发出。客服可以在 **通知偏好** 中关闭。它需要
+  开启邮件，Workers 上还需要 `*/5` 触发器。
+
+### 自动化
+
+- **自动解决**（等待用户超过 7 天，提交人会收到"已解决"邮件）和**自动关闭**（已解决超过 7 天）**默认
+  开启**，并且对升级前的工单同样生效。迁移会把已有工单的"状态变更时间"设为它们最后一次更新、解决
+  或关闭的时间。因此升级后的头几轮会解决长期等待用户的旧工单、关闭早已解决的旧工单：每 5 分钟一轮，
+  每项任务每轮最多 50 张（Node）或 10 张（Workers），直到处理完。如果不希望这样，请在升级后立即到
+  **设置 → SLA 与自动化** 把两个天数都设为 `0`（第一轮最多 5 分钟后就会运行）。
+- **自动分配**默认"不分配"，所以没有变化。"轮流分配"在在职客服之间轮转（角色为客服、且至少登录过
+  一次的成员），管理员不参与轮转。分类的**默认处理人**优先于轮流分配，即使自动分配设为"不分配"也
+  生效。
+
+### 邮件模板
+
+- **`sla_warning`** 是新的模板类型（有中英文默认模板）。它和其他类型使用同一个工单编号变量
+  **`{{ticket.no}}`**（例如 `#000123`），不是 `ticket.number`。它自己的变量有 `{{sla.target}}`
+  （首次响应或解决，按邮件语言显示）和 `{{sla.overdue}}`（用于 `{{#if sla.overdue}}…{{/if}}`）。
+- **已解决邮件与评分**：默认的 `ticket_resolved` 模板新增一句邀请提交人评分，使用新变量
+  **`{{rating.link}}`**（工单页的评分区；深链接关闭时为"站内打开地址"）。**如果你自定义过
+  `ticket_resolved` 模板，在加上这个变量之前邮件里不会有评分链接**，例如加上
+  `[为本次服务评分]({{rating.link}})`。把模板恢复为默认也可以。
+- **自定义模板里单独写的 `{{link}}` 现在能完整送达。** 以前，没有写成 `[文字]({{link}})`、而是单独写的
+  `{{link}}` 会经过 Markdown 处理，访问码里的 `_` 和 `-` 可能被当成强调符号，邮件里的地址因此被
+  破坏。现在 `{{link}}` 和 `{{rating.link}}` 在纯文本和 HTML 中都原样填入。原本正常的模板不需要修改。
+  单独写的地址在 HTML 中显示为普通文本（多数邮件客户端会自动识别成链接）；需要真正的链接按钮时，
+  请像默认模板一样写成 `[查看工单]({{link}})`。
+
+### Turnstile（可选）
+
+Turnstile 默认关闭。开启后只保护**新建工单**。
+
+1. 在 Cloudflare 控制台打开 **Turnstile → Add widget**，填入本应用的主机名（`PUBLIC_URL` 的主机名，
+   不是 sub2api 的），模式选"Managed"。
+2. 复制**站点密钥（Site Key）**和**密钥（Secret Key）**。
+3. 在本应用中打开 **设置 → 限额**，填入两个密钥，勾选 **新建工单时要求 Turnstile 验证** 并保存。开启
+   Turnstile 但缺少任何一个密钥时无法保存（`422 TURNSTILE_INCOMPLETE`）。密钥加密保存，页面只显示是否
+   已设置。
+4. 以普通用户身份新建一张测试工单：新建工单页面会出现 Turnstile 验证。
+
+服务端用 `https://challenges.cloudflare.com/turnstile/v0/siteverify` 校验每个令牌（超时 5 秒），无法
+校验时一律拒绝：令牌无效返回 `400 TURNSTILE_FAILED`，连不上 Cloudflare 返回
+`503 TURNSTILE_UNAVAILABLE`。Docker / Node 上服务器需要能通过 HTTPS 访问 `challenges.cloudflare.com`。
+页面的 Content-Security-Policy 已经允许 Turnstile 的脚本和框架。同一页面上的用户限额初始值与 P3
+相同；校验失败（`400`）的请求不再消耗配额。
+
+### sub2api 用户上下文（可选）：请了解风险
+
+**设置 → 用户上下文** 会在工单旁向客服显示提交人在 sub2api 中的余额、授权分组、最近使用时间和近 7 天
+用量。默认关闭。它使用你保存在这里的 **sub2api 管理 API Key**（用 `APP_SECRET` 加密保存，保存后不再
+显示，也不会写入日志）调用 sub2api 管理接口（`GET /api/v1/admin/users/:id`、
+`GET /api/v1/admin/groups/all`、`GET /api/v1/admin/usage/stats`）。
+
+- **普通的 sub2api 管理 API Key 拥有 sub2api 管理员的全部权限。** 任何拿到它的人（例如同时拿到了泄露
+  的 `APP_SECRET` 和数据库）都能控制你的 sub2api 站点。客服只能看到上面这些字段，但这个 key 什么都
+  能做。
+- **尽量使用受限 key。** sub2api 支持带按路由授权策略的受限管理 key（前缀 `adm_sc_`）。请创建一个只
+  允许上面三个 `GET` 接口、并带有 `users.balance.read` 和 `groups.read` 权限的 key。工单中心三个接口
+  都要用到，其中任何一个被拒绝，面板都会显示"无法连接到站点"（`502 SUB2API_UNAVAILABLE`）。key 缺少某个权限时，只是不显示对应
+  字段（没有 `users.balance.read` 就没有余额，没有 `groups.read` 就没有分组）。以上已对照 sub2api 源码
+  （`backend/internal/server/middleware/admin_auth.go`）核实；创建 key 时请以你所用的 sub2api 版本中
+  路由权限的实际名称为准。
+- 受"客服可见范围"限制的客服只能看到自己可见工单的用户上下文；邮件链接的受限会话永远看不到。
+
+### 其他变化
+
+- **客服可见范围**（设置 → 客服可见范围）：默认"全部工单"，与以前一样。选"分给自己的和未分配的"后，
+  客服（管理员不受限）看不到其他工单，访问时返回 `404`。
+- 客服被停用或移除时，其未关闭的工单全部改为未分配（`in_progress` 改回 `open`）。管理员不能把自己
+  降级、停用或移除。
+- **统计**（客服和管理员可看）和**审计日志**（仅管理员）是"报表"下的新页面。CSV 导出为带 BOM 的
+  UTF-8，Excel 能直接正确打开。统计按自然时间计算；SLA 达成率只统计有截止时间的工单。审计日志暂不
+  自动清理（计划在 P5 提供）。
+- 公开接口 `GET /api/categories` 不再向提交人返回 `defaultAssigneeId`；管理员的分类列表仍然包含它。
+
+---
 
 ## P2 → P3 (email notifications)
 
@@ -132,7 +506,9 @@ read and answer the ticket without going through sub2api first.
   expired work again (up to 14 days after it was mailed), and restricted sessions that have not
   expired work again too (up to 12 hours).
 - **To revoke every link for good, rotate `APP_SECRET`** (`wrangler secret put APP_SECRET` on
-  Workers; change it in `.env` and recreate the container on Docker). This also:
+  Workers; change it in `.env` and recreate the container on Docker). Since P4, use the **Revoke
+  all email links** button instead (see [P3 → P4](#revoking-email-links-replaces-rotating-app_secret)).
+  Rotating also:
   - signs everyone out: all sessions, ordinary and restricted, become invalid. Users of the
     embedded app just reload sub2api;
   - invalidates every mailed ticket link and unsubscribe link, including mails still waiting in the
@@ -250,7 +626,8 @@ P3 会在工单变化时发邮件：新工单、用户回复、客服回复、�
 - **这是暂停，不是作废。** 重新开启后，所有未过期的访问码（发出后 14 天内）重新可用，未过期的受限
   会话（12 小时内）也重新可用。
 - **要永久作废所有链接，请更换 `APP_SECRET`**（Workers 上用 `wrangler secret put APP_SECRET`；
-  Docker 上修改 `.env` 后重建容器）。这同时会：
+  Docker 上修改 `.env` 后重建容器）。P4 起请改用 **吊销所有邮件链接** 按钮（见
+  [P3 → P4](#吊销邮件链接代替更换-app_secret)）。更换 `APP_SECRET` 同时会：
   - 让所有人退出登录：普通会话和受限会话全部失效。嵌入 sub2api 使用的用户刷新 sub2api 页面即可；
   - 让所有已发出的工单链接和退订链接失效，包括投递记录里还在排队的邮件；
   - 让已保存的 SMTP 密码和 Resend API Key 无法解密（它们用从 `APP_SECRET` 派生的密钥加密）。邮件投递
