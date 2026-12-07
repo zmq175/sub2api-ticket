@@ -38,6 +38,9 @@ export async function liveSchema(db: Db, dialect: Dialect): Promise<Map<string, 
  * rows), so a `SELECT *` of each table shows its full column set.
  */
 export async function seedOneRowPerTable(db: Db, t = 1_700_000_000_000): Promise<void> {
+  // Migration 0002 stamps the default category with the migration time (whole seconds on SQLite,
+  // milliseconds on PG): pin it so databases seeded at different moments hold identical data.
+  await db.updateTable('categories').set({ createdAt: t, updatedAt: t }).execute()
   const category = await db.selectFrom('categories').select('id').executeTakeFirstOrThrow()
   await db
     .insertInto('settings')

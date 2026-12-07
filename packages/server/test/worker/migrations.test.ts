@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { expect, test } from 'vitest'
-import { gunzip, gzip } from '../../src/backup/gzip'
+import { GunzipError, gunzip, gzip } from '../../src/backup/gzip'
 import { currentSchema, readTablePage } from '../../src/backup/rows'
 import { BACKUP_TABLES } from '../../src/backup/tables'
 import { parseTar, TAR_EOF, tarEntry } from '../../src/backup/tar'
@@ -113,6 +113,9 @@ test('tar and gzip work in workerd', async () => {
   const data = new TextEncoder().encode('{"a":1}\n')
   const segment = await gzip(new Uint8Array([...tarEntry('manifest.json', data, 1), ...TAR_EOF]))
   const tar = await gunzip(segment)
+  // Several members are rejected with the same error as on Node.
+  const two = new Uint8Array([...segment, ...(await gzip(TAR_EOF))])
+  await expect(gunzip(two)).rejects.toThrow(GunzipError)
   async function* once() {
     yield tar
   }

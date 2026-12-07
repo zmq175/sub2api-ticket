@@ -16,19 +16,35 @@ export function gzip(data: Uint8Array): Promise<Uint8Array> {
   return pipe(data, new CompressionStream('gzip'))
 }
 
+/** Input that is not exactly one valid gzip member (corrupt, truncated, or several members). */
+export class GunzipError extends Error {
+  constructor(cause?: unknown) {
+    super('gunzip: expected a single valid gzip member', { cause })
+    this.name = 'GunzipError'
+  }
+}
+
 /**
- * Decodes exactly one gzip member (one segment). Runtimes differ on concatenated members (Node
- * decodes them all, others may stop or fail), so that input is rejected: read a whole multi-member
- * archive with a streaming reader such as Node's zlib instead.
+ * Decodes exactly one gzip member (one segment). Every failure is a `GunzipError`: runtimes
+ * disagree on concatenated members (some Node builds decode them all, others and Workers may stop
+ * or throw their own error), so that input is detected and rejected here, identically everywhere.
+ * Read a whole multi-member archive with a streaming reader such as Node's zlib instead.
  */
 export async function gunzip(data: Uint8Array): Promise<Uint8Array> {
-  const out = await pipe(data, new DecompressionStream('gzip'))
-  // The trailer's ISIZE is the member's length mod 2^32; with more members it describes only the last.
-  if (data.byteLength < 18) throw new Error('gunzip: truncated gzip member')
+  // 10-byte header + empty deflate block + 8-byte trailer.
+  if (data.byteLength < 20) throw new GunzipError()
+  let out: Uint8Array
+  try {
+    out = await pipe(data, new DecompressionStream('gzip'))
+  } catch (e) {
+    throw new GunzipError(e)
+  }
+  // The trailer's ISIZE is the member's length mod 2^32; with more members it describes only the
+  // last one, so a runtime that decoded them all is caught here.
   const isize = new DataView(data.buffer, data.byteOffset + data.byteLength - 4, 4).getUint32(
     0,
     true,
   )
-  if (isize !== out.byteLength % 2 ** 32) throw new Error('gunzip: expected a single gzip member')
+  if (isize !== out.byteLength % 2 ** 32) throw new GunzipError()
   return out
 }

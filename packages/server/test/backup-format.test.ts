@@ -3,7 +3,7 @@ import { gunzipSync } from 'node:zlib'
 import { RESTORE_EXIT_CODES } from '@sub2api-ticket/shared'
 import { afterAll, describe, expect, test } from 'vitest'
 import { canonicalDump } from '../src/backup/canonical'
-import { gunzip, gzip } from '../src/backup/gzip'
+import { GunzipError, gunzip, gzip } from '../src/backup/gzip'
 import { currentSchema, encodeRow, readTablePage } from '../src/backup/rows'
 import { secretCheck } from '../src/backup/secret-check'
 import { BACKUP_TABLES, type TableSpec } from '../src/backup/tables'
@@ -352,15 +352,20 @@ describe('gzip', () => {
       true,
     )
     // ...and refuses several members rather than guessing.
-    await expect(gunzip(file)).rejects.toThrow(/single gzip member/)
+    // (Node builds disagree here: some decode every member, some throw their own error.)
+    await expect(gunzip(file)).rejects.toThrow(GunzipError)
+    await expect(gunzip(file)).rejects.toThrow(/^gunzip: expected a single valid gzip member$/)
   })
 
   test('gunzip rejects corrupt data', async () => {
     const z = await gzip(enc.encode('x'.repeat(1000)))
     const bad = z.slice()
     bad[bad.length - 6] = (bad[bad.length - 6] ?? 0) ^ 0xff // CRC
-    await expect(gunzip(bad)).rejects.toThrow()
-    await expect(gunzip(z.subarray(0, z.length - 4))).rejects.toThrow()
+    await expect(gunzip(bad)).rejects.toThrow(GunzipError)
+    await expect(gunzip(z.subarray(0, z.length - 4))).rejects.toThrow(GunzipError)
+    await expect(gunzip(enc.encode('not gzip at all, just text'))).rejects.toThrow(GunzipError)
+    await expect(gunzip(new Uint8Array(0))).rejects.toThrow(GunzipError)
+    expect(await gunzip(await gzip(new Uint8Array(0)))).toEqual(new Uint8Array(0))
   })
 })
 
