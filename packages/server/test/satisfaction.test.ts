@@ -92,6 +92,29 @@ describe.each(dialectsUnderTest())('satisfaction rating (%s)', (d) => {
     expect((await j(r)).rating).toEqual({ rating: 3, comment: null, at: c.deps.now() })
   })
 
+  test('the comment is stored trimmed; whitespace only is null', async () => {
+    const c = await setup()
+    const a = await c.create()
+    const b = await c.create()
+    await c.setStatus(a.number, 'resolved')
+    await c.setStatus(b.number, 'resolved')
+    const ra = await c.rate(c.user, a.number, { rating: 4, comment: '  thanks!\n ' })
+    expect((await j(ra)).rating.comment).toBe('thanks!')
+    const rb = await c.rate(c.user, b.number, { rating: 4, comment: ' \n\t ' })
+    expect((await j(rb)).rating.comment).toBeNull()
+    const rows = await c.db
+      .selectFrom('tickets')
+      .select(['id', 'ratingComment'])
+      .where('id', 'in', [a.id, b.id])
+      .execute()
+    expect(new Map(rows.map((x) => [x.id, x.ratingComment]))).toEqual(
+      new Map([
+        [a.id, 'thanks!'],
+        [b.id, null],
+      ]),
+    )
+  })
+
   test('open, in_progress and waiting_user tickets cannot be rated (409 INVALID_TRANSITION)', async () => {
     const c = await setup()
     const t = await c.create()

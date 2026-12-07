@@ -146,6 +146,18 @@ describe.each(dialectsUnderTest())('audit log list and CSV (%s)', (d) => {
   test('CSV has the same rows as JSON (all pages), formula-safe, with a file name', async () => {
     const c = await setup()
     await seed(c)
+    // Cells that would be formulas: an actor's username and a target id.
+    await c.db
+      .updateTable('users')
+      .set({ username: '@SUM(1)' })
+      .where('id', '=', c.agent.userId)
+      .execute()
+    await c.add(T0 + 5 * MIN, {
+      actorId: c.agent.userId,
+      action: 'ticket.tags',
+      targetType: 'ticket',
+      targetId: '=HYPERLINK("http://e.vil","x")',
+    })
     const q = 'from=0&pageSize=1&page=2' // paging does not apply to the export
     const json = await j(await c.get(c.admin, '/api/admin/audit?pageSize=50'))
     const r = await c.get(c.admin, `/api/admin/audit.csv?${q}`)
@@ -166,6 +178,7 @@ describe.each(dialectsUnderTest())('audit log list and CSV (%s)', (d) => {
       'targetId',
       'data',
     ])
+    const formulaSafe = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v)
     expect(rows.slice(1)).toEqual(
       json.items.map(
         (i: {
@@ -175,16 +188,24 @@ describe.each(dialectsUnderTest())('audit log list and CSV (%s)', (d) => {
           targetType: string
           targetId: string
           data: unknown
-        }) => [
-          new Date(i.createdAt).toISOString(),
-          i.actor?.id ?? '',
-          i.actor?.name ?? '',
-          i.action,
-          i.targetType,
-          i.targetId,
-          i.data === null ? '' : JSON.stringify(i.data),
-        ],
+        }) =>
+          [
+            new Date(i.createdAt).toISOString(),
+            i.actor?.id ?? '',
+            i.actor?.name ?? '',
+            i.action,
+            i.targetType,
+            i.targetId,
+            i.data === null ? '' : JSON.stringify(i.data),
+          ].map(formulaSafe),
       ),
+    )
+    // End to end: the newest row's actor name and target id are prefixed, then quoted.
+    expect(json.items[0].targetId).toBe('=HYPERLINK("http://e.vil","x")')
+    expect(rows[1]?.[2]).toBe("'@SUM(1)")
+    expect(rows[1]?.[5]).toBe(`'=HYPERLINK("http://e.vil","x")`)
+    expect(text).toContain(
+      `,'@SUM(1),ticket.tags,ticket,"'=HYPERLINK(""http://e.vil"",""x"")",\r\n`,
     )
     // Filters apply to the export too.
     const filtered = parseCsv(

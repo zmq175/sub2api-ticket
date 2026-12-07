@@ -13,6 +13,7 @@ import { countingD1 } from './counting-d1'
 const j = async (r: Response): Promise<any> => r.json()
 
 const MIN = 60_000
+const DAY = 86_400_000
 const BUDGET = 40
 const STATS_BUDGET = 10
 
@@ -120,14 +121,29 @@ describe('reports on D1', () => {
     expect(rating).toBeLessThanOrEqual(BUDGET)
     await counting(() => call(user, 'POST', `/api/tickets/${second}/rating`, { rating: 5 }), 409)
 
+    // The last ticket goes untouched since 20 days ago, its first response 1 day overdue: the
+    // aggregate over running tickets outside the main read must count the miss (D1 SQL).
+    const lastNumber = numbers[3] as number
+    await env.DB.prepare(
+      'update tickets set created_at = ?, last_activity_at = ?, first_response_due_at = ? where number = ?',
+    )
+      .bind(now - 20 * DAY, now - 20 * DAY, now - DAY, lastNumber)
+      .run()
+
     const stats = await counting(() => call(agent, 'GET', '/api/stats?days=90'), 200)
     expect(stats).toBeLessThanOrEqual(STATS_BUDGET)
+    // Pinned: auth (2) + settings + tickets + open-assigned + team + untouched-miss aggregate.
+    expect(stats).toBe(7)
     const s = await j(await call(agent, 'GET', '/api/stats?days=7'))
-    expect(s.daily.at(-1)).toEqual({ date: '2026-12-07', created: 4, resolved: 1 })
+    expect(s.daily.at(-1)).toEqual({ date: '2026-12-07', created: 3, resolved: 1 })
     expect(s.satisfaction).toMatchObject({ avg: 5, count: 1 })
+    // First response: one met (ticket 1), one missed (the untouched ticket).
+    expect(s.sla).toEqual({ firstResponseMetPct: 50, resolutionMetPct: 100 })
     for (const kind of ['daily', 'agents']) {
       const n = await counting(() => call(admin, 'GET', `/api/stats.csv?days=30&kind=${kind}`), 200)
       expect(n).toBeLessThanOrEqual(STATS_BUDGET)
+      // Admin by sub2api role: no team lookup in auth.
+      expect(n).toBe(6)
     }
 
     const audit = await counting(() => call(admin, 'GET', '/api/admin/audit?pageSize=50'), 200)

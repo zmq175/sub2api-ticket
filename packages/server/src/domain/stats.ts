@@ -38,6 +38,19 @@ function durations(minutes: number[]): DurationStats {
 const pct = (met: number, total: number) =>
   total === 0 ? null : Math.round((met * 1000) / total) / 10
 
+/**
+ * The window: the last `days` local calendar days in `timeZone`, today included. `firstDay` is a
+ * day number (days since 1970-01-01), `from` the UTC instant of its local midnight.
+ */
+export function statsWindow(
+  now: number,
+  days: number,
+  timeZone: string,
+): { firstDay: number; from: number } {
+  const firstDay = localDayOf(now, timeZone) - days + 1
+  return { firstDay, from: localToUtc(firstDay * DAY, timeZone) }
+}
+
 /** Natural (wall-clock) minutes from a to b, whole minutes. */
 const minutesBetween = (a: number, b: number) => Math.round((b - a) / MIN)
 
@@ -48,17 +61,22 @@ const minutesBetween = (a: number, b: number) => Math.round((b - a) / MIN)
  * - `firstResponse` / `resolution`: natural minutes from creation, for first responses and
  *   resolutions given in the window (median and P90, nearest rank);
  * - `sla`: of the deadlines settled in the window, the share met. A deadline is settled when its
- *   event happened (met if at or before the deadline), or when it passed in the window without
- *   it (missed: first response on a ticket not yet resolved or closed; resolution on an open or
- *   in-progress ticket, a ticket waiting for the user is paused). Tickets without a deadline
- *   do not count;
+ *   event happened in the window (met if at or before the deadline), or when it lapsed in the
+ *   window without the event while the ticket was still running: missed if
+ *   `from <= due < end`, where `end` is when the clock stopped — resolved or closed (and, for
+ *   resolution, paused waiting for the user) — else now. A later status change cannot erase
+ *   such a miss.
+ *   Tickets without a deadline do not count;
  * - `satisfaction`: ratings given in the window;
  * - `agents`: active team members (plus anyone else assigned something in the data), with their
  *   currently open assigned tickets (all time), resolutions in the window and the median first
  *   response of their tickets in the window (by current assignee).
  * Reads only the needed columns of tickets active in the window (`last_activity_at`, which every
- * creation, reply, status change and rating moves), newest first, at most `maxTickets`. Four
- * queries (one more to name assignees who are no longer team members).
+ * creation, reply, status change and rating moves), newest first, at most `maxTickets`. Running
+ * tickets untouched since before the window can still miss a deadline inside it: one aggregate
+ * over the active statuses (disjoint from the main read: `last_activity_at < from`) counts those
+ * misses with the same rule. Five queries (one more to name assignees who are no longer team
+ * members).
  */
 export async function computeStats(
   deps: Deps,
@@ -68,11 +86,10 @@ export async function computeStats(
   const max = opts.maxTickets ?? STATS_MAX_TICKETS
   const now = deps.now()
   const { timezone } = await getGeneralSettings(deps)
-  const firstDay = localDayOf(now, timezone) - days + 1
-  const from = localToUtc(firstDay * DAY, timezone)
+  const { firstDay, from } = statsWindow(now, days, timezone)
   const { db } = deps
 
-  const [read, openRows, team] = await Promise.all([
+  const [read, openRows, team, untouched] = await Promise.all([
     db
       .selectFrom('tickets')
       .select([
@@ -83,6 +100,8 @@ export async function computeStats(
         'firstResponseDueAt',
         'resolvedAt',
         'resolveDueAt',
+        'slaPausedAt',
+        'closedAt',
         'rating',
         'ratedAt',
       ])
@@ -104,11 +123,27 @@ export async function computeStats(
       .select(['u.id as id', 'u.username as name'])
       .where('t.active', '=', 1)
       .execute(),
+    // Misses of running tickets the main read does not see (same rule as `lapsed` below; such
+    // tickets are neither closed nor answered/resolved, active statuses only).
+    db
+      .selectFrom('tickets')
+      .select([
+        sql<number | string | null>`sum(case when first_response_at is null
+          and first_response_due_at >= ${from} and first_response_due_at < ${now}
+          then 1 else 0 end)`.as('fr'),
+        sql<number | string | null>`sum(case when resolve_due_at >= ${from}
+          and resolve_due_at < coalesce(sla_paused_at, ${now}) then 1 else 0 end)`.as('res'),
+      ])
+      .where('status', 'in', ACTIVE)
+      .where('lastActivityAt', '<', from)
+      .executeTakeFirst(),
   ])
   const truncated = read.length > max
   const rows = truncated ? read.slice(0, max) : read
 
   const inWindow = (t: number | null): t is number => t !== null && t >= from
+  /** A deadline that lapsed inside the window before the ticket's clock stopped at `end`. */
+  const lapsed = (due: number, end: number) => due >= from && due < end
   const daily = Array.from({ length: days }, (_, i) => ({
     date: new Date((firstDay + i) * DAY).toISOString().slice(0, 10),
     created: 0,
@@ -137,7 +172,8 @@ export async function computeStats(
     const resolved = num(r.resolvedAt)
     const resDue = num(r.resolveDueAt)
     const ratedAt = num(r.ratedAt)
-    const done = r.status === 'resolved' || r.status === 'closed'
+    // When the ticket stopped running (resolved or closed); for resolution `resolved` is null here.
+    const stopped = Math.min(resolved ?? now, num(r.closedAt) ?? now, now)
 
     if (inWindow(created)) {
       const b = bucket(created)
@@ -163,7 +199,7 @@ export async function computeStats(
           sla.frTotal++
           if (fr <= frDue) sla.frMet++
         }
-      } else if (!done && inWindow(frDue) && frDue < now) {
+      } else if (lapsed(frDue, stopped)) {
         sla.frTotal++
       }
     }
@@ -173,15 +209,15 @@ export async function computeStats(
           sla.resTotal++
           if (resolved <= resDue) sla.resMet++
         }
-      } else if (
-        (r.status === 'open' || r.status === 'in_progress') &&
-        inWindow(resDue) &&
-        resDue < now
-      ) {
+      } else if (lapsed(resDue, Math.min(num(r.slaPausedAt) ?? now, stopped))) {
         sla.resTotal++
       }
     }
   }
+
+  // PG returns sums as strings, and null over no rows.
+  sla.frTotal += Number(untouched?.fr ?? 0)
+  sla.resTotal += Number(untouched?.res ?? 0)
 
   const counts = [1, 2, 3, 4, 5].map((v) => ratings.filter((n) => n === v).length)
   const distribution = counts as StatsDto['satisfaction']['distribution']

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'vitest'
-import { computeStats, percentile } from '../src/domain/stats'
+import { computeStats, percentile, statsWindow } from '../src/domain/stats'
 import { uuidv7 } from '../src/ids'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
@@ -306,6 +306,152 @@ describe.each(dialectsUnderTest())('stats (%s)', (d) => {
     expect(r.status).toBe(403)
     expect((await j(r)).error.code).toBe('FORBIDDEN')
     expect((await c.get(c.user, '/api/stats.csv?days=7&kind=daily')).status).toBe(403)
+  })
+
+  /** Minutes from `created` to the Shanghai time `at` (for due offsets). */
+  const until = (created: number, at: string) => (sh(at) - created) / MIN
+
+  test('running tickets untouched since before the window still miss deadlines inside it', async () => {
+    const c = await setup()
+    // Met in the window (main read): first response 10/30, resolution 60/120.
+    await c.insert({
+      created: sh('12-03T10:00'),
+      fr: 10,
+      rs: 60,
+      status: 'resolved',
+      frDue: 30,
+      resDue: 120,
+    })
+    // All below: last activity before the window (12-01 00:00).
+    const created = sh('11-25T10:00')
+    // Never answered, first-response deadline 12-02 → a miss.
+    await c.insert({ created, status: 'open', frDue: until(created, '12-02T10:00') })
+    // Answered before the window, resolution deadline 12-03 → a miss.
+    await c.insert({
+      created,
+      fr: 30,
+      status: 'in_progress',
+      resDue: until(created, '12-03T10:00'),
+    })
+    // Paused (waiting for the user) before its resolution deadline: not a miss.
+    await c.insert({
+      created,
+      fr: 30,
+      status: 'waiting_user',
+      paused: sh('11-26T00:00'),
+      resDue: until(created, '12-03T10:00'),
+    })
+    // Resolved / closed before the window: their clocks had stopped, no miss.
+    await c.insert({
+      created,
+      rs: 60,
+      status: 'resolved',
+      frDue: until(created, '12-02T10:00'),
+      resDue: until(created, '12-02T10:00'),
+    })
+    await c.insert({
+      created,
+      status: 'closed',
+      closedAt: created + 60 * MIN,
+      frDue: until(created, '12-02T10:00'),
+      resDue: until(created, '12-02T10:00'),
+    })
+    // Deadlines before the window or still ahead: not settled in it.
+    await c.insert({
+      created,
+      status: 'open',
+      frDue: until(created, '11-30T10:00'),
+      resDue: until(created, '12-09T10:00'),
+    })
+    const s = await j(await c.get(c.a1, '/api/stats?days=7'))
+    expect(s.sla).toEqual({ firstResponseMetPct: 50, resolutionMetPct: 50 })
+  })
+
+  test('a later status change does not erase a miss incurred in the window', async () => {
+    const c = await setup()
+    await c.insert({
+      created: sh('12-03T10:00'),
+      fr: 10,
+      rs: 60,
+      status: 'resolved',
+      frDue: 30,
+      resDue: 120,
+    })
+    const created = sh('12-02T10:00')
+    // Closed unanswered and unresolved after both deadlines: two misses.
+    await c.insert({
+      created,
+      status: 'closed',
+      closedAt: sh('12-05T10:00'),
+      frDue: until(created, '12-02T11:00'),
+      resDue: until(created, '12-04T10:00'),
+    })
+    // Paused for the user after the resolution deadline: a miss.
+    await c.insert({
+      created,
+      fr: 10,
+      status: 'waiting_user',
+      paused: sh('12-05T10:00'),
+      resDue: until(created, '12-04T10:00'),
+    })
+    // Paused before it (the deadline moves on resume): not a miss.
+    await c.insert({
+      created,
+      fr: 10,
+      status: 'waiting_user',
+      paused: sh('12-03T10:00'),
+      resDue: until(created, '12-04T10:00'),
+    })
+    // Closed before both deadlines: nothing to settle.
+    await c.insert({
+      created,
+      status: 'closed',
+      closedAt: sh('12-03T10:00'),
+      frDue: until(created, '12-04T10:00'),
+      resDue: until(created, '12-04T10:00'),
+    })
+    // Resolved without a public reply before its first-response deadline: not a miss.
+    await c.insert({
+      created,
+      rs: 60,
+      status: 'resolved',
+      frDue: until(created, '12-03T10:00'),
+    })
+    const s = await j(await c.get(c.a1, '/api/stats?days=7'))
+    // First response: met 1, missed 1. Resolution: met 1, missed 2.
+    expect(s.sla).toEqual({ firstResponseMetPct: 50, resolutionMetPct: 33.3 })
+  })
+
+  test('America/New_York across the 25-hour 2026-11-01: window start and day labels', async () => {
+    const c = await setup()
+    await c.db
+      .updateTable('settings')
+      .set({ valueJson: JSON.stringify({ timezone: 'America/New_York' }) })
+      .where('key', '=', 'general')
+      .execute()
+    const now = Date.parse('2026-11-03T12:00:00-05:00')
+    c.advance(now - c.deps.now())
+    const w = statsWindow(now, 7, 'America/New_York')
+    // Local midnight of 10-28 is still daylight time (UTC-4).
+    expect(w.from).toBe(Date.parse('2026-10-28T00:00:00-04:00'))
+    expect(new Date(w.firstDay * 86_400_000).toISOString().slice(0, 10)).toBe('2026-10-28')
+    const ny = (s: string) => Date.parse(s)
+    await c.insert({ created: ny('2026-10-27T23:59:00-04:00'), status: 'open' }) // before
+    await c.insert({ created: ny('2026-10-28T00:00:00-04:00'), status: 'open' }) // first instant
+    await c.insert({ created: ny('2026-11-01T01:30:00-04:00'), status: 'open' }) // 01:30 EDT
+    await c.insert({ created: ny('2026-11-01T01:30:00-05:00'), status: 'open' }) // 01:30 EST
+    await c.insert({ created: ny('2026-11-01T23:30:00-05:00'), status: 'open' }) // hour 25
+    await c.insert({ created: ny('2026-11-02T00:30:00-05:00'), status: 'open' })
+    const s = await computeStats(c.deps, 7)
+    expect(s.daily.map((d) => [d.date, d.created])).toEqual([
+      ['2026-10-28', 1],
+      ['2026-10-29', 0],
+      ['2026-10-30', 0],
+      ['2026-10-31', 0],
+      ['2026-11-01', 3],
+      ['2026-11-02', 1],
+      ['2026-11-03', 0],
+    ])
   })
 
   test('more tickets than the read cap: the most recently active are used, truncated: true', async () => {

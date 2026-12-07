@@ -29,7 +29,7 @@ export async function rateTicket(
   if (row.rating !== null) throw alreadyRated()
   if (!(RATABLE as readonly string[]).includes(row.status)) throw notRatable(row.status)
   const now = deps.now()
-  const comment = body.comment?.trim() ? body.comment : null
+  const comment = body.comment?.trim() || null
   await db
     .updateTable('tickets')
     .set({ rating: body.rating, ratingComment: comment, ratedAt: now, lastActivityAt: now })
