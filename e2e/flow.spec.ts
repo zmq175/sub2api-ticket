@@ -1,4 +1,5 @@
 import { expect, type FrameLocator, type Page, test } from '@playwright/test'
+import { authFor, ensureCategory, ensureTeamMember } from './setup'
 
 const MOCK = 'http://localhost:4100'
 const TICKET = 'http://localhost:4101'
@@ -7,12 +8,6 @@ const BODY = 'Payment failed.\n\n<script>alert(1)</script>\n\nrequest id: abc'
 const PUBLIC_REPLY = 'We are looking into it (public)'
 const INTERNAL_NOTE = 'secret internal note: check ledger'
 const USER_FOLLOWUP = 'Here are the details you asked for'
-
-async function sessionFor(request: import('@playwright/test').APIRequestContext, token: string) {
-  const res = await request.post(`${TICKET}/api/auth/exchange`, { data: { token } })
-  expect(res.ok()).toBeTruthy()
-  return (await res.json()) as { session: string }
-}
 
 function embedded(page: Page, as: string) {
   return page.goto(`${MOCK}/custom/1?as=${as}`).then(() => ({
@@ -32,20 +27,12 @@ async function openTicketAsUser(frame: FrameLocator) {
 test.describe.configure({ mode: 'serial' })
 test.use({ locale: 'zh-CN' })
 
+// Retry-safe (setup.ts): a retry re-runs this against the data of the first attempt.
 test.beforeAll(async ({ request }) => {
-  const admin = await sessionFor(request, 'admin-token')
-  const auth = { Authorization: `Bearer ${admin.session}` }
-  const cat = await request.post(`${TICKET}/api/admin/categories`, {
-    headers: auth,
-    data: { nameZh: '账单问题', nameEn: 'Billing', sort: 1 },
-  })
-  expect(cat.status()).toBe(201)
+  const auth = await authFor(request, 'admin-token')
+  await ensureCategory(request, auth, { nameZh: '账单问题', nameEn: 'Billing', sort: 1 })
   // Added with different email casing than sub2api reports; must bind on first login.
-  const member = await request.post(`${TICKET}/api/admin/team`, {
-    headers: auth,
-    data: { email: 'AGENT@e2e.test', role: 'agent' },
-  })
-  expect(member.status()).toBe(201)
+  await ensureTeamMember(request, auth, { email: 'AGENT@e2e.test', role: 'agent' })
 })
 
 test('embedded user creates ticket and token is scrubbed', async ({ page }) => {
