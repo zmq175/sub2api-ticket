@@ -4,12 +4,15 @@ import { z } from 'zod'
 import { allowScoped, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
 import { createCategory, listCategories, updateCategory } from '../domain/categories'
+import { deleteTag, renameTag } from '../domain/tags'
 import { addMember, listTeam, removeMember, updateMember } from '../domain/team'
 
 const TeamPatchBody = z.object({
   role: z.enum(['agent', 'admin']).optional(),
   active: z.boolean().optional(),
 })
+
+const TagRenameBody = z.object({ name: z.string().max(200) })
 
 // Built from explicit fields: `.partial()` on CategoryBody would re-apply its defaults.
 const CategoryPatchBody = z.object({
@@ -54,6 +57,16 @@ export function registerAdminRoutes(api: Hono, deps: AppDeps): void {
   api.patch('/admin/categories/:id', auth, admin, async (c) => {
     const body = CategoryPatchBody.parse(await c.req.json())
     return c.json(await updateCategory(deps, c.get('user').id, c.req.param('id'), body))
+  })
+
+  // Listing is GET /api/agent/tags (routes/workspace.ts).
+  api.patch('/admin/tags/:id', auth, admin, async (c) => {
+    const body = TagRenameBody.parse(await c.req.json())
+    return c.json(await renameTag(deps, c.get('user').id, c.req.param('id'), body.name))
+  })
+  api.delete('/admin/tags/:id', auth, admin, async (c) => {
+    await deleteTag(deps, c.get('user').id, c.req.param('id'))
+    return c.body(null, 204)
   })
 
   // Ruling R5: category names are not sensitive; link sessions show the ticket's category.

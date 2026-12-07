@@ -13,7 +13,7 @@ import type {
   TicketStatus,
 } from '@sub2api-ticket/shared'
 import { INT4_MAX, SLA_RISK_WINDOW_MS } from '@sub2api-ticket/shared'
-import { type CompiledQuery, type Selectable, sql } from 'kysely'
+import { type CompiledQuery, type RawBuilder, type Selectable, sql } from 'kysely'
 import type { z } from 'zod'
 import { atomic } from '../db/atomic'
 import { chunks } from '../db/chunks'
@@ -24,7 +24,7 @@ import { formatTicketNo, uuidv7 } from '../ids'
 import { attachmentsByMessage, linkAttachmentsQuery, validateAttachmentIds } from './attachments'
 import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
 import { getLimits, verifyTurnstile } from './limits'
-import { eventInsertQueries, planNotifications } from './notify'
+import { eventInsertQueries, type NotifyInput, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
 import {
   type SlaContext,
@@ -36,7 +36,7 @@ import {
 } from './sla'
 import { getSlaContext } from './sla-settings'
 import { type TicketEvent, transition } from './state-machine'
-import { getUserById, resolveRole, type UserRow } from './users'
+import { resolveRole, type UserRow } from './users'
 import { assertVisible, visibleTo } from './visibility'
 import { getWorkspaceSettings } from './workspace-settings'
 
@@ -86,7 +86,7 @@ export interface Viewer {
   role: Role
 }
 
-type TicketRow = Selectable<TicketsTable>
+export type TicketRow = Selectable<TicketsTable>
 type MessageRow = Selectable<MessagesTable>
 
 const num = (v: number | string | null): number | null => (v === null ? null : Number(v))
@@ -278,7 +278,7 @@ async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<Message
 const notFound = () => new AppError(404, 'TICKET_NOT_FOUND', 'Ticket not found')
 
 /** Ticket numbers live in an int4 column on PostgreSQL; anything larger cannot exist. */
-const isTicketNumber = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <= INT4_MAX
+export const isTicketNumber = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <= INT4_MAX
 
 /** Parses a `:number` path segment; anything that cannot be a stored ticket number is a 404. */
 export function parseTicketNumber(raw: string): number {
@@ -292,7 +292,11 @@ export function parseTicketNumber(raw: string): number {
  * Loads a ticket by its integer number (else 404, never 403). Users only see their own; agents
  * only what the visibility scope allows, plus tickets they requested themselves.
  */
-async function findVisible(deps: AppDeps, viewer: Viewer, number: number): Promise<TicketRow> {
+export async function findVisible(
+  deps: AppDeps,
+  viewer: Viewer,
+  number: number,
+): Promise<TicketRow> {
   if (!isTicketNumber(number)) throw notFound()
   const row = await deps.db
     .selectFrom('tickets')
@@ -893,38 +897,105 @@ export async function listQueue(
   }
 }
 
-export async function patchTicket(
+export const ticketClosed = () =>
+  new AppError(409, 'TICKET_CLOSED', 'Ticket is closed and can no longer be changed')
+
+/** Ruling R11: closed is terminal for metadata too (status, priority, category, assignee, tags). */
+export function assertNotClosed(row: Pick<TicketRow, 'status'>): void {
+  if (row.status === 'closed') throw ticketClosed()
+}
+
+interface CategoryRef {
+  id: string
+  nameZh: string
+  nameEn: string
+}
+
+/** What a patch reads besides the ticket row; bulk actions load it once for many tickets. */
+export interface PatchLookups {
+  /** Current and target categories by id, when the patch changes the category. */
+  categories: Map<string, CategoryRef & { active: number }>
+  /** Current and new assignees by id; the new one has passed `assertAssignable`. */
+  users: Map<string, Pick<UserRow, 'id' | 'username'>>
+  /** SLA settings; called (and read, once) only when a change needs them. */
+  sla: () => Promise<SlaContext>
+}
+
+/**
+ * Loads what `planPatch` needs for `body` applied to `rows`: at most one category query, the new
+ * assignee check (422 ASSIGNEE_INVALID) and one query for the current assignees.
+ */
+export async function patchLookups(
   deps: AppDeps,
-  viewer: Viewer,
-  number: number,
+  rows: TicketRow[],
   body: AgentPatchBody,
-  hooks: WriteHooks = {},
-): Promise<TicketDto> {
+): Promise<PatchLookups> {
   const { db } = deps
-  const agent = viewer.user
-  const row = await findVisible(deps, viewer, number)
+  const categories = new Map<string, CategoryRef & { active: number }>()
+  const to = body.categoryId
+  if (to !== undefined && rows.some((r) => r.categoryId !== to)) {
+    const ids = [...new Set([to, ...rows.map((r) => r.categoryId)])]
+    for (const part of chunks(ids)) {
+      const found = await db
+        .selectFrom('categories')
+        .select(['id', 'nameZh', 'nameEn', 'active'])
+        .where('id', 'in', part)
+        .execute()
+      for (const c of found) categories.set(c.id, { ...c, active: Number(c.active) })
+    }
+  }
+  const users = new Map<string, Pick<UserRow, 'id' | 'username'>>()
+  const asg = body.assigneeId
+  if (asg !== undefined) {
+    const moving = rows.filter((r) => r.assigneeId !== asg)
+    if (asg !== null && moving.length > 0) {
+      const u = await assertAssignable(deps, asg)
+      users.set(u.id, u)
+    }
+    const prev = moving.flatMap((r) => (r.assigneeId ? [r.assigneeId] : []))
+    for (const u of await usersByIds(db, prev)) users.set(u.id, u)
+  }
+  let sla: Promise<SlaContext> | null = null
+  return { categories, users, sla: () => (sla ??= getSlaContext(deps)) }
+}
+
+/** One patch's write batch, before notifications. `guard` holds only if its ticket UPDATE won. */
+export interface PatchPlan {
+  queries: CompiledQuery[]
+  guard: RawBuilder<unknown>
+  /** Ids of the event messages and audit rows the batch writes (same order, one per change). */
+  eventIds: string[]
+  auditIds: string[]
+  notify: NotifyInput
+}
+
+/**
+ * Builds the guarded write for an agent patch (status via the state machine, priority, category,
+ * assignee; status bookkeeping and SLA columns; one event and one audit row per change).
+ * Returns null when nothing changes. Throws TICKET_CLOSED, CATEGORY_INVALID, INVALID_TRANSITION.
+ */
+export async function planPatch(
+  db: Db,
+  row: TicketRow,
+  actor: UserRow,
+  body: AgentPatchBody,
+  lookups: PatchLookups,
+  now: number,
+): Promise<PatchPlan | null> {
+  assertNotClosed(row)
   const prevStatus = row.status as TicketStatus
   const prevPriority = row.priority as Priority
-  // Ruling R11: closed is terminal for metadata too (status, priority, category, assignee).
-  if (prevStatus === 'closed') {
-    throw new AppError(409, 'TICKET_CLOSED', 'Ticket is closed and can no longer be changed')
-  }
   const nextPriority = body.priority ?? prevPriority
 
   let nextCategory = row.categoryId
-  let catFrom: { id: string; nameZh: string; nameEn: string } | null = null
-  let catTo: { id: string; nameZh: string; nameEn: string } | null = null
+  let catFrom: CategoryRef | null = null
+  let catTo: CategoryRef | null = null
   if (body.categoryId !== undefined && body.categoryId !== row.categoryId) {
-    const cats = await db
-      .selectFrom('categories')
-      .select(['id', 'nameZh', 'nameEn', 'active'])
-      .where('id', 'in', [row.categoryId, body.categoryId])
-      .execute()
-    const to = cats.find((x) => x.id === body.categoryId)
-    if (!to || Number(to.active) !== 1) {
+    const to = lookups.categories.get(body.categoryId)
+    if (to?.active !== 1) {
       throw new AppError(422, 'CATEGORY_INVALID', 'Category does not exist or is inactive')
     }
-    const from = cats.find((x) => x.id === row.categoryId)
+    const from = lookups.categories.get(row.categoryId)
     catFrom = from ? { id: from.id, nameZh: from.nameZh, nameEn: from.nameEn } : null
     catTo = { id: to.id, nameZh: to.nameZh, nameEn: to.nameEn }
     nextCategory = to.id
@@ -935,14 +1006,13 @@ export async function patchTicket(
   let asgTo: { id: string; username: string } | null = null
   if (body.assigneeId !== undefined && body.assigneeId !== row.assigneeId) {
     if (body.assigneeId !== null) {
-      const u = await assertAssignable(deps, body.assigneeId)
+      const u = lookups.users.get(body.assigneeId)
+      if (!u) throw ASSIGNEE_INVALID()
       asgTo = { id: u.id, username: u.username }
     }
     if (row.assigneeId !== null) {
-      const prev = await getUserById(db, row.assigneeId)
-      asgFrom = prev
-        ? { id: prev.id, username: prev.username }
-        : { id: row.assigneeId, username: '' }
+      const prev = lookups.users.get(row.assigneeId)
+      asgFrom = { id: row.assigneeId, username: prev?.username ?? '' }
     }
     nextAssignee = body.assigneeId
   }
@@ -959,7 +1029,7 @@ export async function patchTicket(
 
   const changes: { payload: TicketEventPayload; audit: AuditEntry }[] = []
   const audit = (action: AuditAction, data: unknown): AuditEntry => ({
-    actorId: agent.id,
+    actorId: actor.id,
     action,
     targetType: 'ticket',
     targetId: row.id,
@@ -981,13 +1051,11 @@ export async function patchTicket(
     const payload: TicketEventPayload = { type: 'assignee', from: asgFrom, to: asgTo }
     changes.push({ payload, audit: audit('ticket.assign', payload) })
   }
+  if (changes.length === 0) return null
 
-  if (changes.length === 0) {
-    return (await toTicketDtos(db, [row], { staffAt: deps.now() }))[0] as TicketDto
-  }
-
-  const now = deps.now()
-  const slaCtx = await loadSlaContext(deps, row, nextStatus, nextPriority)
+  const slaCtx = slaNeedsContext(row, { next: nextStatus, priority: nextPriority })
+    ? await lookups.sla()
+    : null
   const set: Record<string, number | string | null> = {
     updatedAt: now,
     lastActivityAt: now,
@@ -1011,15 +1079,17 @@ export async function patchTicket(
       ? update.where('assigneeId', 'is', null)
       : update.where('assigneeId', '=', row.assigneeId)
 
-  const guard = ticketGuardSql({
+  const after: TicketGuard = {
     ticketId: row.id,
     now,
     status: nextStatus,
     priority: nextPriority,
     categoryId: nextCategory,
     assigneeId: nextAssignee,
-  })
+  }
+  const guard = ticketGuardSql(after)
   const eventIds = changes.map(() => uuidv7())
+  const auditIds = changes.map(() => uuidv7())
   const queries: CompiledQuery[] = [update.compile()]
   changes.forEach((ch, i) => {
     queries.push(
@@ -1028,38 +1098,55 @@ export async function patchTicket(
         {
           id: eventIds[i] as string,
           ticketId: row.id,
-          authorId: agent.id,
+          authorId: actor.id,
           kind: 'event',
           body: '',
           eventJson: JSON.stringify(ch.payload),
           createdAt: now,
         },
-        {
-          ticketId: row.id,
-          now,
-          status: nextStatus,
-          priority: nextPriority,
-          categoryId: nextCategory,
-          assigneeId: nextAssignee,
-        },
+        after,
       ),
-      guardedAuditQuery(db, ch.audit, now, guard),
+      guardedAuditQuery(db, ch.audit, now, guard, auditIds[i]),
     )
   })
-  const notify = await planNotifications(deps, {
-    type: 'patch',
-    ticket: row,
-    actor: agent,
-    assigneeChanged: nextAssignee !== row.assigneeId ? { to: nextAssignee } : null,
-    nextStatus,
-  })
-  queries.push(...eventInsertQueries(db, notify, { where: guard }))
+  return {
+    queries,
+    guard,
+    eventIds,
+    auditIds,
+    notify: {
+      type: 'patch',
+      ticket: row,
+      actor,
+      assigneeChanged: nextAssignee !== row.assigneeId ? { to: nextAssignee } : null,
+      nextStatus,
+    },
+  }
+}
+
+export async function patchTicket(
+  deps: AppDeps,
+  viewer: Viewer,
+  number: number,
+  body: AgentPatchBody,
+  hooks: WriteHooks = {},
+): Promise<TicketDto> {
+  const { db } = deps
+  const row = await findVisible(deps, viewer, number)
+  assertNotClosed(row)
+  const lookups = await patchLookups(deps, [row], body)
+  const now = deps.now()
+  const plan = await planPatch(db, row, viewer.user, body, lookups, now)
+  if (!plan) return (await toTicketDtos(db, [row], { staffAt: now }))[0] as TicketDto
+
+  const notify = await planNotifications(deps, plan.notify)
+  const queries = [...plan.queries, ...eventInsertQueries(db, notify, { where: plan.guard })]
   await hooks.afterRead?.()
   await atomic(db, deps.dialect, queries)
   const landed = await db
     .selectFrom('messages')
     .select('id')
-    .where('id', '=', eventIds[0] as string)
+    .where('id', '=', plan.eventIds[0] as string)
     .executeTakeFirst()
   if (!landed) throw changed()
   const fresh = await db

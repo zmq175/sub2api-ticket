@@ -362,5 +362,9 @@ export default {
     TURNSTILE_UNAVAILABLE: '人机验证服务暂时不可用，请稍后再试',
     TURNSTILE_INCOMPLETE: '开启 Turnstile 前请填写站点密钥（Site Key）和密钥（Secret Key）',
     TEMPLATE_INVALID: '模板无效：包含未知变量，或主题含有换行',
+    TAG_INVALID: '标签名称需要 1 到 32 个字符',
+    TAG_EXISTS: '已有同名标签',
+    TOO_MANY_TAGS: '每张工单最多 10 个标签',
+    TAG_NOT_FOUND: '未找到该标签',
   },
 }

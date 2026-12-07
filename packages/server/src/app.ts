@@ -13,6 +13,7 @@ import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
 import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
 import { registerTicketRoutes } from './routes/tickets'
+import { registerWorkspaceRoutes } from './routes/workspace'
 import { securityHeaders } from './security/headers'
 
 /** Largest accepted API request body. Generous for a 20 000-character ticket body in UTF-8. */
@@ -71,6 +72,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   registerAdminSettingsRoutes(api, deps)
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
+  registerWorkspaceRoutes(api, deps)
   registerAttachmentRoutes(api, deps)
   registerEmailRoutes(api, deps)
   mount?.(api, deps)

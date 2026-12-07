@@ -367,5 +367,9 @@ export default {
     TURNSTILE_UNAVAILABLE: 'Human verification is unavailable right now, please try again later',
     TURNSTILE_INCOMPLETE: 'Enter both the Turnstile site key and secret key before enabling it',
     TEMPLATE_INVALID: 'Invalid template: unknown variable, or the subject contains a line break',
+    TAG_INVALID: 'Tag names must be 1 to 32 characters',
+    TAG_EXISTS: 'A tag with that name already exists',
+    TOO_MANY_TAGS: 'A ticket can have at most 10 tags',
+    TAG_NOT_FOUND: 'Tag not found',
   },
 }

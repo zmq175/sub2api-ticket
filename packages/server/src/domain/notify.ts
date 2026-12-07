@@ -145,9 +145,73 @@ export async function planNotifications(
   deps: AppDeps,
   input: NotifyInput,
 ): Promise<PlannedEvent[]> {
-  if (input.type === 'reply' && input.kind === 'internal') return []
-  if (!(await emailEnabled(deps))) return []
+  return (await planNotificationsMany(deps, [input]))[0] ?? []
+}
 
+/**
+ * `planNotifications` for many changes at once (bulk actions): the email switch, recipients and
+ * their preferences are read once for all of them (≤ 3 queries plus one staff list if needed).
+ * Returns one list per input, in input order.
+ */
+export async function planNotificationsMany(
+  deps: AppDeps,
+  inputs: NotifyInput[],
+): Promise<PlannedEvent[][]> {
+  const none = () => inputs.map((): PlannedEvent[] => [])
+  const relevant = (i: NotifyInput) => !(i.type === 'reply' && i.kind === 'internal')
+  if (!inputs.some(relevant)) return none()
+  if (!(await emailEnabled(deps))) return none()
+
+  let staff: Promise<Awaited<ReturnType<typeof listAssignees>>> | null = null
+  const drafts = await Promise.all(
+    inputs.map((i) => (relevant(i) ? draftFor(i, () => (staff ??= listAssignees(deps))) : null)),
+  )
+
+  const ids = [...new Set(drafts.flatMap((d) => d?.candidates.map((w) => w.recipientId) ?? []))]
+  if (ids.length === 0) return none()
+  const users = (
+    await Promise.all(
+      chunks(ids).map((part) =>
+        deps.db
+          .selectFrom('users')
+          .select(['id', 'email', 'status'])
+          .where('id', 'in', part)
+          .execute(),
+      ),
+    )
+  ).flat()
+  const reachable = new Set(
+    users.filter((u) => u.status === 'active' && isEmail(u.email)).map((u) => u.id),
+  )
+  const prefs = await prefsByUser(
+    deps.db,
+    ids.filter((id) => reachable.has(id)),
+  )
+
+  const now = deps.now()
+  return drafts.map((d, i) => {
+    if (!d) return []
+    const { ticket, actor } = inputs[i] as NotifyInput
+    return d.candidates
+      .filter((w) => reachable.has(w.recipientId))
+      .filter((w) => w.pref === null || prefs.get(w.recipientId)?.[w.pref] !== false)
+      .map((w) => ({
+        ticketId: ticket.id,
+        recipientId: w.recipientId,
+        kind: w.kind,
+        actorId: actor.id,
+        messageId: d.payload.messageId,
+        payload: d.payload,
+        createdAt: now,
+      }))
+  })
+}
+
+/** Recipients (before reachability and preference checks) and the payload for one change. */
+async function draftFor(
+  input: NotifyInput,
+  staffList: () => Promise<{ id: string }[]>,
+): Promise<{ candidates: Want[]; payload: NotificationPayload }> {
   const { ticket, actor } = input
   const prev = ticket.status as TicketStatus
   const wants: Want[] = []
@@ -155,7 +219,7 @@ export async function planNotifications(
     if (ticket.assigneeId) {
       wants.push({ recipientId: ticket.assigneeId, kind, pref: assigneePref })
     } else {
-      for (const s of await listAssignees(deps)) {
+      for (const s of await staffList()) {
         wants.push({ recipientId: s.id, kind, pref: 'newTicket' })
       }
     }
@@ -204,48 +268,10 @@ export async function planNotifications(
     seen.add(key)
     return true
   })
-  if (candidates.length === 0) return []
-
-  const ids = [...new Set(candidates.map((w) => w.recipientId))]
-  const users = (
-    await Promise.all(
-      chunks(ids).map((part) =>
-        deps.db
-          .selectFrom('users')
-          .select(['id', 'email', 'status'])
-          .where('id', 'in', part)
-          .execute(),
-      ),
-    )
-  ).flat()
-  const reachable = new Set(
-    users.filter((u) => u.status === 'active' && isEmail(u.email)).map((u) => u.id),
-  )
-  const prefs = await prefsByUser(
-    deps.db,
-    ids.filter((id) => reachable.has(id)),
-  )
-
-  const payload: NotificationPayload = {
-    messageId,
-    actorName: actor.username,
-    excerpt,
-    fromStatus,
-    toStatus,
+  return {
+    candidates,
+    payload: { messageId, actorName: actor.username, excerpt, fromStatus, toStatus },
   }
-  const now = deps.now()
-  return candidates
-    .filter((w) => reachable.has(w.recipientId))
-    .filter((w) => w.pref === null || prefs.get(w.recipientId)?.[w.pref] !== false)
-    .map((w) => ({
-      ticketId: ticket.id,
-      recipientId: w.recipientId,
-      kind: w.kind,
-      actorId: actor.id,
-      messageId,
-      payload,
-      createdAt: now,
-    }))
 }
 
 // ---------------------------------------------------------------- writing
