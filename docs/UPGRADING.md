@@ -23,23 +23,33 @@ deploy:
 
 ### The delivery log is now kept for 90 days
 
-New page **Data → Retention** (admins). Expired data is deleted a little at a time (up to 500 rows
-per table per run) every 5 minutes:
+New page **Data → Retention** (admins). These are the retention settings and their defaults:
 
 | Data | Default | Allowed |
 | --- | --- | --- |
 | Email delivery log (sent and failed mail, and their notification records) | **90 days** | 0 (forever) or 7–3650 days |
-| Audit log | forever | 0 (forever) or 30–3650 days |
-| Attachments of closed tickets | kept (off) | 30–3650 days after closing |
+| Audit log | **0 (forever)** | 0 (forever) or 30–3650 days |
+| Attachments of closed tickets | 0 (kept, off) | 0 or 30–3650 days after closing |
+
+**The audit log is kept forever** unless you set a number of days.
+
+Expired data is deleted a little at a time, **once an hour** (on the first 5-minute run of each
+hour):
+
+- up to **500 rows per table per hour**, oldest first: about 12,000 rows per table a day;
+- up to **10 attachment files per hour** on Cloudflare (each is an R2 call inside a Free
+  invocation's limits), about 240 a day; 100 per hour on Docker / Node.
+
+So a large backlog drains over days, not at once: turning on **Attachments of closed tickets** on a
+site with years of closed tickets, or a short delivery-log period on a busy one, keeps deleting for
+days until it has caught up. Nothing else waits for it.
 
 **The first cleanup after the upgrade deletes sent and failed mail records older than 90 days**,
-within minutes of the new version starting. Mail that is still waiting or being sent is never
+within the first hour of the new version running (500 rows per hour, as above). Mail that is still waiting or being sent is never
 deleted. If you need those older records, copy the database before upgrading (P4 has no in-app
 backup): copy the Docker volume or run `pg_dump`, or on Cloudflare note the time and use D1 Time
 Travel (see [backup and restore](backup-restore.md#what-the-platforms-offer)). Right after the
 upgrade you can set **Email delivery log** to 0 (forever) to stop further deletions.
-
-The audit log stays forever unless you change it.
 
 ### Backups
 
@@ -76,14 +86,34 @@ Both compose files now have `image: ghcr.io/zmq175/sub2api-ticket:${TICKET_VERSI
   under the data retention policy"** instead of the image. In the API its `url` and `expiresAt`
   are `null` and `purgedAt` holds the time; API clients must accept `url: null`.
 - **Image URLs now stop working together with email links.** They are signed for the current link
-  generation, so **Revoke all email links** invalidates image URLs handed out before it at once
-  (the gap of up to about 15 minutes described in P3 → P4 is closed). Image URLs issued before the
-  upgrade stop working too; open pages fetch new ones on their own, or after a reload.
+  generation, so **Revoke all email links** invalidates image URLs handed out before it **right
+  away**, not up to about 15 minutes later (the gap described in P3 → P4 is closed). Image URLs
+  issued before the upgrade stop working too; open pages fetch new ones on their own, or after a
+  reload.
+
+### Revoking email links: the new generation
+
+**Revoke all email links** no longer adds 1 to the link generation: the new generation is
+`max(previous + 1, now)`, where `now` is the current time in milliseconds. It still only goes up,
+and links, link sessions and image URLs of every earlier generation stop working at once. The
+message after revoking no longer shows the number (a 13-digit clock value); the audit log still
+records it (`links.revoke`).
+
+### A damaged email-link setting turns email links off
+
+If the stored email-link setting (`links`) cannot be read, the app fails closed: email links,
+link sessions and image URLs are all refused (and the server logs an error at most once an hour),
+until an admin clicks **Revoke all email links**, which writes a fresh value and repairs it. (P4
+accepted them in that case.)
+
+### Restoring a backup revokes email links
+
+A restore stores a new link generation (the same rule as **Revoke all email links**), so every
+email link, link session and image URL handed out before the restore stops working, including
+those of the restored instance. New mail carries new links; users open tickets in sub2api as usual.
 
 ### Other changes
 
-- If the stored email-link setting cannot be read, email links and link sessions are refused
-  instead of accepted; **Revoke all email links** writes a fresh value and repairs it.
 - Docker / Node: on `SIGTERM` the server exits within 10 seconds even if a connection hangs.
 - New ways to deploy on Cloudflare: the Deploy button and the release bundle
   ([Cloudflare](deploy/cloudflare.md)).
@@ -110,20 +140,30 @@ Workers 上**也不需要新增 Cron 触发器**：备份和数据保留都复�
 
 ### 投递记录现在保留 90 天
 
-新页面 **数据 → 数据保留**（仅管理员）。过期数据每 5 分钟删除一小批（每张表每轮最多 500 行）：
+新页面 **数据 → 数据保留**（仅管理员）。保留设置及其默认值如下：
 
 | 数据 | 默认 | 可选范围 |
 | --- | --- | --- |
 | 邮件投递记录（已发送和已失败的邮件及对应的通知记录） | **90 天** | 0（永久）或 7–3650 天 |
-| 审计日志 | 永久 | 0（永久）或 30–3650 天 |
-| 已关闭工单的附件 | 保留（关闭） | 关闭后 30–3650 天 |
+| 审计日志 | **0（永久）** | 0（永久）或 30–3650 天 |
+| 已关闭工单的附件 | 0（保留，关闭） | 0 或关闭后 30–3650 天 |
 
-**升级后的第一次清理会删除 90 天之前的已发送和已失败邮件记录**，在新版本启动后几分钟内就会执行。还在排队
+**审计日志永久保留**，除非你设置了天数。
+
+过期数据**每小时**删除一小批（在每小时的第一次 5 分钟任务里）：
+
+- 每张表**每小时最多 500 行**，从最旧的开始：每张表每天约 12,000 行；
+- Cloudflare 上附件文件**每小时最多 10 个**（每个都是一次 R2 调用，要留在 Free 单次调用的限制内），每天约
+  240 个；Docker / Node 上每小时 100 个。
+
+所以积压很多时要几天才能删完，而不是一次删光：在有多年已关闭工单的站点上开启 **已关闭工单的附件**，或在
+繁忙的站点上把投递记录的保留期设得很短，都会连续删除好几天，直到追上为止。其他功能不会因此等待。
+
+**升级后的第一次清理会删除 90 天之前的已发送和已失败邮件记录**，在新版本运行后的第一个小时内执行（如上，
+每小时 500 行）。还在排队
 或正在发送的邮件永远不会被删除。如果需要保留这些旧记录，请在升级前复制数据库（P4 没有应用内备份）：复制
 Docker 卷或执行 `pg_dump`；Cloudflare 上记下时间，之后可用 D1 Time Travel（见
 [备份与恢复](zh-CN/backup-restore.md#平台自带的能力)）。升级后立即把 **邮件投递记录** 设为 0（永久）可以阻止后续的删除。
-
-审计日志默认永久保留，除非你修改。
 
 ### 备份
 
@@ -156,13 +196,27 @@ Docker 卷或执行 `pg_dump`；Cloudflare 上记下时间，之后可用 D1 Tim
 - 按"已关闭工单的附件"保留设置删除的附件，不再显示图片，而是显示**"附件已按保留策略删除"**。在 API 中它的
   `url` 和 `expiresAt` 为 `null`，`purgedAt` 为删除时间；API 客户端必须能处理 `url: null`。
 - **图片地址现在会随邮件链接一起失效。** 图片地址按当前的链接代际签名，所以 **吊销所有邮件链接** 会让之前
-  发出的图片地址立即失效（P3 → P4 中说明的"最多约 15 分钟"的缺口已经补上）。升级前签发的图片地址也会失效；
-  已打开的页面会自动获取新地址，或在刷新后恢复。
+  发出的图片地址**立即**失效，而不是最多约 15 分钟之后（P3 → P4 中说明的缺口已经补上）。升级前签发的图片
+  地址也会失效；已打开的页面会自动获取新地址，或在刷新后恢复。
+
+### 吊销邮件链接：新的代际
+
+**吊销所有邮件链接** 不再把链接代际加一：新代际为 `max(原值 + 1, now)`，其中 `now` 是当前时间（毫秒）。
+代际仍然只增不减，之前所有代际的链接、受限会话和图片地址都立即失效。吊销后的提示不再显示这个数字（一个 13
+位的时钟值）；审计日志里仍有记录（`links.revoke`）。
+
+### 邮件链接设置损坏时，邮件链接被关闭
+
+保存的邮件链接设置（`links`）无法读取时，应用默认拒绝：邮件链接、受限会话和图片地址一律拒绝（服务端每小时
+最多记录一次错误日志），直到管理员点击 **吊销所有邮件链接**，写入新值并修复它。（P4 在这种情况下会放行。）
+
+### 恢复备份会吊销邮件链接
+
+恢复时会写入新的链接代际（规则与 **吊销所有邮件链接** 相同），所以恢复之前发出的所有邮件链接、受限会话和
+图片地址都会失效，包括被恢复的实例发出的那些。新邮件带新链接；用户照常在 sub2api 里打开工单。
 
 ### 其他变化
 
-- 保存的邮件链接设置无法读取时，邮件链接和受限会话一律拒绝，而不是放行；**吊销所有邮件链接** 会写入新值并
-  修复它。
 - Docker / Node：收到 `SIGTERM` 后，即使有连接卡住，服务也会在 10 秒内退出。
 - Cloudflare 新增两种部署方式：Deploy 按钮和 release 部署包（见 [Cloudflare](zh-CN/deploy/cloudflare.md)）。
 - 新文档：[配置](zh-CN/configuration.md)、[Cloudflare](zh-CN/deploy/cloudflare.md)、
@@ -222,7 +276,8 @@ affected either.
 ### Revoking email links (replaces rotating `APP_SECRET`)
 
 **Email → Settings → Notification settings → Revoke all email links** (admins, with a confirmation)
-raises the link generation. At once:
+raises the link generation (by 1 in P4; since P5 to `max(previous + 1, now)`, see P4 → P5). At
+once:
 
 - every link code sent so far stops working, including links in mails still waiting in the delivery
   log;
@@ -232,8 +287,9 @@ raises the link generation. At once:
 It does **not** sign out ordinary sessions, does not touch unsubscribe links (they never expire, by
 design), and does not affect stored secrets. Each use is in the audit log as `links.revoke`.
 
-One gap: image URLs are signed for 10 minutes, rounded up to a 5-minute boundary. An attachment URL
-that a link session loaded **before** the revoke keeps working for **up to about 15 minutes**.
+One gap (closed in P5): image URLs are signed for 10 minutes, rounded up to a 5-minute boundary. An
+attachment URL that a link session loaded **before** the revoke keeps working for **up to about 15
+minutes**.
 
 In P3 the only way to revoke links was rotating `APP_SECRET`. Use the button instead. Rotate
 `APP_SECRET` only if the secret itself leaked: it still signs everyone out and makes every stored
@@ -417,7 +473,7 @@ P4 每 5 分钟运行一次自动化任务：SLA 预警、自动解决、自动�
 
 ### 吊销邮件链接（代替更换 `APP_SECRET`）
 
-**邮件 → 设置 → 通知设置 → 吊销所有邮件链接**（仅管理员，需要确认）会把链接代际加一，立即生效：
+**邮件 → 设置 → 通知设置 → 吊销所有邮件链接**（仅管理员，需要确认）会提高链接代际（P4 中加一；P5 起为 `max(原值 + 1, now)`，见 P4 → P5），立即生效：
 
 - 目前发出的所有链接访问码全部失效，包括投递记录里还在排队的邮件中的链接；
 - 所有通过邮件链接建立的受限会话立即结束（`401`）；
@@ -426,7 +482,7 @@ P4 每 5 分钟运行一次自动化任务：SLA 预警、自动解决、自动�
 它**不会**让普通会话退出，不影响退订链接（退订链接按设计永不过期），也不影响已保存的密钥。每次
 操作都会以 `links.revoke` 记入审计日志。
 
-有一个缺口：图片地址的签名有效期是 10 分钟，并向上取整到 5 分钟的整点。受限会话在吊销**之前**已经
+有一个缺口（P5 已补上）：图片地址的签名有效期是 10 分钟，并向上取整到 5 分钟的整点。受限会话在吊销**之前**已经
 拿到的附件地址，吊销后**最多约 15 分钟**内仍然可用。
 
 P3 里作废链接的唯一办法是更换 `APP_SECRET`，现在请改用这个按钮。只有 `APP_SECRET` 本身泄露时才需要
