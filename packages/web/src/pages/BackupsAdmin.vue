@@ -185,7 +185,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="mx-auto max-w-6xl space-y-6">
+  <section class="max-w-6xl space-y-6">
     <h1 class="text-xl font-semibold">{{ $t('backups.title') }}</h1>
 
     <div
@@ -324,7 +324,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="mx-auto max-w-2xl space-y-3">
+    <div class="max-w-2xl space-y-3">
       <FormStatus
         :error="settingsError"
         :load-failed="loadFailed"

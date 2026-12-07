@@ -62,7 +62,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl">
+  <section class="max-w-2xl">
     <h1 class="mb-2 text-xl font-semibold">{{ $t('tagsAdmin.title') }}</h1>
     <p class="mb-4 text-sm text-gray-500">{{ $t('tagsAdmin.hint') }}</p>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>

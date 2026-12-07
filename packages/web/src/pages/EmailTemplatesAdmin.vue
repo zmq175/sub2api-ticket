@@ -100,7 +100,7 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
 </script>
 
 <template>
-  <section class="mx-auto max-w-5xl">
+  <section class="max-w-5xl">
     <h1 class="mb-4 text-xl font-semibold">{{ $t('emailTemplates.title') }}</h1>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <p v-if="notice" role="status" class="mb-3 text-sm text-teal-700 dark:text-teal-300">{{ notice }}</p>

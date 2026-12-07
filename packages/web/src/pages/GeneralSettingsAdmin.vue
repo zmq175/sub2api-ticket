@@ -138,7 +138,7 @@ async function checkSub2api() {
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-6">
+  <section class="max-w-2xl space-y-6">
     <h1 class="text-xl font-semibold">{{ $t('generalSettings.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
 

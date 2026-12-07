@@ -77,7 +77,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-6xl">
+  <section class="max-w-6xl">
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <h1 class="text-xl font-semibold">{{ $t('emailOutbox.title') }}</h1>
       <button

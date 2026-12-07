@@ -109,7 +109,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-4xl">
+  <section class="max-w-4xl">
     <h1 class="mb-1 text-xl font-semibold">{{ $t('canned.title') }}</h1>
     <p class="mb-4 text-sm text-gray-500">{{ $t('canned.hint') }}</p>
     <p v-if="error" class="error-text mb-3">

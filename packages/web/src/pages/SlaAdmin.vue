@@ -151,7 +151,7 @@ const {
 </script>
 
 <template>
-  <section class="mx-auto max-w-3xl space-y-6">
+  <section class="max-w-3xl space-y-6">
     <h1 class="text-xl font-semibold">{{ $t('sla.title') }}</h1>
 
     <form

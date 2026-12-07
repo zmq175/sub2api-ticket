@@ -18,6 +18,8 @@ First release.
 - **Ticket center for sub2api**: embeds into sub2api via iframe and signs users in by exchanging
   their sub2api token for a session; roles (user, agent, admin), team management and categories;
   ticket creation, replies, internal notes and a ticket state machine; Chinese and English UI.
+  Inside sub2api the page uses the full width; users see no navigation bar (sub2api already titles
+  the page), agents a short top bar, and admins one Admin entry with a grouped sidebar.
 - **Runtimes**: Cloudflare Workers (D1, R2) or Node / Docker (SQLite or PostgreSQL, local disk or
   S3-compatible storage), with migrations for all three databases.
 - **Image attachments**: upload by picker, drag and drop or paste, with client-side compression;

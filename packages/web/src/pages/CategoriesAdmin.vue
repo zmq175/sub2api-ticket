@@ -113,7 +113,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="mx-auto max-w-4xl">
+  <section class="max-w-4xl">
     <h1 class="mb-4 text-xl font-semibold">{{ $t('categories.title') }}</h1>
     <p v-if="error" class="error-text mb-3">{{ error }}</p>
     <form class="card mb-4 grid gap-3 p-4 sm:grid-cols-2" @submit.prevent="save">

@@ -501,7 +501,7 @@ describe('backup and retention routes and navigation', () => {
     }
   })
 
-  it('appear under a Data group in the admin navigation only', async () => {
+  it('appear under a Data group in the admin sidebar only', async () => {
     stub(() => json({}))
     auth.user = user
     auth.role = 'admin'
@@ -509,16 +509,16 @@ describe('backup and retention routes and navigation', () => {
       history: createMemoryHistory(),
       routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
     })
-    await router.push('/')
+    await router.push('/admin/backups')
     const w = mount(App, { global: { plugins: [i18n, router] } })
     await flushPromises()
-    const nav = w.get('nav').text()
-    expect(nav).toContain(tt('nav.groupData'))
-    const hrefs = w.findAll('nav a').map((a) => a.attributes('href'))
+    const nav = w.get('[data-test="admin-nav"]')
+    expect(nav.text()).toContain(tt('nav.groupData'))
+    const hrefs = nav.findAll('a').map((a) => a.attributes('href'))
     expect(hrefs).toEqual(expect.arrayContaining(['/admin/backups', '/admin/settings/retention']))
     auth.role = 'agent'
     await flushPromises()
-    expect(w.get('nav').text()).not.toContain(tt('nav.groupData'))
+    expect(w.find('[data-test="admin-nav"]').exists()).toBe(false)
     expect(w.findAll('nav a').map((a) => a.attributes('href'))).not.toContain('/admin/backups')
     w.unmount()
   })

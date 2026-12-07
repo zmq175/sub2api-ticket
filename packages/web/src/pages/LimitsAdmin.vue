@@ -76,7 +76,7 @@ const turnstileIncomplete = computed(
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-4">
+  <section class="max-w-2xl space-y-4">
     <h1 class="text-xl font-semibold">{{ $t('limits.title') }}</h1>
     <FormStatus :error="error" :load-failed="loadFailed" :saved="saved" @retry="load" />
     <form

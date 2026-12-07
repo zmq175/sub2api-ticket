@@ -128,7 +128,7 @@ async function submit() {
 </script>
 
 <template>
-  <section class="mx-auto max-w-3xl">
+  <section class="max-w-3xl">
     <h1 class="mb-4 text-xl font-semibold">{{ $t('newTicket.title') }}</h1>
     <div v-if="noCategories" class="card space-y-3 p-5 text-center" data-test="no-categories">
       <p>{{ $t('newTicket.noCategories') }}</p>

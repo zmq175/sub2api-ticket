@@ -42,7 +42,7 @@ const blocked = computed(() => (needsAck.value && !form.ack) || keyMissing.value
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-4">
+  <section class="max-w-2xl space-y-4">
     <h1 class="text-xl font-semibold">{{ $t('userContext.title') }}</h1>
     <p class="text-sm text-gray-600 dark:text-gray-300">{{ $t('userContext.hint') }}</p>
     <div

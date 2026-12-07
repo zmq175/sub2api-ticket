@@ -258,7 +258,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="mx-auto max-w-2xl space-y-6">
+  <section class="max-w-2xl space-y-6">
     <h1 class="text-xl font-semibold">{{ $t('emailSettings.title') }}</h1>
     <p v-if="error" class="error-text">
       {{ error }}
