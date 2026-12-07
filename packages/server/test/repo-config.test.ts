@@ -21,7 +21,7 @@ type Step = {
   run?: string
   with?: Record<string, unknown>
 }
-type Job = { if?: string; permissions?: unknown; steps?: Step[] }
+type Job = { if?: string; needs?: string | string[]; permissions?: unknown; steps?: Step[] }
 type Workflow = { on?: unknown; permissions?: unknown; jobs: Record<string, Job> }
 
 const workflowDir = join(root, '.github', 'workflows')
@@ -185,6 +185,20 @@ describe.skipIf(!hasRelease)('release.yml', () => {
       sbom: true,
     })
     expect(String(push?.with?.['build-args'])).toMatch(/^VERSION=/)
+  })
+
+  test('job graph: verify gates everything; GHCR only after the bundle; release after both', () => {
+    const jobs = release().jobs
+    const needs = (name: string) => [jobs[name]?.needs ?? []].flat()
+    expect(needs('workers-bundle')).toContain('verify')
+    expect(needs('image')).toEqual(expect.arrayContaining(['verify', 'workers-bundle']))
+    expect(needs('release')).toEqual(expect.arrayContaining(['image', 'workers-bundle']))
+    expect(jobs.release?.permissions).toEqual({ contents: 'write' })
+  })
+
+  test('verify requires a dated CHANGELOG section for the tag', () => {
+    const runs = (release().jobs.verify?.steps ?? []).map((s) => s.run ?? '')
+    expect(runs.some((r) => /release-notes\.mjs --require-date /.test(r))).toBe(true)
   })
 })
 

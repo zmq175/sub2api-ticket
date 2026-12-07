@@ -118,6 +118,8 @@ const migrationDirs = new Set(
 if (migrationDirs.size !== 1) fail('every D1 database must use the same migrations_dir')
 fs.cpSync([...migrationDirs][0], path.join(stage, 'migrations'), { recursive: true })
 
+// $schema points into the repository's node_modules, which the bundle does not have.
+delete config.$schema
 config.main = 'worker/index.js'
 config.no_bundle = true
 config.assets.directory = 'web'

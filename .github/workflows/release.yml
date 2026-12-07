@@ -36,23 +36,24 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Fails while the heading still reads "## [X.Y.Z] - Unreleased".
-      - name: CHANGELOG section is dated
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: node scripts/release-notes.mjs --require-date "$VERSION" > /dev/null
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
+      # Fails while the heading still reads "## [X.Y.Z] - Unreleased".
+      - name: CHANGELOG section is dated
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/release-notes.mjs --require-date "$VERSION" > /dev/null
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
 
+  # After the Workers bundle: nothing reaches GHCR unless every release artifact built.
   image:
-    needs: verify
+    needs: [verify, workers-bundle]
     runs-on: ubuntu-latest
     # arm64 is built under QEMU; never let a hung build hold a runner for the 6 h default.
     timeout-minutes: 60
@@ -129,6 +130,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

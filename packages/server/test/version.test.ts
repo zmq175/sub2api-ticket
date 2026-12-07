@@ -135,8 +135,22 @@ describe('scripts/release-notes.mjs', () => {
     expect(r.code).toBe(1)
     expect(r.stdout).toBe('')
     expect(r.stderr).toContain('## [1.2.0] - Unreleased')
-    expect(r.stderr).toMatch(/replace "Unreleased" with the release date \(YYYY-MM-DD\)/)
+    expect(r.stderr).toContain('no valid release date')
+    expect(r.stderr).toContain('"## [1.2.0] - YYYY-MM-DD"')
     expect(r.stderr).toContain('before tagging v1.2.0')
+  })
+
+  test.each([
+    ['no date at all', '## [1.2.0]'],
+    ['an impossible date', '## [1.2.0] - 2027-02-30'],
+    ['a malformed date', '## [1.2.0] - 2027-1-5'],
+  ])('--require-date fails on %s with the same generic message', (_, heading) => {
+    const f = fixture(`bad-${heading.replace(/\W/g, '_')}.md`, `${heading}\n\n${body}\n`)
+    const r = notes('--require-date', '--file', f, '1.2.0')
+    expect(r.code).toBe(1)
+    expect(r.stdout).toBe('')
+    expect(r.stderr).toContain(`"${heading}" has no valid release date`)
+    expect(r.stderr).toContain('"## [1.2.0] - YYYY-MM-DD"')
   })
 
   test('a version without a section fails with exit code 1', () => {

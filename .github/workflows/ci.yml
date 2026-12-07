@@ -138,7 +138,7 @@ jobs:
           tar -xzf "$bundle" -C "$RUNNER_TEMP/unpacked"
           wrangler="$PWD/packages/server/node_modules/.bin/wrangler"
           cd "$RUNNER_TEMP/unpacked/sub2api-ticket-workers-ci"
-          test -f worker/index.js && test -f web/index.html && test -f migrations/0001_init.sql
+          for f in worker/index.js web/index.html migrations/0001_init.sql; do test -f "$f"; done
           "$wrangler" deploy --dry-run --outdir "$RUNNER_TEMP/unpacked-build"
   e2e:
     runs-on: ubuntu-latest

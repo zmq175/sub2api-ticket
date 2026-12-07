@@ -44,8 +44,8 @@ if (requireDate) {
   if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== suffix) {
     fail(
       1,
-      `${file}: "${lines[start].trim()}" has no release date; ` +
-        `replace "Unreleased" with the release date (YYYY-MM-DD) before tagging v${version}`,
+      `${file}: "${lines[start].trim()}" has no valid release date; ` +
+        `the heading must read "## [${version}] - YYYY-MM-DD" (replace "Unreleased" or fix the date) before tagging v${version}`,
     )
   }
 }
