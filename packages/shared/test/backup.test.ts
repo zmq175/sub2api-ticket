@@ -109,10 +109,13 @@ test('BackupSummary lists at most 100 missing keys; RestoreReport shape', () => 
     ok: true,
     backupId: id,
     schemaVersion: 6,
+    targetMigration: '0006_backup.sql',
     tables: { users: { rows: 1, dropped: 0, nulled: 0 } },
     attachments: { restored: 0, missing: 0 },
     secrets: 'kept',
   }
   expect(RestoreReport.parse(report)).toEqual(report)
   expect(RestoreReport.safeParse({ ...report, secrets: 'lost' }).success).toBe(false)
+  const { targetMigration: _, ...withoutTarget } = report
+  expect(RestoreReport.safeParse(withoutTarget).success).toBe(false)
 })

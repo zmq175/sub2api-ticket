@@ -1,14 +1,14 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { RESTORE_EXIT_CODES } from '@sub2api-ticket/shared'
+import { RESTORE_EXIT_CODES, RestoreReport } from '@sub2api-ticket/shared'
 import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test } from 'vitest'
 import { writeD1Sql } from '../src/cli/d1-sql'
 import { parseCliEnv, UsageError } from '../src/cli/env'
 import { main } from '../src/cli/main'
 import { createSqliteDb } from '../src/db/dialects'
-import { migrateNode } from '../src/db/migrate'
+import { migrateNode, migrationFiles } from '../src/db/migrate'
 import { migrationsDir } from '../src/db/migrations-dir'
 import type { Db } from '../src/db/schema'
 import { APP_VERSION } from '../src/version'
@@ -180,15 +180,19 @@ describe('cli', () => {
 
   test('--check and --to-d1-sql run without DB_DRIVER or SUB2API_BASE_URL', async () => {
     const { dir, out } = await backup()
+    // targetMigration: the schema the restored data is in (restore.sh compares it with D1's)
+    const latest = (await migrationFiles(migrationsDir('sqlite'))).at(-1)
+    expect(latest).toMatch(/^\d{4}_\w+\.sql$/)
     const check = await run(['restore', out, '--check'], { APP_SECRET: SECRET })
     expect(check.code, check.stderr).toBe(0)
-    expect(report(check)).toMatchObject({ ok: true })
+    expect(RestoreReport.parse(report(check))).toMatchObject({ ok: true, targetMigration: latest })
 
     const sqlFile = join(dir, 'restore.sql')
     const d1 = await run(['restore', out, '--to-d1-sql', sqlFile, '--skip-attachments'], {
       APP_SECRET: SECRET,
     })
     expect(d1.code, d1.stderr).toBe(0)
+    expect(report(d1)).toMatchObject({ ok: true, targetMigration: latest })
     expect(readFileSync(sqlFile, 'utf8')).toMatch(/^PRAGMA defer_foreign_keys = true;/)
     expect(statSync(sqlFile).mode & 0o777).toBe(0o600)
   })

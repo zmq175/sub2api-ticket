@@ -168,6 +168,11 @@ export const RestoreReport = z.object({
   ok: z.boolean(),
   backupId: z.string(),
   schemaVersion: z.number().int(),
+  /**
+   * The newest migration this command line knows: the schema of the restored database and of a
+   * `--to-d1-sql` file (scripts/cloudflare/restore.sh compares it with the D1 database).
+   */
+  targetMigration: z.string(),
   tables: z.record(
     z.string(),
     z.object({

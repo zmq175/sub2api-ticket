@@ -1,5 +1,6 @@
 // Workers-safe test fixture (Kysely only): used by Node tests and test/worker.
 import { sql } from 'kysely'
+import { canonicalDump } from '../../src/backup/canonical'
 import type { Db, Dialect } from '../../src/db/schema'
 
 /** Tables deliberately left out of backups (plus `sqlite_sequence` and D1's internal `_cf_%`). */
@@ -198,4 +199,24 @@ export async function seedOneRowPerTable(db: Db, t = 1_700_000_000_000): Promise
       createdAt: t,
     })
     .execute()
+}
+
+/**
+ * `canonicalDump` without the `links` settings row: every restore rewrites it (ruling T6-3), so
+ * restored data equals its source everywhere else.
+ */
+export async function dumpWithoutLinks(db: Db): Promise<Record<string, string[]>> {
+  const d = await canonicalDump(db)
+  d.settings = (d.settings ?? []).filter((l) => !l.startsWith('{"key":"links",'))
+  return d
+}
+
+/** The `links` generation stored in `db` (null when there is no row). */
+export async function linkGeneration(db: Db): Promise<number | null> {
+  const row = await db
+    .selectFrom('settings')
+    .select('valueJson')
+    .where('key', '=', 'links')
+    .executeTakeFirst()
+  return row ? (JSON.parse(row.valueJson) as { generation: number }).generation : null
 }

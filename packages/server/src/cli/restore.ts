@@ -789,6 +789,7 @@ export async function restoreArchive(o: RestoreOptions): Promise<RestoreReport> 
       ok: true,
       backupId: manifest.backupId,
       schemaVersion: manifest.schemaVersion,
+      targetMigration: latest.files.at(-1) ?? '',
       tables,
       attachments: { restored, missing: wanted - restored },
       secrets: o.dropSecrets ? 'dropped' : 'kept',
