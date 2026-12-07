@@ -62,6 +62,12 @@ pnpm exec wrangler d1 create sub2api-ticket
 pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
 ```
 
+Run inside `packages/server`, `d1 create` and `r2 bucket create` each ask **"Would you like Wrangler
+to add it on your behalf?"**. **Answer no**: `packages/server/wrangler.jsonc` already has the `DB`
+and `ATTACHMENTS` bindings, and step 1 fills in the `database_id`. If you answered yes, wrangler
+added a second D1 or R2 entry under another binding name next to them; delete that entry again and
+keep `DB` and `ATTACHMENTS`.
+
 1. Paste the `database_id` printed by `d1 create` into `packages/server/wrangler.jsonc`.
 2. Set `vars` there: `SUB2API_BASE_URL`, `PUBLIC_URL`, `BOOTSTRAP_ADMIN_EMAILS`.
 3. Set the secret (wrangler offers to create the Worker if it does not exist yet):
@@ -111,9 +117,9 @@ built, the web app, the D1 migrations, the Cloudflare backup and restore scripts
    wrangler d1 migrations apply DB --remote && wrangler deploy
    ```
 
-The backup and restore scripts are in `scripts/cloudflare/` and use the bundled command line: run
-`npm install --omit=dev --prefix cli` once in the bundle directory (Node.js 22 or later), then run
-the scripts there with `WRANGLER_CONFIG=wrangler.jsonc`; no repository checkout is needed. See
+The backup and restore scripts are in `scripts/cloudflare/` and use the bundled command line and
+`wrangler.jsonc` by default: run `npm install --omit=dev --prefix cli` once in the bundle directory
+(Node.js 22 or later), then run the scripts there; no repository checkout is needed. See
 [backup and restore](../backup-restore.md#in-the-release-bundle).
 
 ## After deploying
@@ -156,11 +162,19 @@ Both plans work. The differences that matter here (Cloudflare documentation, Dec
 | D1 queries per invocation | 50 | 1,000 |
 | Memory | 128 MB | 128 MB |
 | Cron triggers per account | 5 | 1,000 |
+| D1 rows read per day | 5 million | no daily limit (billed beyond the monthly allowance) |
+| D1 rows written per day | 100,000 | no daily limit (billed beyond the monthly allowance) |
 | D1 Time Travel | 7 days | 30 days |
 
 - **Cron triggers**: this app uses 3 of the 5 a Free account has (for all its Workers together).
   Each trigger runs only its own jobs and stays under the 50-query limit.
-- **Backups**: on Paid a backup exports about 576,000 rows a day. On Free they are best effort:
+- **D1 writes on Free**: past 100,000 rows written in a day (index entries count too), every write
+  fails until 00:00 UTC. Retention therefore deletes at most 50 rows per table per hour on D1, and
+  `restore.sh` refuses an import estimated above 90,000 rows written unless you add
+  `--allow-large`. See [D1 Free write budget](../backup-restore.md#cloudflare-free-plan).
+- **Backups**: on Paid a backup exports about 576,000 rows a day of most tables, but only about
+  345,000 messages and 173,000 delivery-log rows; for large databases use
+  `scripts/cloudflare/backup.sh` on Paid too. On Free they are best effort:
   steps get smaller when they run out of CPU, and depending on the batch size a day exports from
   about 14,400 to a few tens of thousands of rows; attachments are not recommended. Larger sites
   on Free back up with `scripts/cloudflare/backup.sh` or rely on D1 Time Travel. Details and

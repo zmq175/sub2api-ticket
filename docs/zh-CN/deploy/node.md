@@ -39,6 +39,7 @@ PUBLIC_URL=https://tickets.example.com
 APP_SECRET=REPLACE_WITH_openssl_rand_hex_32
 DB_DRIVER=sqlite
 SQLITE_PATH=/var/lib/sub2api-ticket/tickets.db
+STORAGE_DRIVER=local
 STORAGE_DIR=/var/lib/sub2api-ticket/attachments
 TRUST_PROXY=1
 # 改用 PostgreSQL：
@@ -48,6 +49,9 @@ TRUST_PROXY=1
 
 请在密码管理器里另存一份 `APP_SECRET`（[原因](../backup-restore.md#现在就保存-app_secret)）。全部变量见
 [配置](../configuration.md)。`DATABASE_URL` 里 PostgreSQL 密码的特殊字符要做 URL 编码。
+
+即使服务端默认就是 `local`，也请保留 `STORAGE_DRIVER=local`：备份命令行读取同一个文件，但没有默认值，缺了这
+一行就找不到附件文件（恢复带附件的归档时会以退出码 1 停止）。
 
 ## systemd
 
