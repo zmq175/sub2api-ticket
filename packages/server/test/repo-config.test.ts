@@ -166,6 +166,36 @@ describe.skipIf(!hasRelease)('release.yml', () => {
       "type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}",
     ])
   })
+
+  test('image job: the only packages: write; multi-arch push of the compose image repo', () => {
+    const wf = release()
+    expect(wf.permissions).toEqual({ contents: 'read' })
+    const writers = Object.entries(wf.jobs).filter(([, j]) =>
+      JSON.stringify(j.permissions ?? {}).includes('"packages":"write"'),
+    )
+    expect(writers.map(([name]) => name)).toEqual(['image'])
+    const imageSteps = wf.jobs.image?.steps ?? []
+    const meta = imageSteps.find((s) => s.uses?.startsWith('docker/metadata-action@'))
+    expect(meta?.with?.images).toBe(IMAGE_REPO)
+    const push = imageSteps.find((s) => s.uses?.startsWith('docker/build-push-action@'))
+    expect(push?.with).toMatchObject({
+      platforms: 'linux/amd64,linux/arm64',
+      push: true,
+      provenance: 'mode=max',
+      sbom: true,
+    })
+    expect(String(push?.with?.['build-args'])).toMatch(/^VERSION=/)
+  })
+})
+
+describe('Workers bundle', () => {
+  test('ci.yml workers job builds the bundle, unpacks it and dry-runs it standalone', () => {
+    const run = (ci.jobs.workers?.steps ?? []).find((s) =>
+      s.run?.includes('scripts/build-workers-bundle.sh'),
+    )?.run
+    expect(run).toMatch(/tar -xzf/)
+    expect(run).toMatch(/deploy --dry-run/)
+  })
 })
 
 describe('renovate.json', () => {

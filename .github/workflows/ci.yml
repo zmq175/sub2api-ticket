@@ -127,6 +127,17 @@ jobs:
       - run: pnpm --filter @sub2api-ticket/web build
       - run: pnpm --filter @sub2api-ticket/server test:workers
       - run: pnpm --filter @sub2api-ticket/server exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/wbuild"
+      # The release asset: built, unpacked outside the checkout and dry-run there on its own.
+      - name: Workers bundle deploys standalone (dry run)
+        run: |
+          bundle="$RUNNER_TEMP/bundle/sub2api-ticket-workers-ci.tar.gz"
+          bash scripts/build-workers-bundle.sh "$bundle"
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "$bundle" -C "$RUNNER_TEMP/unpacked"
+          wrangler="$PWD/packages/server/node_modules/.bin/wrangler"
+          cd "$RUNNER_TEMP/unpacked/sub2api-ticket-workers-ci"
+          test -f worker/index.js && test -f web/index.html && test -f migrations/0001_init.sql
+          "$wrangler" deploy --dry-run --outdir "$RUNNER_TEMP/unpacked-build"
   e2e:
     runs-on: ubuntu-latest
     steps:
