@@ -8,6 +8,7 @@ import type {
   ReplyBody as ReplyBodySchema,
   Role,
   TicketEventPayload,
+  TicketSlaDto,
   TicketStatus,
 } from '@sub2api-ticket/shared'
 import { INT4_MAX } from '@sub2api-ticket/shared'
@@ -24,6 +25,15 @@ import { type AuditAction, type AuditEntry, guardedAuditQuery } from './audit'
 import { getLimits, verifyTurnstile } from './limits'
 import { eventInsertQueries, planNotifications } from './notify'
 import { checkRateLimit } from './rate-limit'
+import {
+  type SlaContext,
+  type SlaRow,
+  slaNeedsContext,
+  slaOnCreate,
+  slaQueries,
+  slaState,
+} from './sla'
+import { getSlaContext } from './sla-settings'
 import { type TicketEvent, transition } from './state-machine'
 import { getUserById, resolveRole, type UserRow } from './users'
 
@@ -51,6 +61,8 @@ export interface TicketDto {
   firstResponseAt: number | null
   resolvedAt: number | null
   closedAt: number | null
+  /** Staff views only; omitted for requesters. */
+  sla?: TicketSlaDto
 }
 
 export interface MessageDto {
@@ -93,8 +105,32 @@ async function usersByIds(db: Db, ids: string[]) {
   return parts.flat()
 }
 
-/** Builds DTOs for a batch of rows with one (chunked) user lookup. */
-export async function toTicketDtos(db: Db, rows: TicketRow[]): Promise<TicketDto[]> {
+function toSlaDto(r: TicketRow, now: number): TicketSlaDto {
+  const t = {
+    status: r.status as TicketStatus,
+    firstResponseAt: num(r.firstResponseAt),
+    firstResponseDueAt: num(r.firstResponseDueAt),
+    resolvedAt: num(r.resolvedAt),
+    resolveDueAt: num(r.resolveDueAt),
+    slaPausedAt: num(r.slaPausedAt),
+  }
+  return {
+    firstResponseDueAt: t.firstResponseDueAt,
+    resolveDueAt: t.resolveDueAt,
+    pausedAt: t.slaPausedAt,
+    state: slaState(t, now),
+  }
+}
+
+/**
+ * Builds DTOs for a batch of rows with one (chunked) user lookup. `slaAt` (staff views only)
+ * adds the SLA block, its state evaluated at that time.
+ */
+export async function toTicketDtos(
+  db: Db,
+  rows: TicketRow[],
+  opts: { slaAt?: number } = {},
+): Promise<TicketDto[]> {
   const users = await usersByIds(
     db,
     rows.flatMap((r) => (r.assigneeId ? [r.requesterId, r.assigneeId] : [r.requesterId])),
@@ -124,9 +160,13 @@ export async function toTicketDtos(db: Db, rows: TicketRow[]): Promise<TicketDto
       firstResponseAt: num(r.firstResponseAt),
       resolvedAt: num(r.resolvedAt),
       closedAt: num(r.closedAt),
+      ...(opts.slaAt === undefined ? {} : { sla: toSlaDto(r, opts.slaAt) }),
     }
   })
 }
+
+/** Requesters never see SLA; staff do. */
+const slaAtFor = (viewer: Viewer, now: number) => (viewer.role === 'user' ? {} : { slaAt: now })
 
 async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<MessageDto[]> {
   const authors = await usersByIds(
@@ -218,6 +258,7 @@ export async function createTicket(
   await verifyTurnstile(deps, body.turnstileToken, remoteIp, limits)
   await checkRateLimit(db, deps.dialect, `create:${requester.id}`, limits.ticketsPerHour, HOUR, now)
 
+  const dues = slaOnCreate(now, body.priority, await getSlaContext(deps))
   // Separate statement (ruling R4): a failed insert below leaves a gap in numbering, which is fine.
   const counter = await db
     .updateTable('counters')
@@ -257,6 +298,9 @@ export async function createTicket(
         closedAt: null,
         lastUserReplyAt: now,
         lastAgentReplyAt: null,
+        firstResponseDueAt: dues.firstResponseDueAt,
+        resolveDueAt: dues.resolveDueAt,
+        statusChangedAt: now,
       })
       .compile(),
     db
@@ -316,7 +360,7 @@ export async function getTicketFor(
   if (viewer.role === 'user') q = q.where('kind', '!=', 'internal')
   const msgs = await q.orderBy('createdAt', 'asc').orderBy('id', 'asc').execute()
   return {
-    ticket: (await toTicketDtos(deps.db, [row]))[0] as TicketDto,
+    ticket: (await toTicketDtos(deps.db, [row], slaAtFor(viewer, deps.now())))[0] as TicketDto,
     messages: await toMessageDtos(deps, msgs),
   }
 }
@@ -376,6 +420,35 @@ interface Change {
   actor: UserRow
   /** Which side's public reply this is; null for internal notes and closes. */
   reply: 'user' | 'agent' | null
+  /** Required when `slaNeedsContext` says so (see `loadSlaContext`). */
+  sla: SlaContext | null
+}
+
+/**
+ * Status bookkeeping for a status change: `status_changed_at`, `resolved_at` / `closed_at`.
+ * Leaving resolved for anything but closed reopens the ticket, so `resolved_at` is cleared.
+ */
+function statusColumns(
+  prev: TicketStatus,
+  next: TicketStatus,
+  now: number,
+): Record<string, number | string | null> {
+  if (next === prev) return {}
+  const set: Record<string, number | string | null> = { status: next, statusChangedAt: now }
+  if (next === 'resolved') set.resolvedAt = now
+  else if (prev === 'resolved' && next !== 'closed') set.resolvedAt = null
+  if (next === 'closed') set.closedAt = now
+  return set
+}
+
+/** SLA settings for a change, read (one query) only when the change needs them. */
+async function loadSlaContext(
+  deps: AppDeps,
+  row: SlaRow,
+  next: TicketStatus,
+  priority: Priority,
+): Promise<SlaContext | null> {
+  return slaNeedsContext(row, { next, priority }) ? await getSlaContext(deps) : null
 }
 
 /**
@@ -395,19 +468,18 @@ function ticketChangeQueries(db: Db, row: TicketRow, c: Change, eventId: string)
     if (row.firstResponseAt === null) set.firstResponseAt = c.now
   }
   if (c.reply === 'user') set.lastUserReplyAt = c.now
-  if (isChange) {
-    set.status = c.next
-    if (c.next === 'resolved') set.resolvedAt = c.now
-    if (c.next === 'closed') set.closedAt = c.now
-  }
-  const queries = [
-    db
-      .updateTable('tickets')
-      .set(set)
-      .where('id', '=', row.id)
-      .where('status', '=', row.status)
-      .compile(),
-  ]
+  Object.assign(set, statusColumns(row.status as TicketStatus, c.next, c.now))
+  const priority = row.priority as Priority
+  const sla = slaQueries(row, { next: c.next, priority, now: c.now }, c.sla)
+  Object.assign(set, sla)
+  let update = db
+    .updateTable('tickets')
+    .set(set)
+    .where('id', '=', row.id)
+    .where('status', '=', row.status)
+  // Deadlines were computed from the priority we read: a concurrent priority change must win.
+  if (Object.keys(sla).length > 0) update = update.where('priority', '=', priority)
+  const queries = [update.compile()]
   if (isChange) {
     const payload: TicketEventPayload = {
       type: 'status',
@@ -486,6 +558,7 @@ export async function replyToTicket(
       now,
       actor: viewer.user,
       reply: body.kind === 'public' ? (isStaff ? 'agent' : 'user') : null,
+      sla: await loadSlaContext(deps, row, next, row.priority as Priority),
     },
     uuidv7(),
   )
@@ -527,7 +600,7 @@ export async function replyToTicket(
     .selectAll()
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
-  const [ticket] = await toTicketDtos(db, [fresh])
+  const [ticket] = await toTicketDtos(db, [fresh], slaAtFor(viewer, now))
   const [message] = await toMessageDtos(deps, [msg])
   return { ticket: ticket as TicketDto, message: message as MessageDto }
 }
@@ -552,7 +625,13 @@ export async function closeTicket(
   const queries = ticketChangeQueries(
     db,
     row,
-    { next, now, actor: viewer.user, reply: null },
+    {
+      next,
+      now,
+      actor: viewer.user,
+      reply: null,
+      sla: await loadSlaContext(deps, row, next, row.priority as Priority),
+    },
     uuidv7(),
   )
   await hooks.afterRead?.()
@@ -563,7 +642,7 @@ export async function closeTicket(
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
   if (fresh.status !== 'closed' || Number(fresh.closedAt) !== now) throw changed()
-  return (await toTicketDtos(db, [fresh]))[0] as TicketDto
+  return (await toTicketDtos(db, [fresh], slaAtFor(viewer, now)))[0] as TicketDto
 }
 
 const ASSIGNEE_INVALID = () =>
@@ -641,7 +720,7 @@ export async function listQueue(
     ])
     .executeTakeFirstOrThrow()
   return {
-    items: await toTicketDtos(db, rows),
+    items: await toTicketDtos(db, rows, { slaAt: deps.now() }),
     total: Number(total.n),
     page: q.page,
     pageSize: q.pageSize,
@@ -742,20 +821,20 @@ export async function patchTicket(
     changes.push({ payload, audit: audit('ticket.assign', payload) })
   }
 
-  if (changes.length === 0) return (await toTicketDtos(db, [row]))[0] as TicketDto
+  if (changes.length === 0) {
+    return (await toTicketDtos(db, [row], { slaAt: deps.now() }))[0] as TicketDto
+  }
 
   const now = deps.now()
+  const slaCtx = await loadSlaContext(deps, row, nextStatus, nextPriority)
   const set: Record<string, number | string | null> = {
     updatedAt: now,
     lastActivityAt: now,
     priority: nextPriority,
     categoryId: nextCategory,
     assigneeId: nextAssignee,
-  }
-  if (nextStatus !== prevStatus) {
-    set.status = nextStatus
-    if (nextStatus === 'resolved') set.resolvedAt = now
-    if (nextStatus === 'closed') set.closedAt = now
+    ...statusColumns(prevStatus, nextStatus, now),
+    ...slaQueries(row, { next: nextStatus, priority: nextPriority, now }, slaCtx),
   }
   // Guard on everything this patch reads or changes, so a concurrent reply/close/patch makes it lose.
   let update = db
@@ -827,5 +906,5 @@ export async function patchTicket(
     .selectAll()
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
-  return (await toTicketDtos(db, [fresh]))[0] as TicketDto
+  return (await toTicketDtos(db, [fresh], { slaAt: now }))[0] as TicketDto
 }

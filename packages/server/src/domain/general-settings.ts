@@ -17,7 +17,7 @@ import { mergeFields, readSettingsJson, settingWriteQuery } from './settings'
 export type StoredGeneral = GeneralSettings & { logo: string | null }
 
 const DEFAULT_PRIMARY_COLOR = '#2563eb'
-const DEFAULT_TIMEZONE = 'UTC'
+export const DEFAULT_TIMEZONE = 'UTC'
 
 const LogoDataUrl = z
   .string()

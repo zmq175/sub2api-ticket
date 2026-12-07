@@ -1,7 +1,9 @@
 import {
+  AutomationSettings,
   GeneralSettings,
   LimitsSettings,
   LOGO_MAX_BYTES,
+  SlaSettings,
   WorkspaceSettings,
 } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
@@ -17,6 +19,12 @@ import {
   toGeneralDto,
 } from '../domain/general-settings'
 import { getLimitsDto, putLimits } from '../domain/limits'
+import {
+  getAutomationSettings,
+  getSlaSettings,
+  putAutomationSettings,
+  putSlaSettings,
+} from '../domain/sla-settings'
 import { getWorkspaceSettings, putWorkspaceSettings } from '../domain/workspace-settings'
 import { AppError } from '../errors'
 
@@ -61,6 +69,20 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
   a.put('/admin/settings/limits', auth, admin, async (c) => {
     const body = LimitsSettings.parse(await c.req.json())
     return c.json(await putLimits(deps, c.get('user').id, body))
+  })
+
+  a.get('/admin/settings/sla', auth, admin, async (c) => c.json(await getSlaSettings(deps)))
+  a.put('/admin/settings/sla', auth, admin, async (c) => {
+    const body = SlaSettings.parse(await c.req.json())
+    return c.json(await putSlaSettings(deps, c.get('user').id, body))
+  })
+
+  a.get('/admin/settings/automation', auth, admin, async (c) =>
+    c.json(await getAutomationSettings(deps)),
+  )
+  a.put('/admin/settings/automation', auth, admin, async (c) => {
+    const body = AutomationSettings.parse(await c.req.json())
+    return c.json(await putAutomationSettings(deps, c.get('user').id, body))
   })
 
   a.get('/admin/settings/workspace', auth, admin, async (c) =>
