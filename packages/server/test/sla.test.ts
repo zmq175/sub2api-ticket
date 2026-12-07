@@ -242,14 +242,22 @@ describe('long targets stay cheap', () => {
     // Warm-up (formatter construction), then time both zones.
     addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 60, sh)
     addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 60, ny)
-    const t0 = performance.now()
     // 1,000,000 = 1851 full days of 540 + 460: 370 weeks and a day after Monday, then 16:40.
     const due = addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 1_000_000, sh)
     const nyDue = addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 1_000_000, ny)
-    const elapsed = performance.now() - t0
     expect(due).toBe(at('2034-01-10T16:40:00+08:00'))
     expect(businessMinutesBetween(at('2026-12-07T09:00:00-05:00'), nyDue, ny)).toBe(1_000_000)
-    expect(elapsed).toBeLessThan(50)
+    // Fastest of five runs of both zones: noise (GC, a busy CI runner) only ever adds time, so the
+    // minimum is stable. Today a run takes ~2 ms; the per-day Intl lookups this replaced took
+    // 35-71 ms per call (70+ ms a run). 20 ms leaves ~10x headroom yet still catches that.
+    let fastest = Number.POSITIVE_INFINITY
+    for (let run = 0; run < 5; run++) {
+      const t0 = performance.now()
+      addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 1_000_000, sh)
+      addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 1_000_000, ny)
+      fastest = Math.min(fastest, performance.now() - t0)
+    }
+    expect(fastest).toBeLessThan(20)
   })
 })
 
