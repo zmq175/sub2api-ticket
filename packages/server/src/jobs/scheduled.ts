@@ -1,5 +1,6 @@
 // Background jobs shared by both runtimes. Workers-safe: no Node-only imports.
 
+import { backupTick } from '../backup/job'
 import type { AppDeps } from '../deps'
 import { purgeOrphanAttachments } from '../domain/attachments'
 import { autoClose, autoResolve, slaWarnings } from '../domain/automation'
@@ -38,6 +39,13 @@ export const jobs: Job[] = [
     name: 'sweepRateLimits',
     everyMinutes: 15,
     run: (d) => sweepRateLimits(d.db, d.now(), 1000, d.dialect === 'd1' ? 5 : 10),
+  },
+  // Last, so a step the platform kills for CPU time (Workers Free) never stops the automation
+  // run in the same invocation. D1: ≤ 13 queries (EXPECTED_BACKUP_D1_QUERIES).
+  {
+    name: 'backupTick',
+    everyMinutes: 5,
+    run: async (d) => ({ ...(await backupTick(d)) }),
   },
 ]
 

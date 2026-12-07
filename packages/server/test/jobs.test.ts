@@ -302,6 +302,7 @@ describe('scheduled jobs', () => {
       ['deliverOutbox', 1],
       ['purgeOrphanAttachments', 15],
       ['sweepRateLimits', 15],
+      ['backupTick', 5],
     ])
   })
 
@@ -319,6 +320,7 @@ describe('scheduled jobs', () => {
       'autoResolve',
       'autoClose',
       'purgePresence',
+      'backupTick',
     ])
     expect(jobsForCron('0 * * * *')).toBeNull()
   })

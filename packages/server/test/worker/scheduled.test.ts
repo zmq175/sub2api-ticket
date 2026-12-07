@@ -5,8 +5,12 @@ import {
 } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, test, vi } from 'vitest'
+import { createBackupJob, EXPECTED_BACKUP_D1_QUERIES } from '../../src/backup/job'
+import { createD1Db } from '../../src/db/d1'
+import type { AppDeps } from '../../src/deps'
 import worker, { type WorkerEnv } from '../../src/runtime/worker'
 import { countingD1 } from './counting-d1'
+import { AUTOMATION_JOBS, runCronMeasured, sumOf } from './cron'
 
 const workerEnv = {
   ...env,
@@ -206,6 +210,14 @@ describe('worker scheduled()', () => {
     expect(counted.count()).toBe(EXPECTED_D1_QUERIES)
   })
   test('the 5-minute cron resolves, closes and warns 10 tickets each within the D1 budget', async () => {
+    // A backup in its table phase, so this invocation's backup step reads a full set of pages
+    // (D1 storage is shared within this file: an earlier test may have scheduled one).
+    await env.DB.prepare('DELETE FROM backups').run()
+    const job = await createBackupJob(
+      { db: createD1Db(env.DB), dialect: 'd1', now: () => Date.now() } as unknown as AppDeps,
+      { trigger: 'manual', includeAttachments: false, createdBy: 'a5-admin' },
+    )
+    await runCron(AUTOMATION_CRON, Date.now(), workerEnv) // the manifest step
     const now = Date.now()
     const DAY = 86_400_000
     const old = now - 9 * DAY
@@ -278,8 +290,7 @@ describe('worker scheduled()', () => {
     }
     await env.DB.batch(seed)
 
-    const counted = countingD1(env.DB)
-    await runCron(AUTOMATION_CRON, now, { ...workerEnv, DB: counted.db })
+    const m = await runCronMeasured(AUTOMATION_CRON, now, workerEnv)
 
     const statuses = await env.DB.prepare(
       `SELECT status, count(*) AS n, count(sla_warned_at) AS warned FROM tickets
@@ -298,9 +309,47 @@ describe('worker scheduled()', () => {
       { kind: 'sla_warning', n: 10 },
       { kind: 'ticket_resolved', n: 10 },
     ])
-    // Workers Free: at most 50 D1 queries per invocation; every P4 cron stays within 40
-    expect(counted.count()).toBeLessThanOrEqual(40)
-    expect(counted.count()).toBe(EXPECTED_AUTOMATION_D1_QUERIES)
+    // Workers Free: at most 50 D1 queries per invocation. Each component of the 5-minute cron
+    // separately (automation exactly, backup within its bound), then the whole invocation.
+    expect(sumOf(m, AUTOMATION_JOBS)).toBe(EXPECTED_AUTOMATION_D1_QUERIES)
+    expect(m.perJob.backupTick).toBeLessThanOrEqual(EXPECTED_BACKUP_D1_QUERIES)
+    expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
+    console.log('*/5 D1 queries:', JSON.stringify({ ...m.perJob, total: m.total }))
+    const state = await env.DB.prepare('SELECT status, state_json FROM backups WHERE id = ?')
+      .bind(job.id)
+      .first<{ status: string; state_json: string }>()
+    // the step read six tables (one page each)
+    expect(state?.status).toBe('running')
+    expect(JSON.parse(state?.state_json ?? '{}')).toMatchObject({ phase: 'tables', table: 6 })
+  })
+
+  test('the 15-minute cron at its maximum (41 orphans, 5000+ stale rate limits) stays within the D1 limit', async () => {
+    const old = Date.now() - 49 * 3600 * 1000
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status, created_at,
+          updated_at) VALUES ('q-u', 801, 'q@x.com', 'q', 'user', 'active', ?, ?)`,
+      ).bind(old, old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 41)
+         INSERT INTO attachments (id, uploader_id, storage_key, mime, size, created_at)
+         SELECT printf('0190b000-0000-7000-8000-%012d', x), 'q-u',
+           printf('att/2026/01/0190b000-0000-7000-8000-%012d', x), 'image/png', 3, ? + x FROM n`,
+      ).bind(old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5001)
+         INSERT INTO rate_limits (key, window_start, count) SELECT 'stale-' || x, ?, 1 FROM n`,
+      ).bind(old),
+    ])
+    const m = await runCronMeasured(QUARTER_CRON, Date.now(), workerEnv)
+    expect(m.perJob).toEqual({ purgeOrphanAttachments: 41, sweepRateLimits: 5 })
+    expect(m.total).toBeLessThanOrEqual(50)
+    expect(m.total).toBe(EXPECTED_QUARTER_D1_QUERIES)
+    const left = await env.DB.prepare(
+      `SELECT (SELECT count(*) FROM attachments WHERE id LIKE '0190b000-%') AS a,
+        (SELECT count(*) FROM rate_limits WHERE key LIKE 'stale-%') AS r`,
+    ).first<{ a: number; r: number }>()
+    expect(left).toEqual({ a: 1, r: 1 })
   })
 })
 
@@ -318,3 +367,15 @@ const EXPECTED_D1_QUERIES = 42
  * + purgePresence 1. Independent of the number of tickets (≤ 10 per job on D1).
  */
 const EXPECTED_AUTOMATION_D1_QUERIES = 19
+
+/**
+ * The whole 5-minute cron: automation 19 + retention ≤ 6 (EXPECTED_RETENTION_D1_QUERIES, Task 6)
+ * + backup ≤ 13 (EXPECTED_BACKUP_D1_QUERIES), two below the 40-query budget.
+ */
+const FIVE_MINUTE_CRON_D1_QUERIES_MAX = 38
+
+/**
+ * Measured (was estimated in P3): purgeOrphanAttachments (select 1 + 40 deletes = 41)
+ * + sweepRateLimits (5 batches of 1000 = 5). R2 deletes are not D1 queries.
+ */
+const EXPECTED_QUARTER_D1_QUERIES = 46
