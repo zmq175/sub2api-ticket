@@ -52,8 +52,8 @@ describe('wrangler.jsonc', () => {
     ])
   })
 
-  test('declares the minute (mail) and 15-minute (cleanup) crons and R2 binding', () => {
-    expect(config.triggers).toEqual({ crons: ['* * * * *', '*/15 * * * *'] })
+  test('declares the minute (mail), 15-minute (cleanup) and 5-minute (automation) crons', () => {
+    expect(config.triggers).toEqual({ crons: ['* * * * *', '*/15 * * * *', '*/5 * * * *'] })
     // each cron string selects its own jobs in scheduled()
     for (const cron of config.triggers.crons) expect(jobsForCron(cron)?.length).toBeGreaterThan(0)
     expect(config.r2_buckets.map((b: { binding: string }) => b.binding)).toContain('ATTACHMENTS')

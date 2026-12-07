@@ -5,8 +5,21 @@ import { api } from '../api'
 import { useErrorText } from '../format'
 
 const errorText = useErrorText()
-const KEYS = ['newTicket', 'assigned', 'userReply'] as const
-const prefs = reactive<StaffPrefsDto>({ newTicket: true, assigned: true, userReply: true })
+/** `replies`: tickets the staff member filed themselves. Every switch defaults to on. */
+const KEYS = [
+  'newTicket',
+  'assigned',
+  'userReply',
+  'replies',
+  'slaWarning',
+] as const satisfies readonly (keyof StaffPrefsDto)[]
+const prefs = reactive<StaffPrefsDto>({
+  newTicket: true,
+  assigned: true,
+  userReply: true,
+  replies: true,
+  slaWarning: true,
+})
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')

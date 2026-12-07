@@ -21,6 +21,7 @@ const ticket = (status: TicketDto['status']): TicketDto => ({
   firstResponseAt: null,
   resolvedAt: null,
   closedAt: status === 'closed' ? 1 : null,
+  rating: null,
 })
 
 const render = (status: TicketDto['status']) =>

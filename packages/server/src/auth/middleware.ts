@@ -1,7 +1,7 @@
 import type { Role } from '@sub2api-ticket/shared'
 import type { MiddlewareHandler } from 'hono'
 import type { AppDeps } from '../deps'
-import { getNotificationSettings } from '../domain/email-settings'
+import { getLinkAccess } from '../domain/links'
 import { getUserById, resolveRole, type UserRow } from '../domain/users'
 import { AppError } from '../errors'
 import { type SessionScope, verifySession } from './session'
@@ -13,7 +13,8 @@ export type AuthEnv = { Variables: AuthVars }
 /**
  * Which link (scoped) sessions a route admits. Unmarked routes admit none (default deny):
  * - `session`: any scoped session (e.g. /me, attachments, categories).
- * - `ticket`: only when the route's `:number` is exactly the session's ticket number.
+ * - `ticket`: only when the route's `:number` is exactly the session's ticket number
+ *   (ticket detail, public reply, reopen, rating, agent detail).
  */
 export type ScopedAccess = 'session' | 'ticket'
 export interface AuthOptions {
@@ -32,7 +33,9 @@ export const scopeRestricted = () =>
  * The single enforcement point for link sessions: every authenticated route goes through here, so
  * a route that is not marked with `allowScoped` can never be reached with a scoped session.
  * Scoped sessions are revalidated on every request: user active (USER_DISABLED), links still
- * enabled (LINKS_DISABLED; one settings read, scoped sessions only). The role stays live.
+ * enabled (LINKS_DISABLED) and not revoked since the session was issued (its link generation is
+ * the current one, else SESSION_INVALID, exactly like an expired session). Both come from one
+ * read of two small settings rows, for scoped sessions only. The role stays live.
  */
 export function requireAuth(deps: AppDeps, opts: AuthOptions = {}): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
@@ -44,8 +47,10 @@ export function requireAuth(deps: AppDeps, opts: AuthOptions = {}): MiddlewareHa
     if (user.status !== 'active') throw new AppError(403, 'USER_DISABLED', 'Account is disabled')
     const scope = session.scope ?? null
     if (scope) {
-      if (!(await getNotificationSettings(deps)).linksEnabled) {
-        throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
+      const links = await getLinkAccess(deps)
+      if (!links.enabled) throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
+      if (scope.generation !== links.generation) {
+        throw new AppError(401, 'SESSION_INVALID', 'Session missing or invalid')
       }
       if (!opts.scoped) throw scopeRestricted()
       // Exact string match: no other spelling of the number (e.g. leading zeros) is admitted.

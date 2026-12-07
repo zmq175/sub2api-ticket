@@ -99,7 +99,6 @@ test('1. admin configures SMTP and sends a test mail', async ({ page, request })
   await expect(frame.getByText('设置已保存')).toBeVisible()
 
   await frame.locator('#coalesce-seconds').fill('0')
-  await frame.locator('#open-in-site-url').fill(OPEN_IN_SITE)
   await frame.locator('[data-test="save-notif"]').click()
   await expect(frame.getByText('通知设置已保存')).toBeVisible()
 
@@ -111,6 +110,12 @@ test('1. admin configures SMTP and sends a test mail', async ({ page, request })
   expect(mail.headers.from).toContain('<tickets@e2e.test>')
   expect(mail.text).toContain('工单中心')
   expect(`${mail.text}${mail.html}`).not.toContain('example.com')
+
+  // P4: the "open in site" address moved from the email settings to General settings.
+  await frame.getByRole('link', { name: '常规', exact: true }).click()
+  await frame.locator('#gen-open-url').fill(OPEN_IN_SITE)
+  await frame.locator('[data-test="save-general"]').click()
+  await expect(frame.locator('[data-test="saved"]')).toBeVisible()
 })
 
 test('2. new ticket mails the admin a staff link', async ({ page, request, browser }) => {
@@ -155,7 +160,7 @@ test('3. info request mails the requester, threaded and unsubscribable', async (
   browser,
 }) => {
   const frame = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '客服工作台' }).click()
+  await frame.getByRole('link', { name: '工单队列' }).click()
   await frame.getByRole('link', { name: SUBJECT }).click()
   await frame.getByRole('button', { name: '公开回复' }).click()
   await frame.locator('textarea').fill(INFO_REQUEST)
@@ -233,7 +238,7 @@ test('4. the requester link opens a scoped session on that ticket only', async (
 // The requester unsubscribed from replies in step 3: the resolved mail is sent regardless.
 test('5. resolving mails the requester without List-Unsubscribe', async ({ page, request }) => {
   const frame = await embedded(page, 'admin-token')
-  await frame.getByRole('link', { name: '客服工作台' }).click()
+  await frame.getByRole('link', { name: '工单队列' }).click()
   await frame.getByRole('button', { name: /^全部/ }).click()
   await frame.getByRole('link', { name: SUBJECT }).click()
   await expect(frame.getByText(LINK_REPLY)).toBeVisible()

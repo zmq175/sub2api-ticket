@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import pg from 'pg'
+import { afterEach, beforeEach } from 'vitest'
 import { createApp } from '../src/app'
 import { createPostgresDb, createSqliteDb } from '../src/db/dialects'
 import { migrateNode } from '../src/db/migrate'
@@ -28,9 +29,33 @@ export function dialectsUnderTest(): Dialect[] {
 }
 
 const opened: Db[] = []
+// dbs opened while a test body runs; released in afterEach so a file never holds many PG pools
+let inTest = false
+const testScoped: Db[] = []
+
+beforeEach(() => {
+  inTest = true
+})
+
+afterEach(async () => {
+  inTest = false
+  const dbs = testScoped.splice(0)
+  await Promise.all(dbs.map(destroyQuietly))
+})
+
+async function destroyQuietly(db: Db): Promise<void> {
+  const i = opened.indexOf(db)
+  if (i >= 0) opened.splice(i, 1)
+  try {
+    await db.destroy()
+  } catch {
+    // already destroyed by the test itself
+  }
+}
 const schemas: string[] = []
 
-export async function freshDb(dialect: Dialect): Promise<Db> {
+/** A new, isolated database; migrated to the latest version unless `migrate: false`. */
+export async function freshDb(dialect: Dialect, { migrate = true } = {}): Promise<Db> {
   let db: Db
   if (dialect === 'sqlite') {
     db = createSqliteDb(':memory:')
@@ -46,17 +71,18 @@ export async function freshDb(dialect: Dialect): Promise<Db> {
       await admin.end()
     }
     schemas.push(schema)
-    db = createPostgresDb(url, { searchPath: schema })
+    db = createPostgresDb(url, { searchPath: schema, max: 2 })
   } else {
     throw new Error('d1 is exercised by the Workers test pool, not freshDb')
   }
   opened.push(db)
-  await migrateNode(db, dialect, migrationsDir(dialect))
+  if (inTest && dialect === 'postgres') testScoped.push(db)
+  if (migrate) await migrateNode(db, dialect, migrationsDir(dialect))
   return db
 }
 
 export async function closeAll(): Promise<void> {
-  await Promise.all(opened.splice(0).map((d) => d.destroy()))
+  await Promise.all(opened.splice(0).map(destroyQuietly))
   const url = process.env.TEST_DATABASE_URL
   const dropped = schemas.splice(0)
   if (url && dropped.length > 0) {
@@ -191,15 +217,17 @@ export async function exchangeLink(
   })
 }
 
-/** Signs a link code for (ticket, user) the way notification mails do and exchanges it. */
+/** Signs a link code for (ticket, user) the way notification mails do and exchanges it
+ *  (link generation 0 unless given: links never revoked). */
 export async function linkSession(
   ctx: TestContext,
-  t: { ticketId: string; number: number; userId: string; exp?: number },
+  t: { ticketId: string; number: number; userId: string; exp?: number; generation?: number },
 ): Promise<{ session: string; expiresAt: number }> {
   const k = await signTicketLink(ctx.deps.env.APP_SECRET, {
     ticketId: t.ticketId,
     userId: t.userId,
     exp: t.exp ?? ctx.deps.now() + LINK_TTL_MS,
+    generation: t.generation ?? 0,
   })
   const r = await exchangeLink(ctx, t.number, k)
   if (r.status !== 200) throw new Error(`link exchange failed: ${r.status} ${await r.text()}`)

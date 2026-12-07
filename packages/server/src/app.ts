@@ -8,10 +8,13 @@ import type { AppDeps } from './deps'
 import { emailHealthState } from './domain/outbox'
 import { AppError } from './errors'
 import { registerAdminRoutes } from './routes/admin'
+import { registerAdminSettingsRoutes } from './routes/admin-settings'
 import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
 import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
+import { registerReportRoutes } from './routes/reports'
 import { registerTicketRoutes } from './routes/tickets'
+import { registerWorkspaceRoutes } from './routes/workspace'
 import { securityHeaders } from './security/headers'
 
 /** Largest accepted API request body. Generous for a 20 000-character ticket body in UTF-8. */
@@ -58,15 +61,22 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
       c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } }, 413),
   })
   // Uploads carry raw image bytes and have their own (larger) limit in the route.
+  // The logo route enforces its own 100 KB limit and answers 422 LOGO_INVALID.
   api.use('*', (c, next) =>
-    c.req.method === 'POST' && c.req.path === '/api/attachments' ? next() : jsonLimit(c, next),
+    (c.req.method === 'POST' && c.req.path === '/api/attachments') ||
+    (c.req.method === 'PUT' && c.req.path === '/api/admin/settings/general/logo')
+      ? next()
+      : jsonLimit(c, next),
   )
   registerAuthRoutes(api, deps)
   registerAdminRoutes(api, deps)
+  registerAdminSettingsRoutes(api, deps)
   registerTicketRoutes(api, deps)
   registerAgentRoutes(api, deps)
+  registerWorkspaceRoutes(api, deps)
   registerAttachmentRoutes(api, deps)
   registerEmailRoutes(api, deps)
+  registerReportRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)

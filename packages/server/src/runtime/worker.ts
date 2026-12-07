@@ -123,8 +123,9 @@ export default {
       logMisconfig(err)
       return
     }
-    // Two crons (wrangler.jsonc): the minute one coalesces and delivers mail, the 15-minute one
-    // cleans up; when both fire at :00/:15 each invocation does only its own jobs, so each stays
+    // Three crons (wrangler.jsonc): the minute one coalesces and delivers mail, the 5-minute one
+    // runs the automation (SLA warnings, auto-resolve/close, presence cleanup), the 15-minute one
+    // cleans up; when several fire at once each invocation does only its own jobs, so each stays
     // inside D1's per-invocation query budget. An unknown cron falls back to minute scheduling.
     // Wall time: ≤ 15 min per cron invocation; one run delivers at most 10 mails × 45 s.
     const list = jobsForCron(controller.cron)

@@ -14,6 +14,8 @@ export const USERS: Record<string, { id: number; email: string; username: string
     'admin-token': { id: 100, email: 'admin@e2e.test', username: 'root', role: 'user' },
     // Pre-added by the admin with different email casing; must bind case-insensitively.
     'agent-token': { id: 102, email: 'Agent@E2E.test', username: 'bob', role: 'user' },
+    // Second agent (workspace.spec.ts): round robin, presence.
+    'agent2-token': { id: 104, email: 'agent2@e2e.test', username: 'dave', role: 'user' },
   }
 
 const app = new Hono()

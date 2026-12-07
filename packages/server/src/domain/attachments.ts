@@ -12,6 +12,7 @@ import {
   stripMetadata,
 } from '../media/image'
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
+import { getLimits } from './limits'
 import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
 import type { UserRow } from './users'
@@ -19,10 +20,15 @@ import type { UserRow } from './users'
 type AttachmentRow = Selectable<AttachmentsTable>
 
 const DAY_MS = 24 * 3600 * 1000
-const MAX_UPLOADS_PER_DAY = 300
 const MAX_FILENAME_CODE_POINTS = 200
 
-/** Header value -> safe display name: decoded, path-free, control-free, at most 200 code points. */
+/** Bidirectional embedding/override/isolate controls (U+202A–U+202E, U+2066–U+2069): they can make
+ *  `exe.png` display as something else, so they are dropped like other control characters. */
+const isBidiControl = (cp: number) =>
+  (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)
+
+/** Header value -> safe display name: decoded, path-free, control-free (bidi controls included),
+ *  at most 200 code points. */
 export function sanitizeFilename(raw: string | null): string | null {
   if (raw === null) return null
   let name: string
@@ -35,7 +41,7 @@ export function sanitizeFilename(raw: string | null): string | null {
   name = Array.from(name)
     .filter((ch) => {
       const cp = ch.codePointAt(0) as number
-      return cp > 0x1f && (cp < 0x7f || cp > 0x9f)
+      return cp > 0x1f && (cp < 0x7f || cp > 0x9f) && !isBidiControl(cp)
     })
     .join('')
     .trim()
@@ -92,7 +98,8 @@ export async function uploadAttachment(
   const countKey = `upload-count:${uploader.id}`
   const bytesKey = `upload-bytes:${uploader.id}`
   // Check-before-add: a rejected or failed upload must not use up the daily quota.
-  const counted = await consumeQuota(deps.db, countKey, MAX_UPLOADS_PER_DAY, DAY_MS, now)
+  const { uploadsPerDay } = await getLimits(deps)
+  const counted = await consumeQuota(deps.db, countKey, uploadsPerDay, DAY_MS, now)
   if (!counted) {
     throw new AppError(429, 'RATE_LIMITED', 'Too many requests, please try again later')
   }
@@ -296,11 +303,14 @@ export async function attachmentsByMessage(
         .execute(),
     ),
   )
-  for (const row of parts.flat()) {
+  const rows = parts.flat()
+  // Signing is independent per attachment: all URLs of a response are signed in parallel.
+  const dtos = await Promise.all(rows.map((row) => toAttachmentDto(deps, row)))
+  rows.forEach((row, i) => {
     const list = out.get(row.messageId as string) ?? []
-    list.push(await toAttachmentDto(deps, row))
+    list.push(dtos[i] as AttachmentDto)
     out.set(row.messageId as string, list)
-  }
+  })
   return out
 }
 

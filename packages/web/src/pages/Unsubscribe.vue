@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import type { UnsubscribeDto } from '@sub2api-ticket/shared'
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { useErrorText } from '../format'
 import { usePublicSite } from '../site'
+import { UNSUBSCRIBE_KINDS, unsubscribeKind } from '../unsubscribe-token'
 
 const route = useRoute()
 const errorText = useErrorText()
@@ -14,13 +16,15 @@ const token = computed(() => {
 })
 const busy = ref(false)
 const error = ref('')
-const kind = ref<string | null>(null)
+/** Shown before the click: read from the token (unverified, display only); the server's answer wins. */
+const kind = ref<string | null>(unsubscribeKind(token.value))
 const done = ref(false)
 
-const KINDS = ['replies', 'newTicket', 'assigned', 'userReply']
 const what = computed(() => {
   const k = kind.value
-  return k && KINDS.includes(k) ? `unsubscribe.${k}` : 'unsubscribe.generic'
+  return k && (UNSUBSCRIBE_KINDS as readonly string[]).includes(k)
+    ? `unsubscribe.${k}`
+    : 'unsubscribe.generic'
 })
 
 // Mail scanners prefetch links: nothing happens until the person clicks the button.
@@ -28,11 +32,11 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    const r = await api<{ ok: boolean; kind?: string }>('/api/unsubscribe', {
+    const r = await api<UnsubscribeDto>('/api/unsubscribe', {
       method: 'POST',
       body: JSON.stringify({ t: token.value }),
     })
-    kind.value = r.kind ?? null
+    kind.value = r.kind
     done.value = true
   } catch (e) {
     error.value = errorText(e)
@@ -54,7 +58,7 @@ async function confirm() {
       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ $t('unsubscribe.doneHint') }}</p>
     </template>
     <template v-else>
-      <p class="text-sm text-gray-500 dark:text-gray-400">{{ $t('unsubscribe.generic') }}</p>
+      <p class="text-sm text-gray-500 dark:text-gray-400" data-test="unsubscribe-what">{{ $t(what) }}</p>
       <p v-if="error" class="error-text mt-3">{{ error }}</p>
       <button class="btn-primary mt-4" data-test="confirm-unsubscribe" :disabled="busy" @click="confirm">
         {{ busy ? $t('unsubscribe.working') : $t('unsubscribe.confirm') }}

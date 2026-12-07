@@ -132,6 +132,45 @@ describe.each(dialectsUnderTest())('categories (%s)', (d) => {
     expect(typeof c.active).toBe('boolean')
   })
 
+  test('public list hides the default assignee from requesters; staff still see it', async () => {
+    const { login, req, sub2api } = await ctx()
+    sub2api.addUser({ token: 'agt', id: 2, email: 'agent@x.com' })
+    const admin = await login('adm')
+    const team = await req(admin.session, 'POST', '/api/admin/team', {
+      email: 'agent@x.com',
+      role: 'agent',
+    })
+    expect(team.status).toBe(201)
+    const agent = await login('agt')
+    const user = await login('usr')
+    const c = await j(
+      await req(admin.session, 'POST', '/api/admin/categories', {
+        nameZh: '甲',
+        nameEn: 'A',
+        defaultAssigneeId: agent.userId,
+      }),
+    )
+    expect(c.defaultAssigneeId).toBe(agent.userId)
+    const pick = async (session: string, path: string) =>
+      (await j(await req(session, 'GET', path))).find((x: { id: string }) => x.id === c.id)
+
+    const forUser = await pick(user.session, '/api/categories')
+    expect(forUser).toMatchObject({ id: c.id, nameZh: '甲' })
+    expect(forUser).not.toHaveProperty('defaultAssigneeId')
+    expect(await pick(agent.session, '/api/categories')).toHaveProperty(
+      'defaultAssigneeId',
+      agent.userId,
+    )
+    expect(await pick(admin.session, '/api/categories')).toHaveProperty(
+      'defaultAssigneeId',
+      agent.userId,
+    )
+    expect(await pick(admin.session, '/api/admin/categories')).toHaveProperty(
+      'defaultAssigneeId',
+      agent.userId,
+    )
+  })
+
   test('audit: category.create / category.update', async () => {
     const { login, req, db } = await ctx()
     const admin = await login('adm')

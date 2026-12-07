@@ -311,7 +311,7 @@ describe.each(dialectsUnderTest())('notification events (%s)', (d) => {
     await expect(
       patchTicket(
         c.deps,
-        agentRow,
+        { user: agentRow, role: 'agent' },
         t2.number,
         { assigneeId: c.agent2.userId, status: 'resolved' },
         {
@@ -327,5 +327,141 @@ describe.each(dialectsUnderTest())('notification events (%s)', (d) => {
       ),
     ).rejects.toMatchObject({ status: 409, code: 'TICKET_CHANGED' })
     expect(await c.pairs(mark2)).toEqual([])
+  })
+  test('user reply with unreachable assignee falls back to newTicket staff', async () => {
+    const c = await setup()
+    const agent3 = await loginAs(c, { id: 15, email: 'a3@x.com', role: 'agent' })
+    await c.setPrefs(agent3, { newTicket: false })
+    const t = await c.create()
+    await c.patch(c.agent, t.number, { assigneeId: c.agent2.userId })
+    // the assignee was disabled in sub2api: the reply goes to newTicket staff instead
+    await c.db
+      .updateTable('users')
+      .set({ status: 'disabled' })
+      .where('id', '=', c.agent2.userId)
+      .execute()
+    let mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'anyone?' })
+    expect(await c.pairs(mark)).toEqual([`user_replied→${c.agent.userId}`])
+    // the fallback mail names the reply like any other
+    expect((await c.events()).at(-1)?.payload).toMatchObject({ excerpt: 'anyone?' })
+
+    // no usable address is unreachable too
+    await c.db
+      .updateTable('users')
+      .set({ status: 'active', email: '' })
+      .where('id', '=', c.agent2.userId)
+      .execute()
+    mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'hello?' })
+    expect(await c.pairs(mark)).toEqual([`user_replied→${c.agent.userId}`])
+
+    // a reachable assignee who opted out of userReply is not overridden
+    await c.db
+      .updateTable('users')
+      .set({ email: 'a2@x.com' })
+      .where('id', '=', c.agent2.userId)
+      .execute()
+    await c.setPrefs(c.agent2, { userReply: false })
+    mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'still there?' })
+    expect(await c.pairs(mark)).toEqual([])
+  })
+
+  test('the fallback skips agents who cannot see the ticket under restricted visibility', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 1, email: 'admin@x.com', role: 'admin' })
+    const t = await c.create()
+    await c.patch(c.agent, t.number, { assigneeId: c.agent2.userId })
+    await c.db
+      .updateTable('users')
+      .set({ status: 'disabled' })
+      .where('id', '=', c.agent2.userId)
+      .execute()
+    const setVisibility = async (agentVisibility: string) =>
+      expect(
+        (await c.req(admin, 'PUT', '/api/admin/settings/workspace', { agentVisibility })).status,
+      ).toBe(200)
+
+    // Assigned to agent2: under "assigned and unassigned" only admins see it, so only they get
+    // the mail (which quotes the user's message).
+    await setVisibility('assigned_and_unassigned')
+    let mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'anyone?' })
+    expect(await c.pairs(mark)).toEqual([`user_replied→${admin.userId}`])
+
+    // Every agent sees every ticket: all newTicket staff get it.
+    await setVisibility('all')
+    mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'hello?' })
+    expect((await c.pairs(mark)).sort()).toEqual(
+      [`user_replied→${admin.userId}`, `user_replied→${c.agent.userId}`].sort(),
+    )
+  })
+
+  test('info_requested only on transition into waiting_user', async () => {
+    const c = await setup()
+    const t = await c.create()
+    const mark = (await c.events()).length
+    await c.reply(c.agent, t.number, { body: 'need logs', setStatus: 'waiting_user' })
+    await c.reply(c.agent, t.number, { body: 'also the time', setStatus: 'waiting_user' })
+    await c.reply(c.agent, t.number, { body: 'and the model' })
+    expect(await c.pairs(mark)).toEqual([
+      `info_requested→${c.user.userId}`,
+      `agent_replied→${c.user.userId}`,
+      `agent_replied→${c.user.userId}`,
+    ])
+  })
+
+  test('staff requester can turn off replies', async () => {
+    const c = await setup()
+    const t = await c.create(c.agent2)
+    let mark = (await c.events()).length
+    await c.reply(c.agent, t.number, { body: 'looking into it' })
+    expect(await c.pairs(mark)).toEqual([`agent_replied→${c.agent2.userId}`])
+
+    const r = await c.req(c.agent2, 'PUT', '/api/me/notifications', { replies: false })
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({
+      newTicket: true,
+      assigned: true,
+      userReply: true,
+      replies: false,
+      slaWarning: true,
+    })
+    mark = (await c.events()).length
+    await c.reply(c.agent, t.number, { body: 'any news?' })
+    expect(await c.pairs(mark)).toEqual([])
+  })
+
+  test('reopen notifies like a user reply', async () => {
+    const c = await setup()
+    const t = await c.create()
+    await c.reply(c.agent, t.number, { body: 'fixed', setStatus: 'resolved' })
+    let mark = (await c.events()).length
+    const reopen = async () => {
+      const r = await c.req(c.user, 'POST', `/api/tickets/${t.number}/reopen`)
+      expect(r.status).toBe(200)
+      c.advance(1000)
+    }
+    // unassigned: newTicket staff
+    await reopen()
+    expect((await c.pairs(mark)).sort()).toEqual(
+      [`user_replied→${c.agent.userId}`, `user_replied→${c.agent2.userId}`].sort(),
+    )
+    const ev = (await c.events()).at(-1)
+    expect(ev).toMatchObject({ actorId: c.user.userId, messageId: null, ticketId: t.id })
+    expect(ev?.payload).toMatchObject({
+      reopened: true,
+      excerpt: null,
+      fromStatus: 'resolved',
+      toStatus: 'open',
+    })
+
+    // assigned: the assignee only
+    await c.patch(c.agent, t.number, { assigneeId: c.agent2.userId, status: 'resolved' })
+    mark = (await c.events()).length
+    await reopen()
+    expect(await c.pairs(mark)).toEqual([`user_replied→${c.agent2.userId}`])
   })
 })

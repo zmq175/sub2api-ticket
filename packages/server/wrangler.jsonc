@@ -9,6 +9,9 @@
 //   5. `pnpm --filter @sub2api-ticket/server deploy:cf` (builds web, applies D1 migrations, deploys).
 //   6. Optional: email notifications are configured in the app (Email -> Settings). SMTP on Workers
 //      must use port 465 (TLS) or 587 (STARTTLS). For Cloudflare Email see `send_email` below.
+//   7. Optional: Turnstile on new tickets is configured in the app (Settings -> Limits) with the
+//      site key and secret key of a Turnstile widget for this app's host name.
+// Upgrading: keep all three cron triggers below (P4 added "*/5 * * * *"); see docs/UPGRADING.md.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sub2api-ticket",
@@ -47,8 +50,11 @@
   // Workers keep the admin setting "max size per image" (maxBytes) at 10 MB or less.
   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "sub2api-ticket-attachments" }],
   // "* * * * *": notification mail (coalesce + deliver). "*/15 * * * *": attachment and
-  // rate-limit cleanup. Each invocation runs only its cron's jobs (src/jobs/scheduled.ts).
-  "triggers": { "crons": ["* * * * *", "*/15 * * * *"] },
+  // rate-limit cleanup. "*/5 * * * *": automation (SLA warnings, auto-resolve, auto-close,
+  // presence cleanup). Each invocation runs only its cron's jobs (src/jobs/scheduled.ts), which
+  // keeps each one inside the 50-query D1 budget. A config without "*/5 * * * *" sends no SLA
+  // warnings and never auto-resolves or auto-closes tickets.
+  "triggers": { "crons": ["* * * * *", "*/15 * * * *", "*/5 * * * *"] },
   // Optional Cloudflare Email sending (provider "Cloudflare Email" in Email -> Settings); needs a
   // Workers paid plan. Onboard the sending domain with `wrangler email sending enable <domain>`,
   // then uncomment the binding (the name must be EMAIL). Not needed for SMTP or Resend.

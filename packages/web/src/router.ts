@@ -10,6 +10,7 @@ declare module 'vue-router' {
 }
 
 const STAFF: Role[] = ['agent', 'admin']
+const ADMIN: Role[] = ['admin']
 
 /**
  * Must be called AFTER bootstrapSession: createWebHistory() snapshots window.location, so a router
@@ -28,6 +29,11 @@ export function createAppRouter() {
         meta: { roles: STAFF },
       },
       {
+        path: '/agent/canned',
+        component: () => import('./pages/CannedReplies.vue'),
+        meta: { roles: STAFF },
+      },
+      {
         path: '/agent/t/:number',
         component: () => import('./pages/TicketDetail.vue'),
         meta: { roles: STAFF },
@@ -41,6 +47,22 @@ export function createAppRouter() {
         path: '/admin/categories',
         component: () => import('./pages/CategoriesAdmin.vue'),
         meta: { roles: ['admin'] },
+      },
+      ...(
+        [
+          ['/admin/settings/general', () => import('./pages/GeneralSettingsAdmin.vue')],
+          ['/admin/settings/limits', () => import('./pages/LimitsAdmin.vue')],
+          ['/admin/settings/sla', () => import('./pages/SlaAdmin.vue')],
+          ['/admin/settings/workspace', () => import('./pages/WorkspaceAdmin.vue')],
+          ['/admin/settings/user-context', () => import('./pages/UserContextAdmin.vue')],
+          ['/admin/tags', () => import('./pages/TagsAdmin.vue')],
+          ['/admin/audit', () => import('./pages/AuditLog.vue')],
+        ] as const
+      ).map(([path, component]) => ({ path, component, meta: { roles: ADMIN } })),
+      {
+        path: '/stats',
+        component: () => import('./pages/Stats.vue'),
+        meta: { roles: STAFF },
       },
       {
         path: '/admin/settings/attachments',

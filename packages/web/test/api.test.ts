@@ -101,3 +101,55 @@ describe('public endpoints', () => {
     vi.unstubAllGlobals()
   })
 })
+
+describe('link sessions closed while the page is open', () => {
+  const scoped = (scope: unknown) =>
+    JSON.stringify({
+      session: 'sess',
+      expiresAt: Date.now() + 100000,
+      user: { id: 'u', email: 'a@b.c', username: 'a', role: 'user' },
+      scope,
+    })
+  const reply403 = (code: string) =>
+    vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: { code, message: 'x' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+
+  it('LINKS_DISABLED on a link session goes to the session error page with the code', async () => {
+    const { api, setSessionInvalidHandler } = await import('../src/api')
+    const { SESSION_KEY } = await import('../src/session')
+    sessionStorage.setItem(SESSION_KEY, scoped({ ticketNumber: 7 }))
+    const invalid = vi.fn()
+    setSessionInvalidHandler(invalid)
+    vi.stubGlobal('fetch', reply403('LINKS_DISABLED'))
+    await expect(api('/api/tickets/7')).rejects.toMatchObject({ code: 'LINKS_DISABLED' })
+    expect(invalid).toHaveBeenCalledWith('LINKS_DISABLED')
+    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('other 403s, ordinary sessions and the link exchange stay inline', async () => {
+    const { api, setSessionInvalidHandler } = await import('../src/api')
+    const { SESSION_KEY } = await import('../src/session')
+    const invalid = vi.fn()
+    setSessionInvalidHandler(invalid)
+    sessionStorage.setItem(SESSION_KEY, scoped({ ticketNumber: 7 }))
+    vi.stubGlobal('fetch', reply403('SCOPE_RESTRICTED'))
+    await expect(api('/api/tickets/7/close', { method: 'POST' })).rejects.toMatchObject({
+      code: 'SCOPE_RESTRICTED',
+    })
+    vi.stubGlobal('fetch', reply403('LINKS_DISABLED'))
+    await expect(api('/api/auth/link', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      code: 'LINKS_DISABLED',
+    })
+    sessionStorage.setItem(SESSION_KEY, scoped(undefined))
+    await expect(api('/api/tickets/7')).rejects.toMatchObject({ code: 'LINKS_DISABLED' })
+    expect(invalid).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(SESSION_KEY)).not.toBeNull()
+    vi.unstubAllGlobals()
+  })
+})

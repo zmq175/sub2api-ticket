@@ -1,7 +1,8 @@
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
+import { attachmentsByMessage } from '../src/domain/attachments'
 import { createMemoryStore } from '../src/storage/memory'
 import { cat, GPS_SENTINEL, hasBytes, makeJpegWithGps, makePng } from './attachment-fixtures'
-import { closeAll, createTestContext, dialectsUnderTest, loginAs } from './helpers'
+import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 afterAll(closeAll)
 
@@ -271,6 +272,59 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect(Array.from((await name(encodeURIComponent('😀'.repeat(300)))) as string)).toHaveLength(
       200,
     )
+    // bidi embedding/override/isolate controls (U+202A–U+202E, U+2066–U+2069) are dropped
+    const bidi = [
+      '\u202a',
+      '\u202b',
+      '\u202c',
+      '\u202d',
+      '\u202e',
+      '\u2066',
+      '\u2067',
+      '\u2068',
+      '\u2069',
+    ]
+    for (const ch of bidi) {
+      expect(await name(encodeURIComponent(`invoice${ch}gnp.exe`))).toBe('invoicegnp.exe')
+    }
+    expect(await name(encodeURIComponent('\u202e\u2066'))).toBeNull()
+    // other non-ASCII text is kept
+    expect(await name(encodeURIComponent('שלום.png'))).toBe('שלום.png')
+  })
+
+  test('the attachment URLs of a response are signed in parallel', async () => {
+    const c = await setup()
+    const categoryId = await seedCategory(c)
+    const ids: string[] = []
+    for (let i = 0; i < 3; i++) ids.push((await j(await c.upload(c.user, makePng()))).id)
+    const created = await c.app.request('/api/tickets', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${c.user.session}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ subject: 's', categoryId, body: 'b', attachmentIds: ids }),
+    })
+    expect(created.status).toBe(201)
+    const row = await c.db
+      .selectFrom('attachments')
+      .select('messageId')
+      .where('id', '=', ids[0] as string)
+      .executeTakeFirstOrThrow()
+    let inFlight = 0
+    let maxInFlight = 0
+    const realSign = crypto.subtle.sign.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...a) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      return realSign(...a)
+    })
+    try {
+      const byMessage = await attachmentsByMessage(c.deps, [row.messageId as string])
+      expect(byMessage.get(row.messageId as string)?.map((a) => a.id)).toEqual(ids)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(maxInFlight).toBe(3)
   })
 
   test('storage failure is 503 STORAGE_UNAVAILABLE and leaves no row', async () => {

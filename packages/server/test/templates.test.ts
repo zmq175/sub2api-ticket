@@ -343,6 +343,33 @@ describe('renderTemplate', () => {
     }
   })
 
+  test('bare {{link}} in a custom template survives intact in the text part', () => {
+    // k codes are base64url: `_` and `-` would otherwise turn into emphasis or get eaten.
+    const link = 'https://tickets.test/t/123?k=ab_cd_ef-gh__ij_-kl_mn'
+    const rating = `${link}#rate`
+    const out = renderTemplate(
+      {
+        subject: 'S {{link}}',
+        body: 'Open {{link}} now.\n\nRate: {{rating.link}}\n\n_{{link}}_ and [here]({{link}})',
+      },
+      { link, 'rating.link': rating },
+      { kind: 'ticket_resolved', locale: 'en' },
+    )
+    expect(out.text.split('\n\n')).toEqual([
+      `Open ${link} now.`,
+      `Rate: ${rating}`,
+      `${link} and here: ${link}`,
+    ])
+    expect(out.subject).toBe(`S ${link}`)
+    // the HTML part shows the same URL, and the Markdown link points at it
+    const htmlLink = link.replaceAll('&', '&amp;')
+    expect(out.html).toContain(`Open ${htmlLink} now.`)
+    expect(out.html).toContain(`<em>${htmlLink}</em>`)
+    expect(out.html).toContain(`<a href="${htmlLink}" style="color:#2563eb">here</a>`)
+    expect(out.html).not.toContain('link.invalid')
+    expect(out.text).not.toContain('link.invalid')
+  })
+
   test('the footer matches the audience: staff, requester, status notice, none for tests', () => {
     const footer = (kind: Parameters<typeof renderTemplate>[2]['kind'], locale: 'zh' | 'en') =>
       renderTemplate({ subject: 's', body: 'b' }, sampleVars(kind, locale), { kind, locale }).html

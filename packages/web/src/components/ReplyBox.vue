@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import type { AttachmentConfig } from '@sub2api-ticket/shared'
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { getAttachmentConfig } from '../attachments'
+import type { CannedValues } from '../canned'
 // biome-ignore lint/style/useImportType: also used as a component in the template
 import AttachmentComposer from './AttachmentComposer.vue'
+import CannedPicker from './CannedPicker.vue'
+// biome-ignore lint/style/useImportType: also used as a component in the template
 import MarkdownEditor from './MarkdownEditor.vue'
 
 export type ReplyPayload = {
@@ -13,8 +16,17 @@ export type ReplyPayload = {
   setStatus?: 'in_progress' | 'waiting_user' | 'resolved'
 }
 
-defineProps<{ staff: boolean; busy: boolean }>()
-const emit = defineEmits<{ submit: [ReplyPayload] }>()
+defineProps<{
+  staff: boolean
+  busy: boolean
+  /** Staff only: values for the canned-reply variables (no picker without them). */
+  cannedValues?: CannedValues
+}>()
+const emit = defineEmits<{
+  submit: [ReplyPayload]
+  /** True while the box holds a draft (drives the "replying" presence). */
+  drafting: [boolean]
+}>()
 
 const body = ref('')
 const kind = ref<'public' | 'internal'>('public')
@@ -23,6 +35,16 @@ const attachmentConfig = ref<AttachmentConfig | null>(null)
 const uploading = ref(false)
 const composer = ref<InstanceType<typeof AttachmentComposer> | null>(null)
 const setStatus = ref<'' | 'in_progress' | 'waiting_user' | 'resolved'>('')
+const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
+
+const hasDraft = ref(false)
+watch(body, (v) => {
+  const next = v.trim() !== ''
+  if (next !== hasDraft.value) {
+    hasDraft.value = next
+    emit('drafting', next)
+  }
+})
 
 onMounted(() => {
   // Attachments are optional: without a config the box simply has no composer.
@@ -76,7 +98,12 @@ defineExpose({
       </button>
     </div>
     <div @paste="composer?.onPaste($event)">
-      <MarkdownEditor v-model="body" :placeholder="$t('detail.replyPlaceholder')" :rows="5" />
+      <MarkdownEditor
+        ref="editor"
+        v-model="body"
+        :placeholder="$t('detail.replyPlaceholder')"
+        :rows="5"
+      />
     </div>
     <AttachmentComposer
       v-if="attachmentConfig"
@@ -86,6 +113,12 @@ defineExpose({
       @busy="uploading = $event"
     />
     <div class="flex flex-wrap items-center justify-end gap-2">
+      <CannedPicker
+        v-if="staff && cannedValues"
+        class="mr-auto"
+        :values="cannedValues"
+        @insert="editor?.insert($event)"
+      />
       <label v-if="staff && kind === 'public'" class="flex items-center gap-2 text-sm">
         <span class="text-gray-500">{{ $t('detail.replyAndSet') }}</span>
         <select v-model="setStatus" class="input w-auto">

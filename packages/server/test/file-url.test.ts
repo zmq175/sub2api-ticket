@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { signFileUrl, verifyFileUrl } from '../src/security/file-url'
 
 const SECRET = 'file-url-secret-file-url-secret-0123456'
@@ -8,6 +8,29 @@ const parse = (url: string) => {
 }
 
 describe('file url', () => {
+  test('the HMAC key is imported once per secret, not on every call', async () => {
+    const secret = 'file-url-cache-secret-file-url-cache-0001'
+    const spy = vi.spyOn(crypto.subtle, 'importKey')
+    try {
+      const first = await signFileUrl(secret, 'a', 0)
+      const imports = spy.mock.calls.length
+      expect(imports).toBeGreaterThan(0)
+      for (let i = 0; i < 5; i++) {
+        const { url } = await signFileUrl(secret, `id-${i}`, i)
+        const { exp, sig } = parse(url)
+        expect(await verifyFileUrl(secret, `id-${i}`, exp, sig, i)).toBe('ok')
+      }
+      const { exp, sig } = parse(first.url)
+      expect(await verifyFileUrl(secret, 'a', exp, sig, 0)).toBe('ok')
+      expect(spy.mock.calls.length).toBe(imports)
+      // another secret gets its own key
+      await signFileUrl(`${secret}-2`, 'a', 0)
+      expect(spy.mock.calls.length).toBeGreaterThan(imports)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   test('exp rounds up to 5-minute boundary', async () => {
     expect((await signFileUrl(SECRET, 'a', 0)).expiresAt).toBe(600_000)
     expect((await signFileUrl(SECRET, 'a', 1)).expiresAt).toBe(900_000)

@@ -5,6 +5,7 @@ import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
 import { auditQuery } from './audit'
+import { getUserById, resolveRole } from './users'
 
 export interface CategoryView {
   id: string
@@ -14,6 +15,8 @@ export interface CategoryView {
   descriptionEn: string | null
   sort: number
   active: boolean
+  /** New tickets in this category go to this user (beats round robin); null = none. */
+  defaultAssigneeId: string | null
   createdAt: number
   updatedAt: number
 }
@@ -26,6 +29,7 @@ const toView = (r: Selectable<CategoriesTable>): CategoryView => ({
   descriptionEn: r.descriptionEn,
   sort: Number(r.sort),
   active: Number(r.active) === 1,
+  defaultAssigneeId: r.defaultAssigneeId,
   createdAt: Number(r.createdAt),
   updatedAt: Number(r.updatedAt),
 })
@@ -56,6 +60,17 @@ export interface CategoryInput {
   descriptionEn?: string
   sort: number
   active: boolean
+  defaultAssigneeId?: string | null
+}
+
+/** A default assignee must be able to own tickets: an active agent (or admin). Else 422. */
+async function assertDefaultAssignee(deps: AppDeps, id: string): Promise<void> {
+  const u = await getUserById(deps.db, id)
+  const role =
+    u?.status === 'active' ? await resolveRole(deps.db, u, deps.env.BOOTSTRAP_ADMIN_EMAILS) : null
+  if (role !== 'agent' && role !== 'admin') {
+    throw new AppError(422, 'INVALID_ASSIGNEE', 'The default assignee must be an active agent')
+  }
 }
 
 export async function createCategory(
@@ -64,6 +79,7 @@ export async function createCategory(
   input: CategoryInput,
 ): Promise<CategoryView> {
   const { db } = deps
+  if (input.defaultAssigneeId) await assertDefaultAssignee(deps, input.defaultAssigneeId)
   const id = uuidv7()
   const now = deps.now()
   await atomic(db, deps.dialect, [
@@ -77,6 +93,7 @@ export async function createCategory(
         descriptionEn: input.descriptionEn ?? null,
         sort: input.sort,
         active: input.active ? 1 : 0,
+        defaultAssigneeId: input.defaultAssigneeId ?? null,
         createdAt: now,
         updatedAt: now,
       })
@@ -97,7 +114,12 @@ export async function updateCategory(
   patch: Partial<CategoryInput>,
 ): Promise<CategoryView> {
   const { db } = deps
-  if (!(await getCategory(db, id))) throw new AppError(404, 'NOT_FOUND', 'Category not found')
+  const current = await getCategory(db, id)
+  if (!current) throw new AppError(404, 'NOT_FOUND', 'Category not found')
+  // Checked only when it changes: an unrelated edit still saves after the assignee left
+  // (new tickets then fall back to round robin).
+  const asg = patch.defaultAssigneeId
+  if (asg && asg !== current.defaultAssigneeId) await assertDefaultAssignee(deps, asg)
   const now = deps.now()
   const set: Record<string, string | number | null> = { updatedAt: now }
   if (patch.nameZh !== undefined) set.nameZh = patch.nameZh
@@ -106,6 +128,7 @@ export async function updateCategory(
   if (patch.descriptionEn !== undefined) set.descriptionEn = patch.descriptionEn
   if (patch.sort !== undefined) set.sort = patch.sort
   if (patch.active !== undefined) set.active = patch.active ? 1 : 0
+  if (asg !== undefined) set.defaultAssigneeId = asg
   await atomic(db, deps.dialect, [
     db.updateTable('categories').set(set).where('id', '=', id).compile(),
     auditQuery(

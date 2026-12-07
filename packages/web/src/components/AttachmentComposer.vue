@@ -23,7 +23,11 @@ const errorText = useErrorText()
 
 const items = ref<Item[]>([])
 const original = ref(!props.config.clientCompression)
-const dragging = ref(false)
+/** Nested dragenter/dragleave pairs: leaving a child element must not drop the highlight. */
+const dragDepth = ref(0)
+const dragging = computed(() => dragDepth.value > 0)
+/** Files left out of the last add because the message was full (0 = none). */
+const overflow = ref(0)
 const picker = ref<HTMLInputElement | null>(null)
 let seq = 0
 
@@ -111,9 +115,13 @@ async function process(item: Item, file: File, skipCompression: boolean) {
 }
 
 function addFiles(files: Iterable<File>) {
+  overflow.value = 0
   for (const file of files) {
     const unsupported = !(props.config.mimeTypes as string[]).includes(file.type)
-    if (!unsupported && atMax.value) break
+    if (!unsupported && atMax.value) {
+      overflow.value++
+      continue
+    }
     items.value.push(newItem(file))
     // Mutate through the reactive proxy, not the raw object that was pushed.
     const item = items.value[items.value.length - 1] as Item
@@ -139,6 +147,7 @@ function newItem(file: File): Item {
 async function remove(item: Item) {
   item.ctrl.abort()
   items.value = items.value.filter((i) => i.key !== item.key)
+  overflow.value = 0
   URL.revokeObjectURL(item.previewUrl)
   syncIds()
   if (item.status === 'done' && item.dto) {
@@ -157,7 +166,7 @@ function onPick(e: Event) {
 }
 
 function onDrop(e: DragEvent) {
-  dragging.value = false
+  dragDepth.value = 0
   addFiles(Array.from(e.dataTransfer?.files ?? []))
 }
 
@@ -191,9 +200,9 @@ defineExpose({ onPaste })
         : 'border-gray-300 dark:border-gray-600'
     "
     data-test="att-zone"
-    @dragenter.prevent="dragging = true"
-    @dragover.prevent="dragging = true"
-    @dragleave.prevent="dragging = false"
+    @dragenter.prevent="dragDepth++"
+    @dragover.prevent
+    @dragleave.prevent="dragDepth = Math.max(0, dragDepth - 1)"
     @drop.prevent="onDrop"
     @paste="onPaste"
   >
@@ -223,6 +232,9 @@ defineExpose({ onPaste })
         {{ $t('attachments.original') }}
       </label>
     </div>
+    <p v-if="overflow" class="mt-2 text-xs text-amber-700 dark:text-amber-300" role="alert" data-test="att-overflow">
+      {{ $t('attachments.overflow', { n: overflow, max: config.maxPerMessage }) }}
+    </p>
     <ul v-if="items.length" class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
       <li
         v-for="item in items"
@@ -234,7 +246,7 @@ defineExpose({ onPaste })
         <button
           type="button"
           class="absolute right-1 top-1 rounded-full bg-black/60 px-1.5 text-white"
-          :aria-label="$t('attachments.remove')"
+          :aria-label="$t('attachments.removeNamed', { name: item.name })"
           data-test="att-remove"
           @click="remove(item)"
         >
@@ -258,6 +270,11 @@ defineExpose({ onPaste })
           <div
             v-else-if="item.status === 'uploading'"
             class="mt-1 h-1.5 overflow-hidden rounded bg-gray-200 dark:bg-gray-700"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="Math.round(item.progress * 100)"
+            :aria-label="$t('attachments.uploading', { name: item.name })"
           >
             <div
               class="h-full bg-primary transition-all"

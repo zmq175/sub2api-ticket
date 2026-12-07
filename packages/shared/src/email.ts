@@ -7,6 +7,7 @@ export const NOTIFICATION_KINDS = [
   'info_requested', // -> requester (replies): agent replied and set waiting_user
   'ticket_resolved', // -> requester (always sent)
   'ticket_assigned', // -> new assignee (assigned)
+  'sla_warning', // -> assignee (slaWarning); unassigned -> staff with newTicket and slaWarning
 ] as const
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 export const TEMPLATE_KINDS = [...NOTIFICATION_KINDS, 'digest', 'test'] as const
@@ -116,9 +117,26 @@ export interface StaffPrefsDto {
   newTicket: boolean
   assigned: boolean
   userReply: boolean
+  /** Replies on tickets the staff member filed themselves. */
+  replies: boolean
+  slaWarning: boolean
 }
 export interface RequesterPrefsDto {
   replies: boolean
+}
+/** The switches an unsubscribe link can turn off (the `{pref}` segment of the token). */
+export const UNSUBSCRIBE_PREFS = [
+  'replies',
+  'newTicket',
+  'assigned',
+  'userReply',
+  'slaWarning',
+] as const satisfies readonly (keyof StaffPrefsDto)[]
+export type UnsubscribePref = (typeof UNSUBSCRIBE_PREFS)[number]
+/** `POST /api/unsubscribe`: the switch that was turned off. */
+export interface UnsubscribeDto {
+  ok: true
+  kind: UnsubscribePref
 }
 export const LinkExchangeBody = z.strictObject({
   number: z.number().int().positive(),

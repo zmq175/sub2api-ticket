@@ -2,8 +2,9 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
+import { auth } from '../auth'
 import { useErrorText } from '../format'
-import type { TeamMemberDto } from '../types'
+import { NOTIFICATION_PREF_KEYS, type TeamMemberDto } from '../types'
 
 const { t } = useI18n()
 const errorText = useErrorText()
@@ -53,6 +54,10 @@ const remove = (m: TeamMemberDto) => {
   run(() => api(`/api/admin/team/${m.id}`, { method: 'DELETE' }))
 }
 
+/** The server refuses to demote, disable or remove yourself (CANNOT_MODIFY_SELF). */
+const isSelf = (m: TeamMemberDto) => !!auth.user && m.userId === auth.user.id
+const prefsOn = (m: TeamMemberDto) => NOTIFICATION_PREF_KEYS.filter((k) => m.notificationPrefs[k])
+
 onMounted(load)
 </script>
 
@@ -81,12 +86,30 @@ onMounted(load)
           <tr
             v-for="m in members"
             :key="m.id"
+            :data-test="`member-${m.id}`"
             class="border-b border-gray-100 last:border-0 dark:border-gray-700/50"
           >
             <td class="px-4 py-2">
-              <div class="font-medium">{{ m.username ?? m.email ?? m.sub2apiUserId }}</div>
+              <div class="font-medium">
+                {{ m.username ?? m.email ?? m.sub2apiUserId }}
+                <span v-if="isSelf(m)" class="ml-1 text-xs font-normal text-gray-500">({{ $t('team.you') }})</span>
+              </div>
               <div class="text-xs text-gray-500">
                 {{ m.email }}<template v-if="m.sub2apiUserId"> · ID {{ m.sub2apiUserId }}</template>
+              </div>
+              <div
+                v-if="m.notificationPrefs"
+                class="mt-1 flex flex-wrap gap-1"
+                :data-test="`prefs-${m.id}`"
+              >
+                <span
+                  v-for="k in prefsOn(m)"
+                  :key="k"
+                  class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                >
+                  {{ $t(`team.prefs.${k}`) }}
+                </span>
+                <span v-if="!prefsOn(m).length" class="text-xs text-gray-400">{{ $t('team.prefsNone') }}</span>
               </div>
             </td>
             <td class="px-4 py-2">
@@ -101,7 +124,8 @@ onMounted(load)
               <select
                 class="input w-auto"
                 :value="m.role"
-                :disabled="busy"
+                :disabled="busy || isSelf(m)"
+                :title="isSelf(m) ? $t('team.selfHint') : undefined"
                 @change="patch(m, { role: ($event.target as HTMLSelectElement).value })"
               >
                 <option value="agent">{{ $t('role.agent') }}</option>
@@ -112,10 +136,22 @@ onMounted(load)
               {{ m.active ? $t('team.active') : $t('team.disabled') }}
             </td>
             <td class="space-x-2 whitespace-nowrap px-4 py-2 text-right">
-              <button class="btn-ghost" :disabled="busy" @click="patch(m, { active: !m.active })">
+              <button
+                class="btn-ghost"
+                data-test="toggle-active"
+                :disabled="busy || isSelf(m)"
+                :title="isSelf(m) ? $t('team.selfHint') : undefined"
+                @click="patch(m, { active: !m.active })"
+              >
                 {{ m.active ? $t('team.disable') : $t('team.enable') }}
               </button>
-              <button class="btn-danger" :disabled="busy" @click="remove(m)">
+              <button
+                class="btn-danger"
+                data-test="remove-member"
+                :disabled="busy || isSelf(m)"
+                :title="isSelf(m) ? $t('team.selfHint') : undefined"
+                @click="remove(m)"
+              >
                 {{ $t('team.remove') }}
               </button>
             </td>

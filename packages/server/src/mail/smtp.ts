@@ -34,8 +34,14 @@ export interface SmtpSendConfig {
  *  sender), not about this message (see MailErrorKind). */
 export class SmtpError extends MailError {
   readonly code: number | null
-  constructor(message: string, code: number | null, permanent: boolean, config = false) {
-    super(message, permanent, { config })
+  constructor(
+    message: string,
+    code: number | null,
+    permanent: boolean,
+    config = false,
+    publicMessage?: string,
+  ) {
+    super(message, permanent, { config, publicMessage })
     this.name = 'SmtpError'
     this.code = code
   }
@@ -43,7 +49,9 @@ export class SmtpError extends MailError {
 
 /** The same error, marked as a configuration (session-level) failure. */
 function asConfig(e: SmtpError): SmtpError {
-  return e.kind === 'config' ? e : new SmtpError(e.message, e.code, e.permanent, true)
+  return e.kind === 'config'
+    ? e
+    : new SmtpError(e.message, e.code, e.permanent, true, e.publicMessage)
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -168,8 +176,9 @@ function parseEhlo(r: Reply): Capabilities {
   return caps
 }
 
+/** `what (code text)`; the public message keeps only the code (the text is the server's). */
 const failed = (what: string, r: Reply) =>
-  new SmtpError(`${what} (${replyText(r)})`, r.code, r.code >= 500)
+  new SmtpError(`${what} (${replyText(r)})`, r.code, r.code >= 500, false, `${what} (${r.code})`)
 
 /**
  * Delivers one message. Throws SmtpError (a MailError): 5xx → permanent; 4xx, connection
@@ -219,10 +228,14 @@ export async function smtpSend(
   const secrets: string[] = []
   const redact = (e: unknown): never => {
     if (!(e instanceof SmtpError)) throw e
-    let msg = e.message
-    for (const s of secrets) if (s) msg = msg.split(s).join('***')
+    const clean = (text: string) => {
+      let out = text
+      for (const s of secrets) if (s) out = out.split(s).join('***')
+      return out
+    }
+    const msg = clean(e.message)
     if (msg === e.message) throw e
-    throw new SmtpError(msg, e.code, e.permanent, e.kind === 'config')
+    throw new SmtpError(msg, e.code, e.permanent, e.kind === 'config', clean(e.publicMessage))
   }
 
   const pending = connect({ host: cfg.host, port: cfg.port, secure: cfg.secure })
@@ -313,8 +326,7 @@ export async function smtpSend(
       const pass = base64(utf8(cfg.password))
       const plain = base64(utf8(`\0${cfg.username}\0${cfg.password}`))
       secrets.push(cfg.password, pass, plain)
-      const authFailed = (r: Reply) =>
-        new SmtpError(`authentication failed (${replyText(r)})`, r.code, r.code >= 500)
+      const authFailed = (r: Reply) => failed('authentication failed', r)
       if (caps.auth.has('PLAIN')) {
         await write(`AUTH PLAIN ${plain}`)
         const r = await read()

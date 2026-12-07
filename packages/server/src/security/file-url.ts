@@ -4,14 +4,25 @@ const VALID_MS = 10 * 60_000
 const BUCKET_MS = 5 * 60_000
 const SIG_RE = /^[A-Za-z0-9_-]{43}$/
 
-async function hmacKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    (await deriveKey(secret, 'file-url')) as BufferSource,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify'],
-  )
+const keyCache = new Map<string, Promise<CryptoKey>>()
+
+/** The HMAC key, imported once per secret (a failed import is not cached). */
+function hmacKey(secret: string): Promise<CryptoKey> {
+  let k = keyCache.get(secret)
+  if (!k) {
+    k = deriveKey(secret, 'file-url').then((raw) =>
+      crypto.subtle.importKey(
+        'raw',
+        raw as BufferSource,
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign', 'verify'],
+      ),
+    )
+    keyCache.set(secret, k)
+    k.catch(() => keyCache.delete(secret))
+  }
+  return k
 }
 
 function toBase64Url(bytes: Uint8Array): string {

@@ -65,63 +65,70 @@ describe('ticket link codes', () => {
   })
 
   test('link code round trip', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
     expect(k).toMatch(/^[A-Za-z0-9_-]+$/)
     expect(k.length).toBeGreaterThanOrEqual(10)
     expect(k.length).toBeLessThanOrEqual(300) // LinkExchangeBody.k
-    expect(await verifyTicketLink(SECRET, k, NOW)).toEqual({ ticketId: T_A, userId: U_1, exp })
-    expect(await verifyTicketLink(SECRET, k, exp)).toEqual({ ticketId: T_A, userId: U_1, exp })
+    expect(await verifyTicketLink(SECRET, k, NOW, 0)).toEqual({ ticketId: T_A, userId: U_1, exp })
+    expect(await verifyTicketLink(SECRET, k, exp, 0)).toEqual({ ticketId: T_A, userId: U_1, exp })
     // documented layout: base64url("{exp36}.{ticketId}.{userId}.{mac16 base64url}")
     const parts = dec(k).split('.')
     expect(parts).toHaveLength(4)
     expect(parts[0]).toBe(exp.toString(36))
     expect(parts[1]).toBe(T_A)
     expect(parts[2]).toBe(U_1)
-    expect(parts[3]).toBe(await macWith('ticket-link', `${parts[0]}.${T_A}.${U_1}`, 16))
+    expect(parts[3]).toBe(await macWith('ticket-link:0', `${parts[0]}.${T_A}.${U_1}`, 16))
   })
 
   test('expired', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
-    expect(await verifyTicketLink(SECRET, k, exp + 1)).toBe('expired')
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
+    expect(await verifyTicketLink(SECRET, k, exp + 1, 0)).toBe('expired')
     // a forged code is never reported as merely expired
     const p = dec(k).split('.')
     const forged = enc(`${(NOW - 1).toString(36)}.${p[1]}.${p[2]}.${p[3]}`)
-    expect(await verifyTicketLink(SECRET, forged, NOW)).toBeNull()
+    expect(await verifyTicketLink(SECRET, forged, NOW, 0)).toBeNull()
   })
 
   test('tampered', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
     const p = dec(k).split('.')
     // extend the expiry
     expect(
-      await verifyTicketLink(SECRET, enc(`${(exp * 2).toString(36)}.${p[1]}.${p[2]}.${p[3]}`), NOW),
+      await verifyTicketLink(
+        SECRET,
+        enc(`${(exp * 2).toString(36)}.${p[1]}.${p[2]}.${p[3]}`),
+        NOW,
+        0,
+      ),
     ).toBeNull()
     // flip a MAC character
     const mac = p[3] as string
     const flipped = (mac[0] === 'A' ? 'B' : 'A') + mac.slice(1)
     expect(
-      await verifyTicketLink(SECRET, enc(`${p[0]}.${p[1]}.${p[2]}.${flipped}`), NOW),
+      await verifyTicketLink(SECRET, enc(`${p[0]}.${p[1]}.${p[2]}.${flipped}`), NOW, 0),
     ).toBeNull()
     // signed with another secret
-    expect(await verifyTicketLink(OTHER, k, NOW)).toBeNull()
+    expect(await verifyTicketLink(OTHER, k, NOW, 0)).toBeNull()
   })
 
   test('ticket A code fails for B', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
     const p = dec(k).split('.')
-    expect(await verifyTicketLink(SECRET, enc(`${p[0]}.${T_B}.${p[2]}.${p[3]}`), NOW)).toBeNull()
+    expect(await verifyTicketLink(SECRET, enc(`${p[0]}.${T_B}.${p[2]}.${p[3]}`), NOW, 0)).toBeNull()
   })
 
   test('user segment swap fails', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
     const p = dec(k).split('.')
-    expect(await verifyTicketLink(SECRET, enc(`${p[0]}.${p[1]}.${U_2}.${p[3]}`), NOW)).toBeNull()
+    expect(await verifyTicketLink(SECRET, enc(`${p[0]}.${p[1]}.${U_2}.${p[3]}`), NOW, 0)).toBeNull()
     // swapping ticket and user segments fails too
-    expect(await verifyTicketLink(SECRET, enc(`${p[0]}.${p[2]}.${p[1]}.${p[3]}`), NOW)).toBeNull()
+    expect(
+      await verifyTicketLink(SECRET, enc(`${p[0]}.${p[2]}.${p[1]}.${p[3]}`), NOW, 0),
+    ).toBeNull()
   })
 
   test('malformed input is null, never a throw', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp })
+    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
     const p = dec(k).split('.')
     const mac = p[3] as string
     const bad = [
@@ -148,23 +155,53 @@ describe('ticket link codes', () => {
       b64u(new Uint8Array([0xff, 0xfe, 0x2e, 0x2e, 0x2e])), // not UTF-8
     ]
     for (const s of bad) {
-      await expect(verifyTicketLink(SECRET, s, NOW)).resolves.toBeNull()
+      await expect(verifyTicketLink(SECRET, s, NOW, 0)).resolves.toBeNull()
     }
     // non-string at runtime (e.g. untyped JSON) is null too
-    await expect(verifyTicketLink(SECRET, 42 as unknown as string, NOW)).resolves.toBeNull()
+    await expect(verifyTicketLink(SECRET, 42 as unknown as string, NOW, 0)).resolves.toBeNull()
+  })
+
+  test('a code verifies only for the generation it was signed for', async () => {
+    const k1 = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 1 })
+    expect(await verifyTicketLink(SECRET, k1, NOW, 1)).toEqual({ ticketId: T_A, userId: U_1, exp })
+    // the HKDF info is 'ticket-link:' + generation
+    const p = dec(k1).split('.')
+    expect(p[3]).toBe(await macWith('ticket-link:1', `${p[0]}.${T_A}.${U_1}`, 16))
+    for (const g of [0, 2]) expect(await verifyTicketLink(SECRET, k1, NOW, g)).toBeNull()
+    const k0 = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: 0 })
+    expect(await verifyTicketLink(SECRET, k0, NOW, 1)).toBeNull()
+    // an expired code of an earlier generation is invalid, not merely expired
+    expect(await verifyTicketLink(SECRET, k0, exp + 1, 1)).toBeNull()
+    await expect(
+      signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp, generation: -1 }),
+    ).rejects.toThrow()
   })
 
   test('signing rejects ids that would break the segment layout', async () => {
-    await expect(signTicketLink(SECRET, { ticketId: 'a.b', userId: U_1, exp })).rejects.toThrow()
-    await expect(signTicketLink(SECRET, { ticketId: T_A, userId: '', exp })).rejects.toThrow()
-    await expect(signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: -1 })).rejects.toThrow()
-    await expect(signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: 1.5 })).rejects.toThrow()
+    await expect(
+      signTicketLink(SECRET, { ticketId: 'a.b', userId: U_1, exp, generation: 0 }),
+    ).rejects.toThrow()
+    await expect(
+      signTicketLink(SECRET, { ticketId: T_A, userId: '', exp, generation: 0 }),
+    ).rejects.toThrow()
+    await expect(
+      signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: -1, generation: 0 }),
+    ).rejects.toThrow()
+    await expect(
+      signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: 1.5, generation: 0 }),
+    ).rejects.toThrow()
   })
 })
 
 describe('unsubscribe tokens', () => {
   test('round trip for every pref; tokens do not expire', async () => {
-    expect([...UNSUBSCRIBE_PREFS].sort()).toEqual(['assigned', 'newTicket', 'replies', 'userReply'])
+    expect([...UNSUBSCRIBE_PREFS].sort()).toEqual([
+      'assigned',
+      'newTicket',
+      'replies',
+      'slaWarning',
+      'userReply',
+    ])
     for (const pref of UNSUBSCRIBE_PREFS) {
       const t = await signUnsubscribe(SECRET, U_1, pref)
       expect(t).toMatch(/^[A-Za-z0-9_-]+$/)
@@ -206,33 +243,43 @@ describe('unsubscribe tokens', () => {
 
 describe('strict decoding', () => {
   test('a BOM-prefixed token is not the canonical token', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: NOW + LINK_TTL_MS })
+    const k = await signTicketLink(SECRET, {
+      ticketId: T_A,
+      userId: U_1,
+      exp: NOW + LINK_TTL_MS,
+      generation: 0,
+    })
     const t = await signUnsubscribe(SECRET, U_1, 'replies')
-    expect(await verifyTicketLink(SECRET, enc(`\uFEFF${dec(k)}`), NOW)).toBeNull()
+    expect(await verifyTicketLink(SECRET, enc(`\uFEFF${dec(k)}`), NOW, 0)).toBeNull()
     expect(await verifyUnsubscribe(SECRET, enc(`\uFEFF${dec(t)}`))).toBeNull()
   })
 })
 
 describe('key separation', () => {
   test('a link code is not an unsubscribe token, and the reverse', async () => {
-    const k = await signTicketLink(SECRET, { ticketId: T_A, userId: U_1, exp: NOW + LINK_TTL_MS })
+    const k = await signTicketLink(SECRET, {
+      ticketId: T_A,
+      userId: U_1,
+      exp: NOW + LINK_TTL_MS,
+      generation: 0,
+    })
     const t = await signUnsubscribe(SECRET, U_1, 'replies')
     expect(await verifyUnsubscribe(SECRET, k)).toBeNull()
-    expect(await verifyTicketLink(SECRET, t, NOW)).toBeNull()
+    expect(await verifyTicketLink(SECRET, t, NOW, 0)).toBeNull()
   })
 
   test('a well-formed token MACed with the other purpose key is rejected', async () => {
     // Same layout, wrong HKDF info: only the derived key differs.
-    const crossUnsub = enc(`${U_1}.replies.${await macWith('ticket-link', `${U_1}.replies`)}`)
+    const crossUnsub = enc(`${U_1}.replies.${await macWith('ticket-link:0', `${U_1}.replies`)}`)
     expect(await verifyUnsubscribe(SECRET, crossUnsub)).toBeNull()
     const okUnsub = enc(`${U_1}.replies.${await macWith('unsubscribe', `${U_1}.replies`)}`)
     expect(await verifyUnsubscribe(SECRET, okUnsub)).toEqual({ userId: U_1, pref: 'replies' })
 
     const head = `${(NOW + 1000).toString(36)}.${T_A}.${U_1}`
     const crossLink = enc(`${head}.${await macWith('unsubscribe', head, 16)}`)
-    expect(await verifyTicketLink(SECRET, crossLink, NOW)).toBeNull()
-    const okLink = enc(`${head}.${await macWith('ticket-link', head, 16)}`)
-    expect(await verifyTicketLink(SECRET, okLink, NOW)).toEqual({
+    expect(await verifyTicketLink(SECRET, crossLink, NOW, 0)).toBeNull()
+    const okLink = enc(`${head}.${await macWith('ticket-link:0', head, 16)}`)
+    expect(await verifyTicketLink(SECRET, okLink, NOW, 0)).toEqual({
       ticketId: T_A,
       userId: U_1,
       exp: NOW + 1000,
@@ -265,8 +312,12 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     }
     const a = await newTicket(user, 'A')
     const b = await newTicket(user, 'B')
-    const sign = (ticketId: string, userId: string, exp = c.deps.now() + LINK_TTL_MS) =>
-      signTicketLink(c.deps.env.APP_SECRET, { ticketId, userId, exp })
+    const sign = (
+      ticketId: string,
+      userId: string,
+      exp = c.deps.now() + LINK_TTL_MS,
+      generation = 0,
+    ) => signTicketLink(c.deps.env.APP_SECRET, { ticketId, userId, exp, generation })
     const setLinks = async (linksEnabled: boolean) => {
       const r = await call(admin, 'PUT', '/api/admin/email/notifications', {
         linksEnabled,
@@ -479,6 +530,7 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
         ticketId: c.a.ticketId,
         userId: c.user.userId,
         exp: c.deps.now() + 1000,
+        generation: 0,
       }),
     )
     // malformed body
@@ -543,15 +595,137 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     expect(rs.status).toBe(200)
   })
 
-  test('GET /api/public/site is anonymous and exposes only the site name and link', async () => {
+  test('revoking links invalidates issued codes and scoped sessions immediately', async () => {
+    const c = await setup()
+    const k = await c.sign(c.a.ticketId, c.user.userId)
+    const s = await linkSession(c, { ...c.a, userId: c.user.userId })
+    const staff = await linkSession(c, { ...c.a, userId: c.agent.userId })
+    expect((await c.call(s, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
+
+    // admins only
+    const denied = await c.call(c.agent, 'POST', '/api/admin/links/revoke')
+    expect([denied.status, await c.code(denied)]).toEqual([403, 'FORBIDDEN'])
+    const scopedAdmin = await linkSession(c, { ...c.a, userId: c.admin.userId })
+    const viaLink = await c.call(scopedAdmin, 'POST', '/api/admin/links/revoke')
+    expect([viaLink.status, await c.code(viaLink)]).toEqual([403, 'SCOPE_RESTRICTED'])
+
+    const r = await c.call(c.admin, 'POST', '/api/admin/links/revoke')
+    expect(r.status).toBe(200)
+    expect(await j(r)).toEqual({ generation: 1 })
+
+    // issued codes: LINK_INVALID (not expired)
+    const ex = await exchangeLink(c, c.a.number, k)
+    expect([ex.status, await c.code(ex)]).toEqual([403, 'LINK_INVALID'])
+    // existing link sessions: the same answer as an expired session
+    for (const session of [s, staff, scopedAdmin]) {
+      for (const path of ['/api/me', `/api/tickets/${c.a.number}`]) {
+        const dead = await c.call(session, 'GET', path)
+        expect([path, dead.status, await c.code(dead)]).toEqual([path, 401, 'SESSION_INVALID'])
+      }
+    }
+    const expiring = await linkSession(c, {
+      ...c.a,
+      userId: c.user.userId,
+      exp: c.deps.now() + 1000,
+      generation: 1,
+    })
+    c.advance(1001)
+    const expired = await c.call(expiring, 'GET', '/api/me')
+    expect([expired.status, await c.code(expired)]).toEqual([401, 'SESSION_INVALID'])
+    // ordinary sessions are unaffected
+    expect((await c.call(c.user, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
+
+    // codes of the new generation (new mails) work
+    const fresh = await linkSession(c, { ...c.a, userId: c.user.userId, generation: 1 })
+    expect((await c.call(fresh, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
+
+    // each revocation raises the generation and is audited
+    expect(await j(await c.call(c.admin, 'POST', '/api/admin/links/revoke'))).toEqual({
+      generation: 2,
+    })
+    const gone = await c.call(fresh, 'GET', '/api/me')
+    expect([gone.status, await c.code(gone)]).toEqual([401, 'SESSION_INVALID'])
+    const audits = await c.db
+      .selectFrom('auditLogs')
+      .select(['actorId', 'targetType', 'targetId', 'dataJson'])
+      .where('action', '=', 'links.revoke')
+      .orderBy('createdAt')
+      .execute()
+    expect(audits.map((a) => ({ ...a, dataJson: JSON.parse(a.dataJson as string) }))).toEqual([
+      {
+        actorId: c.admin.userId,
+        targetType: 'settings',
+        targetId: 'links',
+        dataJson: { generation: 1 },
+      },
+      {
+        actorId: c.admin.userId,
+        targetType: 'settings',
+        targetId: 'links',
+        dataJson: { generation: 2 },
+      },
+    ])
+  })
+
+  test('auth responses carry Cache-Control: no-store', async () => {
+    const c = await setup()
+    const post = (path: string, body: string) =>
+      c.app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+    const responses = [
+      await exchangeLink(c, c.a.number, await c.sign(c.a.ticketId, c.user.userId)),
+      await exchangeLink(c, c.a.number, 'x'.repeat(40)),
+      await post('/api/auth/link', '{not json'),
+      await post('/api/auth/exchange', JSON.stringify({ token: 'tok-10' })),
+      await post('/api/auth/exchange', JSON.stringify({ token: 'no-such-token' })),
+      await post('/api/auth/exchange', JSON.stringify({})),
+    ]
+    expect(responses.map((r) => r.status)).toEqual([200, 403, 400, 200, 401, 400])
+    for (const r of responses) expect(r.headers.get('cache-control')).toBe('no-store')
+    // other routes keep their own caching
+    expect((await c.call(null, 'GET', '/api/public/site')).headers.get('cache-control')).toBe(
+      'public, max-age=60',
+    )
+  })
+
+  test('/auth/link with links disabled returns LINKS_DISABLED even for a malformed body', async () => {
+    const c = await setup()
+    await c.setLinks(false)
+    for (const body of ['{not json', '{}', JSON.stringify({ number: 'x', k: 1 })]) {
+      const r = await c.app.request('/api/auth/link', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+      expect([body, r.status, await c.code(r)]).toEqual([body, 403, 'LINKS_DISABLED'])
+    }
+  })
+
+  test('GET /api/public/site is anonymous and exposes only branding and links', async () => {
     const c = await setup()
     const r = await c.call(null, 'GET', '/api/public/site')
     expect(r.status).toBe(200)
-    expect(await j(r)).toEqual({ siteName: '工单中心', openInSiteUrl: 'https://sub2api.test' })
+    const branding = {
+      logoUrl: null,
+      primaryColor: '#2563eb',
+      defaultLocale: 'zh',
+      turnstileSiteKey: null,
+    }
+    expect(await j(r)).toEqual({
+      siteName: '工单中心',
+      openInSiteUrl: 'https://sub2api.test',
+      ...branding,
+    })
+    // Until the general settings are saved, the P3 notification settings provide name and link.
     await c.setLinks(false)
     expect(await j(await c.call(null, 'GET', '/api/public/site'))).toEqual({
       siteName: 'Help Desk',
       openInSiteUrl: 'https://sub2api.test/',
+      ...branding,
+      defaultLocale: 'en',
     })
   })
 })

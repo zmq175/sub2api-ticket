@@ -8,6 +8,7 @@
 import type {
   Locale,
   NotificationKind,
+  NotificationSettings,
   OutboxDto,
   OutboxStatus,
   TemplateKind,
@@ -21,7 +22,7 @@ import type { Db, EmailOutboxTable, NotificationEventsTable, UsersTable } from '
 import type { AppDeps } from '../deps'
 import { AppError } from '../errors'
 import { formatTicketNo, uuidv7 } from '../ids'
-import { isSafeAddress, MailError, type MailMessage } from '../mail/message'
+import { isSafeAddress, LOGGED_ERROR_CHARS, MailError, type MailMessage } from '../mail/message'
 import {
   DEFAULT_TEMPLATES,
   isLocale,
@@ -39,16 +40,19 @@ import {
   signUnsubscribe,
   type UnsubscribePref,
 } from '../security/ticket-link'
-import { auditQuery, guardedAuditQuery } from './audit'
+import { guardedAuditQuery } from './audit'
 import {
   emailConfigProblem,
   emailSwitchedOn,
-  getNotificationSettings,
+  notificationSettingsFrom,
   type ResolvedEmailConfig,
   resolveEmailConfig,
   type StoredEmailSettings,
 } from './email-settings'
+import { linkGenerationOf } from './links'
 import type { NotificationPayload } from './notify'
+import { readSettingsJson } from './settings'
+import { EMAIL_KEY, GENERAL_KEY, LINKS_KEY, NOTIFICATIONS_KEY } from './settings-keys'
 
 const MINUTE = 60_000
 
@@ -101,6 +105,7 @@ const DESCRIBE: Record<Locale, Record<NotificationKind, string>> = {
     info_requested: '请求补充信息',
     ticket_resolved: '将工单标记为已解决',
     ticket_assigned: '将工单分配给了你',
+    sla_warning: 'SLA 时限即将到期或已超时',
   },
   en: {
     ticket_created: 'opened the ticket',
@@ -109,14 +114,30 @@ const DESCRIBE: Record<Locale, Record<NotificationKind, string>> = {
     info_requested: 'asked for more information',
     ticket_resolved: 'marked the ticket as resolved',
     ticket_assigned: 'assigned the ticket to you',
+    sla_warning: 'the SLA deadline is close or has passed',
   },
 }
 const QUOTE_SEP: Record<Locale, string> = { zh: '：', en: ': ' }
 /** Shown instead of an empty excerpt (a reply with attachments only). */
 const NO_TEXT: Record<Locale, string> = { zh: '（仅包含附件）', en: '(attachments only)' }
+/** Shown instead of an excerpt when the requester reopened the ticket (nothing to quote). */
+const REOPENED: Record<Locale, string> = { zh: '（重新打开了工单）', en: '(reopened the ticket)' }
+/** Who acted when nobody did: automation and automatic assignment (payload actorName ''). */
+const SYSTEM_NAME: Record<Locale, string> = { zh: '系统', en: 'System' }
+const SLA_TARGET: Record<Locale, Record<'first_response' | 'resolution', string>> = {
+  zh: { first_response: '首次响应', resolution: '解决' },
+  en: { first_response: 'first response', resolution: 'resolution' },
+}
+/** `sla.overdue` is this text when the deadline has passed, '' otherwise (for `{{#if}}`). */
+const OVERDUE: Record<Locale, string> = { zh: '已超时', en: 'overdue' }
 
 /** Kinds that go to staff; their links open the agent view. */
-const STAFF_KINDS = new Set<string>(['ticket_created', 'user_replied', 'ticket_assigned'])
+const STAFF_KINDS = new Set<string>([
+  'ticket_created',
+  'user_replied',
+  'ticket_assigned',
+  'sla_warning',
+])
 
 // ---------------------------------------------------------------- coalescing
 
@@ -162,12 +183,27 @@ function prefFor(kind: string, recipientId: string, ticket: TicketInfo): Unsubsc
       return 'replies'
     case 'ticket_assigned':
       return 'assigned'
+    case 'sla_warning':
+      return 'slaWarning'
     case 'ticket_created':
     case 'user_replied':
-      // Mirrors planNotifications: the assignee hears via userReply, unassigned staff via newTicket.
+      // Mirrors planNotifications: the assignee hears via userReply, other staff (unassigned
+      // ticket, or standing in for an unreachable assignee) via newTicket.
       return ticket.assigneeId === recipientId ? 'userReply' : 'newTicket'
     default:
       return null
+  }
+}
+
+/** Effective notification settings plus the link generation the codes are signed for. */
+type MailSettings = NotificationSettings & { linkGeneration: number }
+
+/** One query: notification settings (with the `general` overlay) and the link generation. */
+async function getMailSettings(deps: Pick<AppDeps, 'db' | 'env'>): Promise<MailSettings> {
+  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY, LINKS_KEY])
+  return {
+    ...notificationSettingsFrom(rows, deps.env),
+    linkGeneration: linkGenerationOf(rows.get(LINKS_KEY)),
   }
 }
 
@@ -184,7 +220,7 @@ function mailKind(events: EventRow[]): TemplateKind {
 
 function mailLocale(
   recipient: Pick<Selectable<UsersTable>, 'locale'>,
-  notif: Awaited<ReturnType<typeof getNotificationSettings>>,
+  notif: MailSettings,
 ): Locale {
   return recipient.locale && isLocale(recipient.locale) ? recipient.locale : notif.defaultLocale
 }
@@ -200,7 +236,7 @@ interface RenderedMail {
 
 async function renderMail(
   deps: AppDeps,
-  notif: Awaited<ReturnType<typeof getNotificationSettings>>,
+  notif: MailSettings,
   recipient: Pick<Selectable<UsersTable>, 'id' | 'username' | 'locale'>,
   ticket: TicketInfo,
   events: EventRow[],
@@ -215,20 +251,32 @@ async function renderMail(
 
   const staff = events.some((e) => STAFF_KINDS.has(e.kind))
   let link: string
+  // The resolved mail's rating link: the ticket page scrolled to its rating form.
+  let ratingLink: string
   if (notif.linksEnabled) {
     const k = await signTicketLink(secret, {
       ticketId: ticket.id,
       userId: recipient.id,
       exp: now + LINK_TTL_MS,
+      generation: notif.linkGeneration,
     })
     link = `${publicUrl}${staff ? '/agent' : ''}/t/${ticket.number}?k=${k}`
+    ratingLink = `${link}#rate`
   } else {
     link = safeLink(notif.openInSiteUrl, publicUrl)
+    ratingLink = link
   }
 
   const last = payloadOf(events.at(-1) as EventRow)
   const status = (last?.toStatus ?? ticket.status) as TicketStatus
   const firstPayload = payloadOf(events[0] as EventRow)
+  // The system acted: automation (actorName ''), or the automatic assignment at creation.
+  const actorName = (e: EventRow) => {
+    const p = payloadOf(e)
+    return p?.actorName === '' || (e.kind === 'ticket_assigned' && p?.autoAssigned)
+      ? SYSTEM_NAME[locale]
+      : (p?.actorName ?? '')
+  }
   // Digest items are user text: renderTemplate flattens and escapes every part.
   const updateItems = events.map((e) => {
     const p = payloadOf(e)
@@ -241,8 +289,10 @@ async function renderMail(
       ? replyExcerpt(p.excerpt, DIGEST_EXCERPT_CHARS)
       : p?.excerpt === ''
         ? NO_TEXT[locale]
-        : ''
-    const parts = [p?.actorName ?? '', ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
+        : p?.reopened
+          ? REOPENED[locale]
+          : ''
+    const parts = [actorName(e), ex ? `${desc}${QUOTE_SEP[locale]}${ex}` : desc]
     return parts.filter((x) => x !== '')
   })
   const all: Record<string, string> = {
@@ -251,6 +301,7 @@ async function renderMail(
     'ticket.subject': ticket.subject,
     'ticket.status': STATUS_LABEL[locale][status] ?? status,
     link,
+    'rating.link': ratingLink,
     'recipient.name': recipient.username,
     // `excerpt` may be "" (attachments only) or null: both show the placeholder. The resolved
     // mail quotes the resolving reply only when there is one (its template uses {{#if}}).
@@ -258,9 +309,13 @@ async function renderMail(
       ? firstPayload.excerpt
       : kind === 'ticket_resolved'
         ? ''
-        : NO_TEXT[locale],
-    'reply.author': firstPayload?.actorName ?? '',
-    'actor.name': firstPayload?.actorName ?? '',
+        : firstPayload?.reopened
+          ? REOPENED[locale]
+          : NO_TEXT[locale],
+    'reply.author': actorName(events[0] as EventRow),
+    'actor.name': actorName(events[0] as EventRow),
+    'sla.target': firstPayload?.sla ? SLA_TARGET[locale][firstPayload.sla.target] : '',
+    'sla.overdue': firstPayload?.sla?.overdue ? OVERDUE[locale] : '',
   }
   // Only the names this kind's template may use (templates.ts allow-list).
   const vars = Object.fromEntries(templateVariables(kind).map((v) => [v, all[v] ?? '']))
@@ -371,7 +426,7 @@ export async function coalesceNotifications(
 ): Promise<{ created: number; skipped: number }> {
   const { db } = deps
   const now = deps.now()
-  const notif = await getNotificationSettings(deps)
+  const notif = await getMailSettings(deps)
   const cutoff = now - notif.coalesceSeconds * 1000
   const due = await db
     .selectFrom('notificationEvents')
@@ -531,7 +586,7 @@ async function inChunks<T>(ids: string[], run: (part: string[]) => Promise<T[]>)
  */
 async function renderWithFallback(
   deps: AppDeps,
-  notif: Awaited<ReturnType<typeof getNotificationSettings>>,
+  notif: MailSettings,
   recipient: Pick<Selectable<UsersTable>, 'id' | 'username' | 'locale'>,
   ticket: TicketInfo,
   events: EventRow[],
@@ -637,9 +692,11 @@ export const STALLED_AFTER_MS = 10 * MINUTE
  * - the settings cannot be used (incomplete, or a secret that no longer opens: APP_SECRET
  *   changed); the decrypt check is cached per value, so probes do not decrypt every time;
  * - the latest delivery attempt failed (configuration errors included) and none succeeded since;
- * - the oldest due `pending` row has waited more than 10 minutes: delivery is not running at all
- *   (e.g. a Workers deployment that kept only the old 15-minute cron, or a dead Node scheduler).
- * Otherwise `ok`. Two queries: one settings read (shared by every process, so it is right on
+ * - the oldest due `pending` row has waited more than 10 minutes and nothing was sent in the last
+ *   10 minutes either: delivery is not running at all (e.g. a Workers deployment that kept only
+ *   the old 15-minute cron, or a dead Node scheduler). A backlog that is draining (D1 sends ten a
+ *   minute) keeps old rows waiting while sends succeed: that is not a stall.
+ * Otherwise `ok`. At most two queries: one settings read (shared by every process, so it is right on
  * Workers whichever isolate delivered) and one indexed read of email_outbox (status,
  * next_attempt_at).
  */
@@ -649,26 +706,29 @@ export async function emailHealthState(
   const rows = await deps.db
     .selectFrom('settings')
     .select(['key', 'valueJson'])
-    .where('key', 'in', ['email', HEALTH_KEY])
+    .where('key', 'in', [EMAIL_KEY, HEALTH_KEY])
     .execute()
   const get = (k: string) => rows.find((r) => r.key === k)?.valueJson
   let stored: StoredEmailSettings | null = null
   try {
-    const v = JSON.parse(get('email') ?? 'null') as StoredEmailSettings | null
+    const v = JSON.parse(get(EMAIL_KEY) ?? 'null') as StoredEmailSettings | null
     stored = v && typeof v === 'object' ? v : null
   } catch {
     stored = null
   }
   if (!stored || !emailSwitchedOn(stored)) return 'disabled'
   if (await emailConfigProblem(deps.env.APP_SECRET, stored)) return 'failing'
-  if (isFailing(parseHealth(get(HEALTH_KEY)))) return 'failing'
+  const health = parseHealth(get(HEALTH_KEY))
+  if (isFailing(health)) return 'failing'
+  const now = deps.now()
+  if (health.lastOkAt !== null && health.lastOkAt >= now - STALLED_AFTER_MS) return 'ok'
   const oldest = await deps.db
     .selectFrom('emailOutbox')
     .select((eb) => eb.fn.min('nextAttemptAt').as('due'))
     .where('status', '=', 'pending')
     .executeTakeFirst()
   const due = oldest?.due === null || oldest?.due === undefined ? null : Number(oldest.due)
-  if (due !== null && due < deps.now() - STALLED_AFTER_MS) return 'failing'
+  if (due !== null && due < now - STALLED_AFTER_MS) return 'failing'
   return 'ok'
 }
 
@@ -843,7 +903,7 @@ export async function deliverOutbox(
           .execute()
         deps.logger.warn('email delivery paused: configuration error', {
           outboxId: row.id,
-          error: lastError,
+          error: lastError.slice(0, LOGGED_ERROR_CHARS),
         })
         break
       }
@@ -869,7 +929,7 @@ export async function deliverOutbox(
         outboxId: row.id,
         attempts,
         permanent: kind === 'permanent',
-        error: lastError,
+        error: lastError.slice(0, LOGGED_ERROR_CHARS),
       })
       continue
     }
@@ -1027,55 +1087,51 @@ export const RESEND_FAILED_LIMIT = 500
 
 /**
  * Queues every `failed` mail again (oldest first, at most RESEND_FAILED_LIMIT per call), like
- * `resendOutbox`: pending, attempts 0, due now. One `atomic` batch: the updates (≤ 50 ids per
- * statement for D1, each still guarded by status = 'failed') and one audit entry with the count.
- * No audit entry when there was nothing to re-queue.
+ * `resendOutbox`: pending, attempts 0, due now. One `atomic` batch of two statements: the update
+ * (one statement that picks the rows itself, still guarded by status = 'failed') and an audit
+ * entry whose count is the number of rows that update actually changed (SQLite `changes()`; a
+ * data-modifying CTE on PostgreSQL), so a row re-queued or sent meanwhile is never counted.
+ * No audit entry when nothing was re-queued. Returns that same count.
  */
 export async function resendFailedOutbox(
   deps: AppDeps,
   actorId: string,
 ): Promise<{ count: number }> {
   const { db } = deps
-  const rows = await db
-    .selectFrom('emailOutbox')
-    .select('id')
-    .where('status', '=', 'failed')
-    .orderBy('createdAt')
-    .orderBy('id')
-    .limit(RESEND_FAILED_LIMIT)
-    .execute()
-  const ids = rows.map((r) => r.id)
-  if (ids.length === 0) return { count: 0 }
   const now = deps.now()
-  await atomic(db, deps.dialect, [
-    ...chunks(ids).map((part) =>
-      db
-        .updateTable('emailOutbox')
-        .set({
-          status: 'pending',
-          attempts: 0,
-          nextAttemptAt: now,
-          leaseUntil: null,
-          sentAt: null,
-          providerMessageId: null,
-          createdAt: restartedCreatedAt(now),
-          updatedAt: now,
-        })
-        .where('id', 'in', part)
-        .where('status', '=', 'failed')
-        .compile(),
-    ),
-    auditQuery(
-      db,
-      {
-        actorId,
-        action: 'email.outbox.resend_failed',
-        targetType: 'email_outbox',
-        targetId: 'failed',
-        data: { count: ids.length },
-      },
-      now,
-    ),
-  ])
-  return { count: ids.length }
+  const auditId = uuidv7()
+  const set = sql`status = 'pending', attempts = 0, next_attempt_at = cast(${now} as bigint),
+    lease_until = null, sent_at = null, provider_message_id = null,
+    created_at = ${restartedCreatedAt(now)}, updated_at = cast(${now} as bigint)`
+  const where = sql`status = 'failed' and id in (select id from email_outbox
+    where status = 'failed' order by created_at, id limit ${RESEND_FAILED_LIMIT})`
+  const auditCols = sql`insert into audit_logs
+    (id, actor_id, action, target_type, target_id, data_json, created_at)`
+  const auditHead = sql`cast(${auditId} as text), cast(${actorId} as text),
+    cast(${'email.outbox.resend_failed'} as text), cast(${'email_outbox'} as text),
+    cast(${'failed'} as text)`
+  const queries =
+    deps.dialect === 'postgres'
+      ? [
+          sql`with changed as (update email_outbox set ${set} where ${where} returning 1)
+            ${auditCols}
+            select ${auditHead}, '{"count":' || cast(count(*) as text) || '}',
+              cast(${now} as bigint)
+            from changed having count(*) > 0`.compile(db),
+        ]
+      : [
+          sql`update email_outbox set ${set} where ${where}`.compile(db),
+          // changes(): rows changed by the update just before, on the same connection.
+          sql`${auditCols}
+            select ${auditHead}, '{"count":' || changes() || '}', cast(${now} as bigint)
+            where changes() > 0`.compile(db),
+        ]
+  await atomic(db, deps.dialect, queries)
+  const audit = await db
+    .selectFrom('auditLogs')
+    .select('dataJson')
+    .where('id', '=', auditId)
+    .executeTakeFirst()
+  if (!audit?.dataJson) return { count: 0 }
+  return { count: Number((JSON.parse(audit.dataJson) as { count: unknown }).count) }
 }

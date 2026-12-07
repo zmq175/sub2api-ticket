@@ -1,4 +1,4 @@
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { resetAttachmentConfigCache } from '../src/attachments'
@@ -24,6 +24,8 @@ afterEach(() => {
   auth.role = 'user'
   auth.scope = null
 })
+// Runs before the afterEach above (hooks stack): staff pages clear their presence on unmount.
+enableAutoUnmount(afterEach)
 
 describe('NotificationPrefs', () => {
   it('prefs toggles persist', async () => {
@@ -38,12 +40,46 @@ describe('NotificationPrefs', () => {
     const w = mount(NotificationPrefs, { global: { plugins: [i18n] } })
     await flushPromises()
     const boxes = w.findAll('input[type="checkbox"]')
-    expect(boxes).toHaveLength(3)
+    // P4: staff also choose replies (tickets they filed) and SLA warnings, both on by default
+    expect(boxes).toHaveLength(5)
+    expect((w.get('#pref-slaWarning').element as HTMLInputElement).checked).toBe(true)
     await w.get('#pref-assigned').setValue(false)
     await flushPromises()
     const put = f.mock.calls.find((c) => (c[1] as RequestInit)?.method === 'PUT') as unknown[]
     expect(put[0]).toBe('/api/me/notifications')
-    expect(bodyOf(put)).toEqual({ newTicket: true, assigned: false, userReply: true })
+    expect(bodyOf(put)).toEqual({
+      newTicket: true,
+      assigned: false,
+      userReply: true,
+      replies: true,
+      slaWarning: true,
+    })
+  })
+
+  it('shows the stored replies and slaWarning values', async () => {
+    const f = vi.fn().mockImplementation(async (_p: string, init?: RequestInit) =>
+      json(
+        init?.method === 'PUT'
+          ? JSON.parse(init.body as string)
+          : {
+              newTicket: true,
+              assigned: true,
+              userReply: true,
+              replies: false,
+              slaWarning: false,
+            },
+      ),
+    )
+    vi.stubGlobal('fetch', f)
+    const w = mount(NotificationPrefs, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect((w.get('#pref-replies').element as HTMLInputElement).checked).toBe(false)
+    expect((w.get('#pref-slaWarning').element as HTMLInputElement).checked).toBe(false)
+    expect(w.text()).toContain(String(i18n.global.t('notifPrefs.slaWarning')))
+    await w.get('#pref-slaWarning').setValue(true)
+    await flushPromises()
+    const put = f.mock.calls.find((c) => (c[1] as RequestInit)?.method === 'PUT') as unknown[]
+    expect(bodyOf(put)).toMatchObject({ replies: false, slaWarning: true })
   })
 
   it('reverts the toggle when saving fails', async () => {
@@ -88,6 +124,34 @@ describe('Unsubscribe', () => {
     expect(bodyOf(call)).toEqual({ t: 'tok123' })
     expect(w.find('[data-test="unsubscribed"]').exists()).toBe(true)
     expect(w.find('[data-test="confirm-unsubscribe"]').exists()).toBe(false)
+  })
+
+  it('names the notification kind before the click (read from the token)', async () => {
+    const token = (s: string) =>
+      btoa(s).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+    nav.route = {
+      path: '/unsubscribe',
+      params: {},
+      query: { t: token('0190aaaa-bbbb.slaWarning.QUJDREVGR0g') },
+    } as never
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => json({ siteName: 'Acme', openInSiteUrl: '' })),
+    )
+    let w = mount(Unsubscribe, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.get('[data-test="unsubscribe-what"]').text()).toBe(
+      String(i18n.global.t('unsubscribe.slaWarning')),
+    )
+    w.unmount()
+    // an unreadable token falls back to the generic text
+    nav.route = { path: '/unsubscribe', params: {}, query: { t: 'tok123' } } as never
+    w = mount(Unsubscribe, { global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(w.get('[data-test="unsubscribe-what"]').text()).toBe(
+      String(i18n.global.t('unsubscribe.generic')),
+    )
+    w.unmount()
   })
 
   it('shows the error for a bad token', async () => {

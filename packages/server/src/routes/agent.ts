@@ -21,7 +21,7 @@ export function registerAgentRoutes(api: Hono, deps: AppDeps): void {
 
   a.get('/agent/tickets', ...guards, async (c) => {
     const q = QueueQuery.parse(c.req.query())
-    return c.json(await listQueue(deps, c.get('user'), q))
+    return c.json(await listQueue(deps, { user: c.get('user'), role: c.get('role') }, q))
   })
   a.get('/agent/tickets/:number', ...ticketGuards, async (c) =>
     c.json(
@@ -34,7 +34,14 @@ export function registerAgentRoutes(api: Hono, deps: AppDeps): void {
   )
   a.patch('/agent/tickets/:number', ...guards, async (c) => {
     const body = AgentPatchBody.parse(await c.req.json())
-    return c.json(await patchTicket(deps, c.get('user'), parseNumber(c.req.param('number')), body))
+    return c.json(
+      await patchTicket(
+        deps,
+        { user: c.get('user'), role: c.get('role') },
+        parseNumber(c.req.param('number')),
+        body,
+      ),
+    )
   })
   a.get('/agent/assignees', ...guards, async (c) => c.json(await listAssignees(deps)))
 }

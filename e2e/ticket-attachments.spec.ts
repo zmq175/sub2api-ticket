@@ -1,5 +1,6 @@
 import { crc32, deflateSync } from 'node:zlib'
 import { expect, type FrameLocator, type Page, test } from '@playwright/test'
+import { authFor, ensureCategory, ensureTeamMember } from './setup'
 
 const MOCK = 'http://localhost:4100'
 const TICKET = 'http://localhost:4101'
@@ -46,12 +47,6 @@ function embedded(page: Page, as: string) {
   }))
 }
 
-async function session(request: import('@playwright/test').APIRequestContext, token: string) {
-  const res = await request.post(`${TICKET}/api/auth/exchange`, { data: { token } })
-  expect(res.ok()).toBeTruthy()
-  return ((await res.json()) as { session: string }).session
-}
-
 /** Waits until the image has really been decoded by the browser. */
 async function expectLoaded(img: ReturnType<FrameLocator['locator']>) {
   await expect(img).toBeVisible()
@@ -81,16 +76,10 @@ test.describe.configure({ mode: 'serial' })
 test.use({ locale: 'zh-CN' })
 
 test.beforeAll(async ({ request }) => {
-  adminAuth = { Authorization: `Bearer ${await session(request, 'admin-token')}` }
-  // Idempotent: flow.spec.ts may already have created these.
-  await request.post(`${TICKET}/api/admin/categories`, {
-    headers: adminAuth,
-    data: { nameZh: '附件问题', nameEn: 'Attachments', sort: 2 },
-  })
-  await request.post(`${TICKET}/api/admin/team`, {
-    headers: adminAuth,
-    data: { email: 'agent@e2e.test', role: 'agent' },
-  })
+  adminAuth = await authFor(request, 'admin-token')
+  // Idempotent (setup.ts): flow.spec.ts or an earlier attempt may already have created these.
+  await ensureCategory(request, adminAuth, { nameZh: '附件问题', nameEn: 'Attachments', sort: 2 })
+  await ensureTeamMember(request, adminAuth, { email: 'agent@e2e.test', role: 'agent' })
 })
 
 test('user attaches an image when creating a ticket', async ({ page }) => {

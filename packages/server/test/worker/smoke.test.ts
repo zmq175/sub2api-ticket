@@ -310,14 +310,35 @@ describe('workers runtime (D1)', () => {
     ATTACHMENTS: env.ATTACHMENTS,
   } as unknown as Parameters<typeof worker.fetch>[1]
 
-  test('worker entry serves healthz and api 404 through the app', async () => {
+  test('worker smoke healthz test sets its own email config', async () => {
+    // Switched on with Resend but no API key: that config cannot be used, so `email` is
+    // `failing`. It is informational only and never affects `ok`. Set here, so the result does
+    // not depend on what an earlier test left behind.
+    const putEmail = (value: unknown) =>
+      env.DB.prepare(
+        `INSERT INTO settings (key, value_json, updated_at) VALUES ('email', ?, 1)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+      )
+        .bind(JSON.stringify(value))
+        .run()
+    const broken = {
+      enabled: true,
+      provider: 'resend',
+      fromName: 'Support',
+      fromAddress: 'support@x.com',
+      replyTo: '',
+      smtp: null,
+      resendApiKeySealed: null,
+    }
+    await putEmail(broken)
     const r = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
     expect(r.status).toBe(200)
     const body = await j(r)
     expect(body).toMatchObject({ ok: true, db: true, storage: true })
-    // An earlier test in this file switches email on without an API key: that config cannot be
-    // used, so `email` is `failing` here. It is informational only and never affects `ok`.
     expect(body.email).toBe('failing')
+    await putEmail({ ...broken, enabled: false })
+    const off = await worker.fetch(new Request('https://tickets.test/healthz'), workerEnv, ctx)
+    expect(await j(off)).toEqual({ ok: true, db: true, storage: true, email: 'disabled' })
     const r2 = await worker.fetch(new Request('https://tickets.test/api/nope'), workerEnv, ctx)
     expect(r2.status).toBe(404)
   })
@@ -489,6 +510,7 @@ describe('workers runtime (D1)', () => {
       ticketId: a.id,
       userId: user.id,
       exp: t + LINK_TTL_MS,
+      generation: 0,
     })
     const ex = await call(null, 'POST', '/api/auth/link', { number: a.number, k })
     expect(ex.status).toBe(200)
@@ -515,6 +537,10 @@ describe('workers runtime (D1)', () => {
     expect(await j(await call(null, 'GET', '/api/public/site'))).toEqual({
       siteName: '工单中心',
       openInSiteUrl: 'https://sub2api.test',
+      logoUrl: null,
+      primaryColor: '#2563eb',
+      defaultLocale: 'zh',
+      turnstileSiteKey: null,
     })
     // the switch kills issued sessions and the exchange
     const off = await call(admin.session, 'PUT', '/api/admin/email/notifications', {

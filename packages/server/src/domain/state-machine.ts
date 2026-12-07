@@ -6,6 +6,8 @@ export type TicketEvent =
   | { type: 'agent_reply'; setStatus?: 'in_progress' | 'waiting_user' | 'resolved' }
   | { type: 'agent_set_status'; to: TicketStatus }
   | { type: 'user_close' }
+  /** The requester reopens a resolved ticket. */
+  | { type: 'user_reopen' }
 
 const invalid = (current: TicketStatus, ev: TicketEvent) =>
   new AppError(409, 'INVALID_TRANSITION', `Cannot apply ${ev.type} to a ${current} ticket`)
@@ -32,5 +34,8 @@ export function transition(
       return ev.to
     case 'user_close':
       return 'closed'
+    case 'user_reopen':
+      if (current !== 'resolved') throw invalid(current, ev)
+      return hasAssignee ? 'in_progress' : 'open'
   }
 }

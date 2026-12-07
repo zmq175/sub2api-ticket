@@ -1,7 +1,8 @@
 import { ExchangeBody, LinkExchangeBody } from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import type { AppDeps } from '../deps'
-import { getNotificationSettings } from '../domain/email-settings'
+import { getStoredNotificationSettings } from '../domain/email-settings'
+import { getLinkAccess } from '../domain/links'
 import { checkRateLimit } from '../domain/rate-limit'
 import {
   bindPendingMember,
@@ -27,6 +28,14 @@ const MINUTE = 60_000
 const linkInvalid = () => new AppError(403, 'LINK_INVALID', 'This link is invalid')
 
 export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
+  // Session tokens must never be stored by a browser or proxy cache (errors included).
+  for (const path of ['/auth/exchange', '/auth/link']) {
+    api.use(path, async (c, next) => {
+      await next()
+      c.res.headers.set('Cache-Control', 'no-store')
+    })
+  }
+
   api.post('/auth/exchange', async (c) => {
     const { token, lang } = ExchangeBody.parse(await c.req.json())
     let profile: Awaited<ReturnType<typeof fetchProfile>>
@@ -46,7 +55,7 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     }
     const user = await upsertUserFromProfile(deps.db, profile, deps.now(), {
       given: localeFromLang(lang),
-      fallback: (await getNotificationSettings(deps)).defaultLocale,
+      fallback: (await getStoredNotificationSettings(deps)).defaultLocale,
     })
     if (user.status !== 'active') throw new AppError(403, 'USER_DISABLED', 'Account is disabled')
     await bindPendingMember(deps.db, user)
@@ -66,7 +75,9 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
   /**
    * Deep link from a notification mail -> a session scoped to that one ticket. Every failure after
    * the code's MAC (wrong ticket, unknown or disabled user, recipient neither the requester nor
-   * current staff) is the same LINK_INVALID, so the response reveals nothing about why.
+   * current staff) is the same LINK_INVALID, so the response reveals nothing about why. A code of
+   * an earlier link generation (links revoked since) fails its MAC: LINK_INVALID too. With links
+   * switched off the answer is LINKS_DISABLED whatever the body.
    */
   api.post('/auth/link', async (c) => {
     const now = deps.now()
@@ -78,11 +89,10 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
       MINUTE,
       now,
     )
+    const links = await getLinkAccess(deps)
+    if (!links.enabled) throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
     const { number, k } = LinkExchangeBody.parse(await c.req.json())
-    if (!(await getNotificationSettings(deps)).linksEnabled) {
-      throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
-    }
-    const v = await verifyTicketLink(deps.env.APP_SECRET, k, now)
+    const v = await verifyTicketLink(deps.env.APP_SECRET, k, now, links.generation)
     if (v === 'expired') throw new AppError(403, 'LINK_EXPIRED', 'This link has expired')
     if (!v) throw linkInvalid()
     const ticket = await deps.db
@@ -96,7 +106,7 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     const role = await resolveRole(deps.db, user, deps.env.BOOTSTRAP_ADMIN_EMAILS)
     if (ticket.requesterId !== user.id && role === 'user') throw linkInvalid()
     const { token: session, expiresAt } = await signSession(deps.env.APP_SECRET, user.id, now, {
-      scope: { ticketId: ticket.id, number: ticket.number },
+      scope: { ticketId: ticket.id, number: ticket.number, generation: links.generation },
       expiresAt: v.exp,
     })
     return c.json({
