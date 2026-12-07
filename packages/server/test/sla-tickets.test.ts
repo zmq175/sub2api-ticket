@@ -1,4 +1,7 @@
+import { ReplyBody } from '@sub2api-ticket/shared'
 import { afterAll, describe, expect, test } from 'vitest'
+import { replyToTicket } from '../src/domain/tickets'
+import { getUserById } from '../src/domain/users'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 afterAll(closeAll)
@@ -238,6 +241,66 @@ describe.each(dialectsUnderTest())('SLA on tickets (%s)', (d) => {
     expect(r.resolveDueAt).toBeNull()
     expect(r.slaPausedAt).toBeNull()
     expect(Number(r.slaPausedMinutes)).toBe(0)
+  })
+
+  test('a priority change racing a resume reply makes the reply lose (409)', async () => {
+    const c = await setup()
+    const t = await c.create('normal')
+    await c.reply(c.agent, t.number, { setStatus: 'waiting_user' })
+    c.advance(HOUR)
+    const user = await getUserById(c.db, c.user.userId)
+    if (!user) throw new Error('user missing')
+    await expect(
+      replyToTicket(
+        c.deps,
+        { user, role: 'user' },
+        t.number,
+        ReplyBody.parse({ kind: 'public', body: 'back' }),
+        {
+          // An agent raises the priority after the reply read the ticket (still waiting_user).
+          afterRead: async () => {
+            c.advance(5)
+            await c.patch(t.number, { priority: 'urgent' })
+            c.advance(5)
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'TICKET_CHANGED' })
+    const r = await c.row(t.id)
+    expect(r).toMatchObject({ priority: 'urgent', status: 'waiting_user' })
+    // The PATCH's urgent deadline stands; the reply's normal-priority one did not overwrite it.
+    expect(c.num(r.resolveDueAt)).toBe(t.createdAt + 480 * MIN)
+    expect(c.num(r.slaPausedAt)).toBe(t.createdAt)
+    expect(Number(r.slaPausedMinutes)).toBe(0)
+  })
+
+  test('a deadline too far out to compute is stored as NULL and logged', async () => {
+    const c = await setup()
+    const put = await c.req(c.admin, 'PUT', '/api/admin/settings/sla', {
+      ...SLA_DEFAULTS,
+      targets: {
+        ...SLA_DEFAULTS.targets,
+        low: { firstResponseMinutes: 1440, resolveMinutes: 1_000_000 },
+      },
+      // One hour a week: 1,000,000 minutes is centuries away.
+      businessHours: {
+        mode: 'custom',
+        week: [{ start: '09:00', end: '10:00' }, null, null, null, null, null, null],
+      },
+    })
+    expect(put.status).toBe(200)
+    const t = await c.create('low')
+    const r = await c.row(t.id)
+    expect(r.resolveDueAt).toBeNull()
+    expect(r.firstResponseDueAt).not.toBeNull()
+    const warned = c.logs.map((l) => JSON.parse(l)).filter((l) => l.level === 'warn')
+    expect(warned).toEqual([
+      {
+        level: 'warn',
+        msg: 'sla deadline out of range, stored without SLA',
+        data: { timezone: 'UTC', targetMinutes: 1_000_000 },
+      },
+    ])
   })
 
   test('user reply to a resolved ticket clears resolved_at', async () => {

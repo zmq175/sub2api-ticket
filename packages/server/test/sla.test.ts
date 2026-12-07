@@ -164,6 +164,59 @@ describe('addBusinessMinutes', () => {
   })
 })
 
+describe('DST gaps at window boundaries', () => {
+  test('New York 02:30 on 2026-03-08 does not exist: it is 03:30 EDT', () => {
+    const sunday = onlyDay(6, { start: '02:30', end: '04:00' }, 'America/New_York')
+    // Window is 03:30-04:00 EDT: 30 real minutes.
+    expect(
+      businessMinutesBetween(
+        at('2026-03-08T00:00:00-05:00'),
+        at('2026-03-08T12:00:00-04:00'),
+        sunday,
+      ),
+    ).toBe(30)
+    expect(addBusinessMinutes(at('2026-03-08T00:00:00-05:00'), 1, sunday)).toBe(
+      at('2026-03-08T03:31:00-04:00'),
+    )
+  })
+
+  test('Santiago, DST starts at 00:00 on 2026-09-06: 24:00 Saturday is 01:00 Sunday', () => {
+    // Saturday 2026-09-05 09:00 (-04:00) to midnight, which jumps to 01:00 (-03:00) = 04:00Z.
+    const saturday = onlyDay(5, { start: '09:00', end: '24:00' }, 'America/Santiago')
+    const open = at('2026-09-05T09:00:00-04:00')
+    expect(businessMinutesBetween(open, at('2026-09-06T12:00:00Z'), saturday)).toBe(900)
+    expect(addBusinessMinutes(open, 900, saturday)).toBe(at('2026-09-06T04:00:00Z'))
+  })
+
+  test('Santiago, Sunday 00:00-09:00 on the DST-start day is 8 hours', () => {
+    const sunday = onlyDay(6, { start: '00:00', end: '09:00' }, 'America/Santiago')
+    expect(
+      businessMinutesBetween(at('2026-09-05T12:00:00Z'), at('2026-09-06T23:00:00Z'), sunday),
+    ).toBe(480)
+    expect(addBusinessMinutes(at('2026-09-05T12:00:00Z'), 1, sunday)).toBe(
+      at('2026-09-06T04:01:00Z'),
+    )
+  })
+})
+
+describe('long targets stay cheap', () => {
+  test('1,000,000 minutes on weekday 09:00-18:00 is exact and fast', () => {
+    const sh = weekdays('Asia/Shanghai')
+    const ny = weekdays('America/New_York')
+    // Warm-up (formatter construction), then time both zones.
+    addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 60, sh)
+    addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 60, ny)
+    const t0 = performance.now()
+    // 1,000,000 = 1851 full days of 540 + 460: 370 weeks and a day after Monday, then 16:40.
+    const due = addBusinessMinutes(at('2026-12-07T09:00:00+08:00'), 1_000_000, sh)
+    const nyDue = addBusinessMinutes(at('2026-12-07T09:00:00-05:00'), 1_000_000, ny)
+    const elapsed = performance.now() - t0
+    expect(due).toBe(at('2034-01-10T16:40:00+08:00'))
+    expect(businessMinutesBetween(at('2026-12-07T09:00:00-05:00'), nyDue, ny)).toBe(1_000_000)
+    expect(elapsed).toBeLessThan(50)
+  })
+})
+
 describe('SlaSettings schema', () => {
   const base = {
     enabled: true,

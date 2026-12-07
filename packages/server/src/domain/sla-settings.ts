@@ -34,8 +34,11 @@ export async function getSlaSettings(deps: Pick<AppDeps, 'db'>): Promise<SlaSett
   return parseSla(rows.get(SLA_KEY))
 }
 
-/** SLA settings plus business hours in `general.timezone`, for the ticket write path. One query. */
-export async function getSlaContext(deps: Pick<AppDeps, 'db'>): Promise<SlaContext> {
+/**
+ * SLA settings plus business hours in `general.timezone`, for the ticket write path. One query.
+ * A deadline too far out to compute (sparse hours, huge target) is logged and stored as NULL.
+ */
+export async function getSlaContext(deps: Pick<AppDeps, 'db' | 'logger'>): Promise<SlaContext> {
   const rows = await readSettingsJson(deps.db, [SLA_KEY, GENERAL_KEY])
   const settings = parseSla(rows.get(SLA_KEY))
   const { timezone } = mergeFields(
@@ -43,7 +46,11 @@ export async function getSlaContext(deps: Pick<AppDeps, 'db'>): Promise<SlaConte
     { timezone: DEFAULT_TIMEZONE },
     rows.get(GENERAL_KEY),
   )
-  return { settings, hours: hoursOf(settings, timezone) }
+  return {
+    settings,
+    hours: hoursOf(settings, timezone),
+    onOverflow: (info) => deps.logger.warn('sla deadline out of range, stored without SLA', info),
+  }
 }
 
 export async function getAutomationSettings(

@@ -39,31 +39,119 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
   return f
 }
 
-/** The local wall clock at `ms`, written as if it were a UTC instant (whole seconds). */
+/**
+ * The local wall clock at `ms`, written as if it were a UTC instant (whole seconds). Reads the
+ * digit groups of `format()` (en-US numeric: month, day, year, hour, minute, second): about half
+ * the cost of `formatToParts`, and independent of the separators ICU puts between them.
+ */
 function wallClock(ms: number, timeZone: string): number {
-  const p: Record<string, number> = {}
-  for (const part of formatter(timeZone).formatToParts(ms)) {
-    if (part.type !== 'literal') p[part.type] = Number(part.value)
-  }
-  return Date.UTC(
-    p.year as number,
-    (p.month as number) - 1,
-    p.day as number,
-    p.hour as number,
-    p.minute as number,
-    p.second as number,
-  )
+  const [mo, d, y, h, mi, sec] = (formatter(timeZone).format(ms).match(/\d+/g) ?? []).map(Number)
+  return Date.UTC(y as number, (mo as number) - 1, d, h, mi, sec)
 }
 
-/** UTC offset of `timeZone` at `ms`, in ms (local = utc + offset). */
-function offsetAt(ms: number, timeZone: string): number {
+/** UTC offset of `timeZone` at `ms`, in ms (local = utc + offset), straight from Intl. */
+function rawOffset(ms: number, timeZone: string): number {
   return wallClock(ms, timeZone) - (ms - (((ms % 1000) + 1000) % 1000))
 }
 
-/** Local wall time (as a UTC-like number) to the UTC instant: guess with that offset, correct once. */
+/**
+ * Offset probe spacing. Assumes no zone changes its offset twice within it, and that offsets
+ * change on whole UTC minutes (both true of tzdata rules for any date this code sees).
+ */
+const PROBE = 7 * DAY
+
+/**
+ * One zone's UTC offsets over a growing range of instants, as segments between transitions.
+ * Growing the range costs one Intl call per week, plus a binary search (about 14 calls) per
+ * transition, so walking years of days stays cheap; lookups are a binary search over segments.
+ */
+class OffsetTable {
+  /** Segment i has offset offs[i] from starts[i] up to starts[i + 1] (or `hi`). */
+  private readonly starts: number[]
+  private readonly offs: number[]
+  private lo: number
+  private hi: number
+
+  constructor(
+    private readonly timeZone: string,
+    t: number,
+  ) {
+    this.starts = [t]
+    this.offs = [rawOffset(t, timeZone)]
+    this.lo = t
+    this.hi = t
+  }
+
+  at(t: number): number {
+    while (t > this.hi) this.grow(this.hi + PROBE)
+    while (t < this.lo) this.grow(this.lo - PROBE)
+    let i = 0
+    let j = this.starts.length - 1
+    while (i < j) {
+      const m = (i + j + 1) >> 1
+      if ((this.starts[m] as number) <= t) i = m
+      else j = m - 1
+    }
+    return this.offs[i] as number
+  }
+
+  /** First minute in (a, b] whose offset is not `oa` (the offset at a; b's differs). */
+  private transition(a: number, b: number, oa: number): number {
+    let lo = Math.floor(a / MIN)
+    let hi = Math.ceil(b / MIN)
+    while (hi - lo > 1) {
+      const m = Math.floor((lo + hi) / 2)
+      if (rawOffset(m * MIN, this.timeZone) === oa) lo = m
+      else hi = m
+    }
+    return hi * MIN
+  }
+
+  private grow(p: number): void {
+    const o = rawOffset(p, this.timeZone)
+    if (p > this.hi) {
+      const last = this.offs[this.offs.length - 1] as number
+      if (o !== last) {
+        this.starts.push(this.transition(this.hi, p, last))
+        this.offs.push(o)
+      }
+      this.hi = p
+    } else {
+      const first = this.offs[0] as number
+      if (o !== first) {
+        this.starts[0] = this.transition(p, this.lo, o)
+        this.starts.unshift(p)
+        this.offs.unshift(o)
+      } else {
+        this.starts[0] = p
+      }
+      this.lo = p
+    }
+  }
+}
+
+const tables = new Map<string, OffsetTable>()
+
+/** UTC offset of `timeZone` at `ms`, in ms (local = utc + offset). */
+function offsetAt(ms: number, timeZone: string): number {
+  let t = tables.get(timeZone)
+  if (!t) {
+    t = new OffsetTable(timeZone, ms)
+    tables.set(timeZone, t)
+  }
+  return t.at(ms)
+}
+
+/**
+ * Local wall time (as a UTC-like number) to the UTC instant: guess with the offset there, correct
+ * once. A local time skipped by a DST jump resolves past the jump (NY 02:30 -> 03:30 EDT); a
+ * repeated one resolves to either occurrence.
+ */
 function localToUtc(local: number, timeZone: string): number {
   const guess = local - offsetAt(local, timeZone)
-  return local - offsetAt(guess, timeZone)
+  const r = local - offsetAt(guess, timeZone)
+  const before = offsetAt(r, timeZone)
+  return local - before === r ? r : local - before
 }
 
 const hhmmToMinutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5))
@@ -85,7 +173,7 @@ function windowOf(
   ]
 }
 
-const localDayOf = (ms: number, timeZone: string) => Math.floor(wallClock(ms, timeZone) / DAY)
+const localDayOf = (ms: number, timeZone: string) => Math.floor((ms + offsetAt(ms, timeZone)) / DAY)
 
 /** The instant `minutes` business minutes after `start`. 0 minutes is `start` itself. */
 export function addBusinessMinutes(start: number, minutes: number, hours: Hours): number {
@@ -166,6 +254,8 @@ export function slaState(t: SlaTicket, now: number): SlaState {
 export interface SlaContext {
   settings: SlaSettings
   hours: Hours
+  /** Told when a deadline is too far out to compute and is stored as NULL (no SLA). */
+  onOverflow?: (info: { timezone: string | null; targetMinutes: number }) => void
 }
 
 export function hoursOf(settings: SlaSettings, timezone: string): Hours {
@@ -175,12 +265,16 @@ export function hoursOf(settings: SlaSettings, timezone: string): Hours {
 }
 
 /** Deadline, or null when it lies too far out to compute (sparse hours with a huge target). */
-function dueOrNull(created: number, target: number, paused: number, hours: Hours): number | null {
+function dueOrNull(created: number, target: number, paused: number, ctx: SlaContext) {
   try {
-    return computeDue(created, target, paused, hours)
+    return computeDue(created, target, paused, ctx.hours)
   } catch (e) {
-    if (e instanceof RangeError) return null
-    throw e
+    if (!(e instanceof RangeError)) throw e
+    ctx.onOverflow?.({
+      timezone: ctx.hours.mode === 'custom' ? ctx.hours.timezone : null,
+      targetMinutes: target + paused,
+    })
+    return null
   }
 }
 
@@ -201,8 +295,8 @@ export function slaOnCreate(
   if (!ctx.settings.enabled) return { firstResponseDueAt: null, resolveDueAt: null }
   const target = ctx.settings.targets[priority]
   return {
-    firstResponseDueAt: dueOrNull(createdAt, target.firstResponseMinutes, 0, ctx.hours),
-    resolveDueAt: dueOrNull(createdAt, target.resolveMinutes, 0, ctx.hours),
+    firstResponseDueAt: dueOrNull(createdAt, target.firstResponseMinutes, 0, ctx),
+    resolveDueAt: dueOrNull(createdAt, target.resolveMinutes, 0, ctx),
   }
 }
 
@@ -263,11 +357,11 @@ export function slaQueries(row: SlaRow, c: SlaChange, ctx: SlaContext | null): S
     const target = ctx.settings.targets[c.priority]
     const created = Number(row.createdAt)
     if (row.resolveDueAt !== null) {
-      set.resolveDueAt = dueOrNull(created, target.resolveMinutes, paused, ctx.hours)
+      set.resolveDueAt = dueOrNull(created, target.resolveMinutes, paused, ctx)
     }
     if (priorityChanged) {
       if (row.firstResponseDueAt !== null && row.firstResponseAt === null) {
-        set.firstResponseDueAt = dueOrNull(created, target.firstResponseMinutes, 0, ctx.hours)
+        set.firstResponseDueAt = dueOrNull(created, target.firstResponseMinutes, 0, ctx)
       }
       set.slaWarnedAt = null
     }
