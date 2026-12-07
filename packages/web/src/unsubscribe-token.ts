@@ -1,12 +1,8 @@
-/** Notification kinds an unsubscribe link can turn off. */
-export const UNSUBSCRIBE_KINDS = [
-  'replies',
-  'newTicket',
-  'assigned',
-  'userReply',
-  'slaWarning',
-] as const
-export type UnsubscribeKind = (typeof UNSUBSCRIBE_KINDS)[number]
+import { UNSUBSCRIBE_PREFS, type UnsubscribePref } from '@sub2api-ticket/shared'
+
+/** Notification kinds an unsubscribe link can turn off: the server's list. */
+export const UNSUBSCRIBE_KINDS = UNSUBSCRIBE_PREFS
+export type UnsubscribeKind = UnsubscribePref
 
 /**
  * The kind named in an unsubscribe token, read without verifying it (display only; the server

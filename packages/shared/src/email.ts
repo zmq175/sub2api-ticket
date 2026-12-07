@@ -124,6 +124,20 @@ export interface StaffPrefsDto {
 export interface RequesterPrefsDto {
   replies: boolean
 }
+/** The switches an unsubscribe link can turn off (the `{pref}` segment of the token). */
+export const UNSUBSCRIBE_PREFS = [
+  'replies',
+  'newTicket',
+  'assigned',
+  'userReply',
+  'slaWarning',
+] as const satisfies readonly (keyof StaffPrefsDto)[]
+export type UnsubscribePref = (typeof UNSUBSCRIBE_PREFS)[number]
+/** `POST /api/unsubscribe`: the switch that was turned off. */
+export interface UnsubscribeDto {
+  ok: true
+  kind: UnsubscribePref
+}
 export const LinkExchangeBody = z.strictObject({
   number: z.number().int().positive(),
   k: z.string().min(10).max(300),

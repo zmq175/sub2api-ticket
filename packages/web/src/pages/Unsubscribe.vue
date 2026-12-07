@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { UnsubscribeDto } from '@sub2api-ticket/shared'
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
@@ -31,11 +32,11 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    const r = await api<{ ok: boolean; kind?: string }>('/api/unsubscribe', {
+    const r = await api<UnsubscribeDto>('/api/unsubscribe', {
       method: 'POST',
       body: JSON.stringify({ t: token.value }),
     })
-    kind.value = r.kind ?? kind.value
+    kind.value = r.kind
     done.value = true
   } catch (e) {
     error.value = errorText(e)

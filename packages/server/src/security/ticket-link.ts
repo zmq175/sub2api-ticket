@@ -14,17 +14,13 @@
 //
 // Both MACs are checked with crypto.subtle.verify (constant time). The HKDF `info` differs, so a
 // token of one kind can never verify as the other. Every malformed input verifies as null.
+import { UNSUBSCRIBE_PREFS, type UnsubscribePref } from '@sub2api-ticket/shared'
 import { deriveKey } from './derive-key'
 
+// Shared with the web's token decoder (display only); re-exported for existing server imports.
+export { UNSUBSCRIBE_PREFS, type UnsubscribePref }
+
 export const LINK_TTL_MS = 14 * 24 * 60 * 60 * 1000
-export const UNSUBSCRIBE_PREFS = [
-  'replies',
-  'newTicket',
-  'assigned',
-  'userReply',
-  'slaWarning',
-] as const
-export type UnsubscribePref = (typeof UNSUBSCRIBE_PREFS)[number]
 
 /** Longest encoded token accepted by the verifiers (real ones are ~140 chars). */
 const MAX_TOKEN_CHARS = 512
