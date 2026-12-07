@@ -5,8 +5,16 @@ import { api } from '../api'
 import { useErrorText } from '../format'
 
 const errorText = useErrorText()
-const KEYS = ['newTicket', 'assigned', 'userReply'] as const
-const prefs = reactive<StaffPrefsDto>({ newTicket: true, assigned: true, userReply: true })
+/** P4 adds `replies` (tickets the staff member filed) and `slaWarning`; both default to on. */
+type Prefs = StaffPrefsDto & { replies: boolean; slaWarning: boolean }
+const KEYS = ['newTicket', 'assigned', 'userReply', 'replies', 'slaWarning'] as const
+const prefs = reactive<Prefs>({
+  newTicket: true,
+  assigned: true,
+  userReply: true,
+  replies: true,
+  slaWarning: true,
+})
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -15,7 +23,7 @@ const saved = ref(false)
 async function load() {
   error.value = ''
   try {
-    Object.assign(prefs, await api<StaffPrefsDto>('/api/me/notifications'))
+    Object.assign(prefs, await api<Partial<Prefs>>('/api/me/notifications'))
     loaded.value = true
   } catch (e) {
     error.value = errorText(e)
@@ -31,7 +39,7 @@ async function toggle(key: (typeof KEYS)[number], value: boolean) {
   try {
     Object.assign(
       prefs,
-      await api<StaffPrefsDto>('/api/me/notifications', {
+      await api<Partial<Prefs>>('/api/me/notifications', {
         method: 'PUT',
         body: JSON.stringify({ ...prefs }),
       }),

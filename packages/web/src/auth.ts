@@ -12,12 +12,16 @@ export const auth = reactive<{
   linkExpired: boolean
 }>({ user: null, scope: null, role: 'user', error: null, code: null, linkExpired: false })
 
-/** The server rejected the session: remember whether it was an email-link session, then sign out. */
-export function markSessionExpired() {
+/**
+ * The server rejected the session: remember whether it was an email-link session, then sign out.
+ * `code` is set when the links themselves were turned off (LINKS_DISABLED) while the page was open.
+ */
+export function markSessionExpired(code?: string) {
   auth.linkExpired = !!auth.scope
   auth.user = null
   auth.scope = null
   auth.error = 'EXPIRED'
+  auth.code = code ?? null
 }
 
 export const isStaff = () => auth.role === 'agent' || auth.role === 'admin'

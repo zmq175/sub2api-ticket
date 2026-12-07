@@ -13,20 +13,39 @@ export class ApiError extends Error {
   }
 }
 
-let onSessionInvalid: () => void = () => {
+type SessionInvalidHandler = (code?: string) => void
+
+let onSessionInvalid: SessionInvalidHandler = () => {
   history.replaceState(null, '', '/session-error')
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
 /** The app replaces the default (History API) redirect with a router navigation. */
-export function setSessionInvalidHandler(fn: () => void) {
+export function setSessionInvalidHandler(fn: SessionInvalidHandler) {
   onSessionInvalid = fn
 }
 
-/** Shared by every transport (fetch and XHR): drop the dead session and send the user to the error page. */
-export function notifySessionInvalid() {
+/**
+ * Shared by every transport (fetch and XHR): drop the dead session and send the user to the error
+ * page. `code` says why when it is not a plain expiry (LINKS_DISABLED).
+ */
+export function notifySessionInvalid(code?: string) {
   clearSession()
-  onSessionInvalid()
+  onSessionInvalid(code)
+}
+
+/**
+ * A link session dies when an admin turns email links off (403 LINKS_DISABLED on any request);
+ * revoking links answers 401 SESSION_INVALID like an expiry. The link exchange itself is reported
+ * by the bootstrap, not here.
+ */
+function linksClosed(path: string, status: number, code: string): boolean {
+  return (
+    status === 403 &&
+    code === 'LINKS_DISABLED' &&
+    !path.startsWith('/api/auth/') &&
+    !!readSession()?.scope
+  )
 }
 
 /** Anonymous endpoints: no Bearer, and a 401 there says nothing about the user's session. */
@@ -65,11 +84,17 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** Shared by every transport (fetch and XHR): signs the user out when the session is dead. */
+export function checkSession(path: string, status: number, code: string) {
+  if (status === 401 && code === 'SESSION_INVALID') notifySessionInvalid()
+  else if (linksClosed(path, status, code)) notifySessionInvalid(code)
+}
+
 /** The error for a non-2xx response; a dead session also signs the user out. */
 function failure(path: string, res: Response, text: string): ApiError {
   const err = (parseJson(text) as { error?: { code?: string; message?: string } } | null)?.error
   const code = err?.code ?? 'HTTP_ERROR'
-  if (!isPublic(path) && res.status === 401 && code === 'SESSION_INVALID') notifySessionInvalid()
+  if (!isPublic(path)) checkSession(path, res.status, code)
   return new ApiError(res.status, code, err?.message ?? res.statusText)
 }
 

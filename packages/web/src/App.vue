@@ -29,6 +29,7 @@ const links = computed(() => {
   if (isStaff()) {
     l.push(
       { to: '/agent', label: t('nav.agent'), group: workspace },
+      { to: '/agent/canned', label: t('nav.canned'), group: workspace },
       { to: '/me/notifications', label: t('nav.notifications'), group: workspace },
     )
   }

@@ -302,3 +302,60 @@ describe('AttachmentComposer', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:x')
   })
 })
+
+describe('AttachmentComposer (P2 leftovers)', () => {
+  it('says how many files were left out past maxPerMessage', async () => {
+    w = mountComposer()
+    await paste(w, [png('1.png'), png('2.png'), png('3.png'), png('4.png')])
+    await flushPromises()
+    expect(att.uploadAttachment).toHaveBeenCalledTimes(2)
+    const note = w.get('[data-test="att-overflow"]')
+    expect(note.attributes('role')).toBe('alert')
+    expect(note.text()).toBe(String(i18n.global.t('attachments.overflow', { n: 2, max: 2 })))
+    // removing one frees a slot and clears the notice
+    await w.find('[data-test="att-remove"]').trigger('click')
+    expect(w.find('[data-test="att-overflow"]').exists()).toBe(false)
+  })
+
+  it('names the file in each remove button', async () => {
+    w = mountComposer()
+    await paste(w, [png('cat.png'), png('dog.png')])
+    await flushPromises()
+    expect(w.findAll('[data-test="att-remove"]').map((b) => b.attributes('aria-label'))).toEqual([
+      String(i18n.global.t('attachments.removeNamed', { name: 'cat.png' })),
+      String(i18n.global.t('attachments.removeNamed', { name: 'dog.png' })),
+    ])
+  })
+
+  it('exposes upload progress as a progressbar', async () => {
+    w = mountComposer()
+    await paste(w, [png()])
+    await flushPromises()
+    const bar = w.get('[role="progressbar"]')
+    expect(bar.attributes()).toMatchObject({
+      'aria-valuenow': '40',
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+    })
+    expect(bar.attributes('aria-label')).toContain('a.png')
+  })
+
+  it('leaving a child element during a drag keeps the highlight', async () => {
+    w = mountComposer()
+    await paste(w, [png()])
+    await flushPromises()
+    const zone = w.get('[data-test="att-zone"]')
+    const highlighted = () => zone.classes().includes('border-primary')
+    await zone.trigger('dragenter')
+    await w.get('[data-test="att-item"]').trigger('dragenter')
+    await w.get('[data-test="att-item"]').trigger('dragleave')
+    expect(highlighted()).toBe(true)
+    await zone.trigger('dragleave')
+    expect(highlighted()).toBe(false)
+    await zone.trigger('dragenter')
+    await zone.trigger('drop', { dataTransfer: { files: [] } })
+    expect(highlighted()).toBe(false)
+    await zone.trigger('dragenter')
+    expect(highlighted()).toBe(true)
+  })
+})

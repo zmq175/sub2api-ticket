@@ -29,6 +29,11 @@ export function createAppRouter() {
         meta: { roles: STAFF },
       },
       {
+        path: '/agent/canned',
+        component: () => import('./pages/CannedReplies.vue'),
+        meta: { roles: STAFF },
+      },
+      {
         path: '/agent/t/:number',
         component: () => import('./pages/TicketDetail.vue'),
         meta: { roles: STAFF },

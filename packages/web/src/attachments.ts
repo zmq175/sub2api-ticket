@@ -1,5 +1,5 @@
 import { type AttachmentConfig, type AttachmentDto, MiB } from '@sub2api-ticket/shared'
-import { ApiError, api, notifySessionInvalid } from './api'
+import { ApiError, api, checkSession } from './api'
 import { readSession } from './session'
 
 const UPLOAD_TIMEOUT_MS = 120_000
@@ -50,7 +50,7 @@ export function uploadAttachment(
       const err = (json as { error?: { code?: string; message?: string } } | null)?.error
       // A reverse proxy's own 413 page (e.g. nginx client_max_body_size) is not our JSON.
       const code = err?.code ?? (xhr.status === 413 ? 'ATTACHMENT_TOO_LARGE' : 'HTTP_ERROR')
-      if (xhr.status === 401 && code === 'SESSION_INVALID') notifySessionInvalid()
+      checkSession('/api/attachments', xhr.status, code)
       reject(new ApiError(xhr.status, code, err?.message ?? 'Request failed'))
     }
     xhr.onerror = () => reject(new ApiError(0, 'NETWORK_ERROR', 'Network error'))

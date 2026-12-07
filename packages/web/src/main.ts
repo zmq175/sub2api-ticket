@@ -11,8 +11,8 @@ import { ui } from './ui'
 
 async function main() {
   let router: ReturnType<typeof createAppRouter> | undefined
-  setSessionInvalidHandler(() => {
-    markSessionExpired()
+  setSessionInvalidHandler((code) => {
+    markSessionExpired(code)
     router?.replace('/session-error')
   })
   const boot = bootstrapSession(window.location, sessionStorage, api)

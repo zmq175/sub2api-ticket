@@ -3,6 +3,8 @@ import type {
   Priority,
   Role,
   TicketEventPayload,
+  TicketRatingDto,
+  TicketSlaDto,
   TicketStatus,
 } from '@sub2api-ticket/shared'
 
@@ -23,7 +25,15 @@ export type TicketDto = {
   categoryId: string
   priority: Priority
   status: TicketStatus
-  requester: { id: string; email: string; username: string }
+  /** Staff responses add the sub2api id and the requester's ticket counts. */
+  requester: {
+    id: string
+    email: string
+    username: string
+    sub2apiUserId?: number
+    ticketCount?: number
+    openCount?: number
+  }
   assignee: { id: string; username: string } | null
   context: Record<string, unknown> | null
   createdAt: number
@@ -32,6 +42,11 @@ export type TicketDto = {
   firstResponseAt: number | null
   resolvedAt: number | null
   closedAt: number | null
+  /** Staff side only (users never get it). */
+  sla?: TicketSlaDto
+  rating?: TicketRatingDto | null
+  /** Staff side only. */
+  tags?: string[]
 }
 
 export type MessageDto = {
@@ -46,7 +61,7 @@ export type MessageDto = {
 
 export type Paged<T> = { items: T[]; total: number; page: number; pageSize: number }
 export type QueueResult = Paged<TicketDto> & {
-  counts: { unassigned: number; mine: number; waiting: number; all: number }
+  counts: { unassigned: number; mine: number; waiting: number; all: number; sla_risk?: number }
 }
 
 export type CategoryDto = {

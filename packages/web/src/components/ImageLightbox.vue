@@ -67,6 +67,8 @@ const sizeText = computed(() => {
 </script>
 
 <template>
+  <!-- On <body>: no ancestor's overflow, transform or z-index can clip or cover the overlay. -->
+  <Teleport to="body">
   <div
     v-if="open && current"
     ref="root"
@@ -128,4 +130,5 @@ const sizeText = computed(() => {
       </button>
     </div>
   </div>
+  </Teleport>
 </template>

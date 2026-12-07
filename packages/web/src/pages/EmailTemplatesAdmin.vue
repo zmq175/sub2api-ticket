@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../api'
 import { useErrorText } from '../format'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const errorText = useErrorText()
 const BASE = '/api/admin/email/templates'
 
@@ -91,6 +91,10 @@ const reset = () => {
 
 onMounted(load)
 
+/** Localized description of a template variable ('' for names this page does not know). */
+const describe = (v: string) =>
+  te(`emailTemplates.vars.${v}`) ? t(`emailTemplates.vars.${v}`) : ''
+
 /** Example for the `{{#if}}` hint (kept out of the template: mustache cannot contain `}}`). */
 const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
 </script>
@@ -128,13 +132,16 @@ const SECTION_TAGS = { open: '{{#if reply.excerpt}}', close: '{{/if}}' }
           <textarea id="tpl-body" v-model="body" rows="12" class="input font-mono text-xs" />
         </label>
         <div class="text-xs text-gray-500">
-          {{ $t('emailTemplates.variables') }}:
-          <code
-            v-for="v in current.variables"
-            :key="v"
-            class="mr-1 rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-700"
-            data-test="variable"
-          >{{ v }}</code>
+          <p>{{ $t('emailTemplates.variables') }}:</p>
+          <ul class="mt-1 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+            <li v-for="v in current.variables" :key="v" data-test="variable-row">
+              <code
+                class="mr-1 rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-700"
+                data-test="variable"
+              >{{ v }}</code>
+              <span v-if="describe(v)">{{ describe(v) }}</span>
+            </li>
+          </ul>
           <p v-if="current.variables.includes('reply.excerpt')" class="mt-1" data-test="sections-hint">
             {{ $t('emailTemplates.sectionsHint', SECTION_TAGS) }}
           </p>

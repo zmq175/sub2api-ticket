@@ -31,3 +31,15 @@ export function useMinutesText() {
     return m === 0 ? t('sla.duration.h', { h }) : t('sla.duration.hm', { h, m })
   }
 }
+
+const CONTEXT_LABELS = new Set(['apiKeyName', 'group', 'model', 'requestId', 'occurredAt'])
+
+/** Returns a function that turns a ticket's `context` into labelled [label, value] rows. */
+export function useContextEntries() {
+  const { t } = useI18n()
+  return (context: Record<string, unknown> | null | undefined): [string, string][] =>
+    Object.entries(context ?? {}).map(([k, v]) => [
+      CONTEXT_LABELS.has(k) ? t(`newTicket.${k}`) : k,
+      k === 'occurredAt' && typeof v === 'number' ? fmtTime(v) : String(v),
+    ])
+}

@@ -1,10 +1,27 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import MarkdownView from './MarkdownView.vue'
 
 defineProps<{ placeholder?: string; rows?: number; required?: boolean; maxlength?: number }>()
 const model = defineModel<string>({ required: true })
 const tab = ref<'write' | 'preview'>('write')
+const textarea = ref<HTMLTextAreaElement | null>(null)
+
+defineExpose({
+  /** Puts `text` at the cursor (replacing a selection), or at the end from the preview tab. */
+  async insert(text: string) {
+    const el = tab.value === 'write' ? textarea.value : null
+    const value = model.value
+    const start = el ? el.selectionStart : value.length
+    const end = el ? el.selectionEnd : value.length
+    model.value = value.slice(0, start) + text + value.slice(end)
+    tab.value = 'write'
+    await nextTick()
+    const cursor = start + text.length
+    textarea.value?.focus()
+    textarea.value?.setSelectionRange(cursor, cursor)
+  },
+})
 </script>
 
 <template>
@@ -28,6 +45,7 @@ const tab = ref<'write' | 'preview'>('write')
     </div>
     <textarea
       v-if="tab === 'write'"
+      ref="textarea"
       v-model="model"
       class="input font-mono"
       :rows="rows ?? 8"
