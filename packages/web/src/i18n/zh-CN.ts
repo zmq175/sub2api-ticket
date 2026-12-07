@@ -696,6 +696,7 @@ export default {
     closedAttachmentHint: '{min} 到 3650 天。',
     risk: '已关闭工单的图片会被永久删除，存储中的文件也会删除。之后的备份不再包含它们，工单里只显示占位文字；重新打开工单也无法恢复。',
     confirm: '关闭超过 {n} 天的工单的附件将被永久删除，确定继续吗？',
+    confirmShorter: '{field}：超过 {n} 天的记录将在下次清理时被永久删除。',
     errDays: '{field}必须为 0（永久）或 {min} 到 3650 之间的整数',
   },
   errors: {

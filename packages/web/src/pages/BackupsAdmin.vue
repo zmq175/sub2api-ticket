@@ -9,6 +9,7 @@ import {
   formatBytes,
   freePlanDocUrl,
   isBackupActive,
+  isBackupRunning,
   isLimitFailure,
   summaryRows,
   useActivePolling,
@@ -36,6 +37,7 @@ const withAttachments = ref(false)
 let loading = false
 
 const anyActive = () => items.value.some(isBackupActive)
+const anyRunning = computed(() => items.value.some(isBackupRunning))
 const { sync } = useActivePolling(() => load(), anyActive)
 
 /** Refreshes the list; a poll while the previous request is still out is skipped. */
@@ -54,6 +56,7 @@ async function load() {
 }
 
 async function createNow() {
+  if (anyRunning.value) return
   error.value = ''
   notice.value = ''
   creating.value = true
@@ -207,7 +210,7 @@ onMounted(async () => {
           type="button"
           class="btn-primary"
           data-test="backup-now"
-          :disabled="creating"
+          :disabled="creating || anyRunning"
           @click="createNow"
         >
           {{ creating ? $t('backups.creating') : $t('backups.create') }}

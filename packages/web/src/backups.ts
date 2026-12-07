@@ -16,8 +16,11 @@ export function backupDocUrl(locale: string, anchor?: string): string {
 /** What to do on the Cloudflare Free plan when a backup cannot finish inside a Worker. */
 export const freePlanDocUrl = (locale: string) => backupDocUrl(locale, 'cloudflare-free-plan')
 
-/** Still being worked on by the cron: the list must keep refreshing. */
-export const isBackupActive = (b: BackupDto) => b.status === 'queued' || b.status === 'running'
+/** Queued or running: a new backup cannot be started (the server answers 409 BACKUP_RUNNING). */
+export const isBackupRunning = (b: BackupDto) => b.status === 'queued' || b.status === 'running'
+
+/** Still being worked on by the cron (including removal): the list must keep refreshing. */
+export const isBackupActive = (b: BackupDto) => isBackupRunning(b) || b.status === 'deleting'
 
 /** Failures caused by Worker limits rather than by a bug: the page points to the Free-plan guide. */
 export const isLimitFailure = (b: BackupDto) =>

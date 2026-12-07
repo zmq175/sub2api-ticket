@@ -711,6 +711,8 @@ export default {
     risk: 'Images of closed tickets will be deleted permanently, from storage too. Later backups no longer contain them, and tickets show a placeholder instead. Reopening a ticket does not bring them back.',
     confirm:
       'Attachments of tickets closed more than {n} days ago will be deleted permanently. Continue?',
+    confirmShorter:
+      '{field}: records older than {n} days will be deleted permanently on the next cleanup.',
     errDays: '{field} must be 0 (forever) or a whole number from {min} to 3650',
   },
   errors: {

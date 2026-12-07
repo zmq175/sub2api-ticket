@@ -58,12 +58,12 @@ describe('RetentionAdmin', () => {
 
     await w.get('#ret-outbox').setValue('0')
     expect(w.get('[data-test="ret-outbox-state"]').text()).toBe(tt('retention.forever'))
-    await w.get('#ret-audit').setValue('365')
+    await w.get('#ret-audit').setValue('0')
     await submit(w)
     const body = bodyOf(puts(f)[0])
-    expect(body).toEqual({ outboxDays: 0, auditDays: 365, closedAttachmentDays: 0 })
+    expect(body).toEqual({ outboxDays: 0, auditDays: 0, closedAttachmentDays: 0 })
     expect(RetentionSettings.safeParse(body).success).toBe(true)
-    // Attachment deletion stayed off: nothing to confirm.
+    // Nothing got stricter: nothing to confirm.
     expect(confirm).not.toHaveBeenCalled()
     expect(w.find('[data-test="saved"]').exists()).toBe(true)
     await w.get('#ret-audit').setValue('400')
@@ -84,6 +84,92 @@ describe('RetentionAdmin', () => {
     expect(puts(f)).toHaveLength(0)
     expect(w.get('[data-test="form-error"]').text()).toBe(
       tt('retention.errDays', { field: tt(field), min }),
+    )
+  })
+
+  it.each([
+    ['#ret-outbox', 'retention.outboxDays', 90, '30'],
+    ['#ret-outbox', 'retention.outboxDays', 0, '30'],
+    ['#ret-audit', 'retention.auditDays', 0, '365'],
+    ['#ret-audit', 'retention.auditDays', 400, '365'],
+  ])('asks before shortening %s (case %#)', async (sel, field, stored, value) => {
+    const key = sel === '#ret-outbox' ? 'outboxDays' : 'auditDays'
+    const f = stub({ ...DEFAULTS, [key]: stored })
+    const confirm = stubConfirm(false)
+    const w = mountPage()
+    await flushPromises()
+    await w.get(sel).setValue(value)
+    await submit(w)
+    expect(confirm).toHaveBeenCalledWith(
+      tt('retention.confirmShorter', { field: tt(field), n: Number(value) }),
+    )
+    expect(puts(f)).toHaveLength(0)
+    confirm.mockReturnValue(true)
+    await submit(w)
+    expect(bodyOf(puts(f)[0])[key]).toBe(Number(value))
+  })
+
+  it('does not ask when retention only gets longer', async () => {
+    const f = stub({ outboxDays: 30, auditDays: 400, closedAttachmentDays: 0 })
+    const confirm = stubConfirm(false)
+    const w = mountPage()
+    await flushPromises()
+    await w.get('#ret-outbox').setValue('90')
+    await w.get('#ret-audit').setValue('0')
+    await submit(w)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(bodyOf(puts(f)[0])).toEqual({ outboxDays: 90, auditDays: 0, closedAttachmentDays: 0 })
+  })
+
+  it('asks once for several stricter fields, naming each consequence', async () => {
+    const f = stub(DEFAULTS)
+    const confirm = stubConfirm(true)
+    const w = mountPage()
+    await flushPromises()
+    await w.get('#ret-outbox').setValue('30')
+    await w.get('#ret-att-on').setValue(true)
+    await w.get('#ret-att-days').setValue('60')
+    await submit(w)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const msg = confirm.mock.calls[0]?.[0] ?? ''
+    expect(msg).toContain(
+      tt('retention.confirmShorter', { field: tt('retention.outboxDays'), n: 30 }),
+    )
+    expect(msg).toContain(tt('retention.confirm', { n: 60 }))
+    expect(puts(f)).toHaveLength(1)
+  })
+
+  it.each(['#ret-outbox', '#ret-audit'])(
+    'rejects an empty %s instead of saving it as forever',
+    async (sel) => {
+      const f = stub(DEFAULTS)
+      const confirm = stubConfirm(true)
+      const w = mountPage()
+      await flushPromises()
+      await w.get(sel).setValue('')
+      await submit(w)
+      expect(puts(f)).toHaveLength(0)
+      expect(confirm).not.toHaveBeenCalled()
+      const field = sel === '#ret-outbox' ? 'retention.outboxDays' : 'retention.auditDays'
+      const min = sel === '#ret-outbox' ? 7 : 30
+      expect(w.get('[data-test="form-error"]').text()).toBe(
+        tt('retention.errDays', { field: tt(field), min }),
+      )
+      // Not shown as "forever" either.
+      expect(w.get(`[data-test="${sel.slice(1)}-state"]`).text()).not.toBe(tt('retention.forever'))
+    },
+  )
+
+  it('rejects empty attachment days', async () => {
+    const f = stub(DEFAULTS)
+    const w = mountPage()
+    await flushPromises()
+    await w.get('#ret-att-on').setValue(true)
+    await w.get('#ret-att-days').setValue('')
+    await submit(w)
+    expect(puts(f)).toHaveLength(0)
+    expect(w.get('[data-test="form-error"]').text()).toBe(
+      tt('retention.errDays', { field: tt('retention.closedAttachments'), min: 30 }),
     )
   })
 
@@ -133,7 +219,7 @@ describe('RetentionAdmin', () => {
     // The risk stays visible while the deletion is on.
     expect(w.find('[data-test="ret-risk"]').exists()).toBe(true)
 
-    await w.get('#ret-outbox').setValue('30')
+    await w.get('#ret-outbox').setValue('180')
     await submit(w)
     expect(confirm).not.toHaveBeenCalled()
     expect(bodyOf(puts(f)[0]).closedAttachmentDays).toBe(180)

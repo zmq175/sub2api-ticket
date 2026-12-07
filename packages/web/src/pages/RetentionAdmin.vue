@@ -18,27 +18,33 @@ const FIELDS = [
 ] as const
 const ATTACHMENT_MIN = 30
 
+/** `v-model.number` leaves '' in a cleared field. */
+type DaysInput = number | ''
+
 const form = reactive({
-  outboxDays: DEFAULT_RETENTION_SETTINGS.outboxDays as number,
-  auditDays: DEFAULT_RETENTION_SETTINGS.auditDays as number,
+  outboxDays: DEFAULT_RETENTION_SETTINGS.outboxDays as DaysInput,
+  auditDays: DEFAULT_RETENTION_SETTINGS.auditDays as DaysInput,
   attachmentsOn: false,
-  attachmentDays: ATTACHMENT_DAYS_ON as number,
+  attachmentDays: ATTACHMENT_DAYS_ON as DaysInput,
 })
-/** The stored attachment setting: saving only asks again when deletion gets stricter. */
-let storedAttachmentDays = 0
+/** The stored settings: saving only asks again when a deletion gets stricter. */
+let stored: RetentionSettings = { ...DEFAULT_RETENTION_SETTINGS }
 
 function fill(d: RetentionSettings) {
   form.outboxDays = d.outboxDays
   form.auditDays = d.auditDays
   form.attachmentsOn = d.closedAttachmentDays > 0
   form.attachmentDays = d.closedAttachmentDays > 0 ? d.closedAttachmentDays : ATTACHMENT_DAYS_ON
-  storedAttachmentDays = d.closedAttachmentDays
+  stored = { ...d }
 }
 
+/** A cleared field is NaN (rejected by `validate`), never 0, which would mean "forever". */
+const days = (v: DaysInput) => (v === '' ? Number.NaN : Number(v))
+
 const body = (): RetentionSettings => ({
-  outboxDays: Number(form.outboxDays),
-  auditDays: Number(form.auditDays),
-  closedAttachmentDays: form.attachmentsOn ? Number(form.attachmentDays) : 0,
+  outboxDays: days(form.outboxDays),
+  auditDays: days(form.auditDays),
+  closedAttachmentDays: form.attachmentsOn ? days(form.attachmentDays) : 0,
 })
 
 const daysOk = (v: number, min: number) =>
@@ -60,21 +66,34 @@ const { error, loadFailed, loaded, saved, busy, load, save, edited } = useSettin
   RetentionSettings
 >({ url: '/api/admin/settings/retention', fill, body, validate })
 
+/** Fewer days than stored (0 = forever counts as infinitely many): older data goes for good. */
+const stricter = (next: number, prev: number) => next > 0 && (prev === 0 || next < prev)
+
+/** One line per period that got shorter, saying what will be deleted. */
+function consequences(b: RetentionSettings): string[] {
+  const lines = FIELDS.filter((f) => stricter(b[f.key], stored[f.key])).map((f) =>
+    t('retention.confirmShorter', { field: t(`retention.${f.key}`), n: b[f.key] }),
+  )
+  if (stricter(b.closedAttachmentDays, stored.closedAttachmentDays))
+    lines.push(t('retention.confirm', { n: b.closedAttachmentDays }))
+  return lines
+}
+
 /**
- * Deleting attachments cannot be undone: turning it on, or shortening it, needs a confirmation.
- * Invalid input goes straight to `save`, which shows the error without asking.
+ * Deletion cannot be undone: shortening any period (including from forever) needs one
+ * confirmation listing every consequence. Invalid input goes straight to `save`, which shows the
+ * error without asking.
  */
 function submit() {
   if (!loaded.value || busy.value) return
   const b = body()
-  const n = b.closedAttachmentDays
-  const stricter = n > 0 && (storedAttachmentDays === 0 || n < storedAttachmentDays)
-  if (!validate(b) && stricter && !window.confirm(t('retention.confirm', { n }))) return
+  const lines = validate(b) ? [] : consequences(b)
+  if (lines.length && !window.confirm(lines.join('\n\n'))) return
   save()
 }
 
-const stateText = (days: number) =>
-  Number(days) === 0 ? t('retention.forever') : t('retention.afterDays', { n: days })
+const stateText = (v: DaysInput) =>
+  v === '' ? '—' : Number(v) === 0 ? t('retention.forever') : t('retention.afterDays', { n: v })
 </script>
 
 <template>

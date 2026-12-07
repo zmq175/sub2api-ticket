@@ -235,6 +235,28 @@ describe('BackupsAdmin polling', () => {
     w.unmount()
   })
 
+  it('keeps polling while a deleted backup is being removed, until it is gone', async () => {
+    let items = [backup({ status: 'deleting' })]
+    const f = stub((p) => (p === LIST ? json({ items }) : undefined))
+    const lists = () => callsTo(f, LIST).length
+    const w = mountPage()
+    await flushPromises()
+    // Deleting does not block a new backup.
+    expect(w.get('[data-test="backup-now"]').attributes('disabled')).toBeUndefined()
+    vi.advanceTimersByTime(5_000)
+    await flushPromises()
+    expect(lists()).toBe(2)
+    items = []
+    vi.advanceTimersByTime(5_000)
+    await flushPromises()
+    expect(lists()).toBe(3)
+    expect(w.findAll('[data-test="backup-row"]')).toHaveLength(0)
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(lists()).toBe(3)
+    w.unmount()
+  })
+
   it('does not poll without active backups', async () => {
     const f = stub((p) => (p === LIST ? json({ items: [backup()] }) : undefined))
     const w = mountPage()
@@ -296,10 +318,21 @@ describe('BackupsAdmin actions', () => {
     expect(bodyOf(posts[0])).toEqual({ includeAttachments: true })
     expect(w.findAll('[data-test="backup-row"]')).toHaveLength(1)
     expect(w.get('[data-test="backup-row"]').text()).toContain(tt('backups.status.queued'))
+    // A job is queued: a second one cannot be started.
+    expect(w.get('[data-test="backup-now"]').attributes('disabled')).toBeDefined()
     const before = callsTo(f, LIST).length
     vi.advanceTimersByTime(5_000)
     await flushPromises()
     expect(callsTo(f, LIST).length).toBe(before + 1)
+
+    items = [{ ...queued, status: 'running' }]
+    vi.advanceTimersByTime(5_000)
+    await flushPromises()
+    expect(w.get('[data-test="backup-now"]').attributes('disabled')).toBeDefined()
+    items = [{ ...queued, status: 'done' }]
+    vi.advanceTimersByTime(5_000)
+    await flushPromises()
+    expect(w.get('[data-test="backup-now"]').attributes('disabled')).toBeUndefined()
 
     await w.get('#bk-now-attachments').setValue(false)
     await w.get('[data-test="backup-now"]').trigger('click')
