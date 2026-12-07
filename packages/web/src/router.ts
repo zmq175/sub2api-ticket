@@ -57,6 +57,8 @@ export function createAppRouter() {
           ['/admin/settings/user-context', () => import('./pages/UserContextAdmin.vue')],
           ['/admin/tags', () => import('./pages/TagsAdmin.vue')],
           ['/admin/audit', () => import('./pages/AuditLog.vue')],
+          ['/admin/backups', () => import('./pages/BackupsAdmin.vue')],
+          ['/admin/settings/retention', () => import('./pages/RetentionAdmin.vue')],
         ] as const
       ).map(([path, component]) => ({ path, component, meta: { roles: ADMIN } })),
       {

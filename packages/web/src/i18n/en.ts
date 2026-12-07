@@ -24,6 +24,9 @@ export default {
     emailOutbox: 'Delivery log',
     notifications: 'Notifications',
     canned: 'Canned replies',
+    groupData: 'Data',
+    backups: 'Backups',
+    retention: 'Retention',
   },
   common: {
     loading: 'Loading…',
@@ -379,6 +382,7 @@ export default {
     removeNamed: 'Remove {name}',
     overflow: 'At most {max} images per message: {n} more were not added',
     uploading: 'Uploading {name}',
+    purged: 'Attachment deleted under the data retention policy',
   },
   attachmentSettings: {
     title: 'Attachment settings',
@@ -634,6 +638,80 @@ export default {
   },
   turnstile: {
     loadFailed: 'The human check could not load. Check your connection and reload the page',
+  },
+  backups: {
+    title: 'Backups',
+    notice:
+      'Backups contain all ticket data and the encrypted secrets. Restoring needs the same APP_SECRET, and is done from the command line.',
+    guide: 'Backup and restore guide',
+    create: 'Back up now',
+    creating: 'Starting…',
+    includeAttachments: 'Include attachments',
+    attachmentsHint:
+      'On the Cloudflare Workers Free plan, backups with attachments usually cannot finish.',
+    created: 'Backup queued. It runs in small steps every 5 minutes.',
+    jobs: 'Backup jobs',
+    refresh: 'Refresh',
+    empty: 'No backups yet',
+    col: {
+      time: 'Time',
+      trigger: 'Source',
+      status: 'Status',
+      progress: 'Progress',
+      size: 'Size',
+      rows: 'Rows',
+      attachments: 'Attachments',
+    },
+    trigger: { schedule: 'Scheduled', manual: 'Manual' },
+    manualBy: 'Manual ({name})',
+    status: {
+      queued: 'Queued',
+      running: 'Running',
+      done: 'Done',
+      failed: 'Failed',
+      deleting: 'Deleting',
+    },
+    waiting: 'Waiting for the next run',
+    progress: '{table}: {rows} rows so far',
+    progressRows: '{rows} rows so far',
+    progressAttachments: '{n} attachments',
+    download: 'Download',
+    deleteConfirm:
+      'Delete this backup? Its archive is removed from storage and cannot be recovered.',
+    failure: {
+      CPU_LIMIT:
+        'Stopped: each step ran over the Worker CPU limit, even with the smallest batch. On the Cloudflare Free plan (10 ms of CPU per run), back up with scripts/cloudflare/backup.sh on your own computer, or rely on D1 Time Travel (7 days on Free).',
+      TIMEOUT:
+        'Not finished within 48 hours. On the Cloudflare Free plan a Worker exports a limited number of rows per day; back up larger sites with scripts/cloudflare/backup.sh on your own computer.',
+      STEP_FAILED: 'A backup step failed: {message}',
+    },
+    freePlanLink: 'What to do on the Cloudflare Free plan',
+    schedule: 'Scheduled backups',
+    enabled: 'Back up every day',
+    time: 'Time of day',
+    timezone: 'Time zone: {tz} (General settings)',
+    keep: 'Backups to keep',
+    keepHint: '1 to 365. Older finished backups are deleted automatically.',
+    scheduleAttachments: 'Include attachments in scheduled backups',
+    errTime: 'Enter the time as HH:MM, for example 03:00',
+  },
+  retention: {
+    title: 'Data retention',
+    intro:
+      'Expired data is deleted automatically, a little at a time, every 5 minutes. 0 means keep forever.',
+    outboxDays: 'Email delivery log',
+    auditDays: 'Audit log',
+    days: 'Days to keep',
+    daysHint: '0 = keep forever, or {min} to 3650 days.',
+    forever: 'Kept forever',
+    afterDays: 'Deleted after {n} days',
+    closedAttachments: 'Delete attachments of closed tickets',
+    closedAttachmentDays: 'Days after the ticket was closed',
+    closedAttachmentHint: '{min} to 3650 days.',
+    risk: 'Images of closed tickets will be deleted permanently, from storage too. Later backups no longer contain them, and tickets show a placeholder instead. Reopening a ticket does not bring them back.',
+    confirm:
+      'Attachments of tickets closed more than {n} days ago will be deleted permanently. Continue?',
+    errDays: '{field} must be 0 (forever) or a whole number from {min} to 3650',
   },
   errors: {
     unknown: 'Something went wrong. Please try again later',
