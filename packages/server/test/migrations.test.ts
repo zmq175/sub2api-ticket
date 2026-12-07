@@ -25,6 +25,8 @@ function migrationsBefore(dialect: 'sqlite' | 'postgres', before: string): strin
 
 describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
   test('migration 0005 applies on top of 0004 and backfills status_changed_at', async () => {
+    // Ruling T13-1: the auto-resolve/close clock of waiting_user and resolved tickets starts at the
+    // upgrade, so the first cron run after it does not mass-resolve (and mail) or close old tickets.
     const dialect = d as 'sqlite' | 'postgres'
     const db = await freshDb(d, { migrate: false })
     expect(await migrateNode(db, dialect, migrationsBefore(dialect, '0005'))).toEqual([
@@ -75,13 +77,19 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
       .values([
         // A reopened ticket can still carry an old resolved_at: open uses updated_at.
         ticket(1, 'open', { updatedAt: 100, resolvedAt: 50, closedAt: null }),
+        // Auto-close candidates: the clock starts at the migration, not at resolved_at.
         ticket(2, 'resolved', { updatedAt: 250, resolvedAt: 200, closedAt: null }),
         // Resolved first, then closed: closed uses closed_at.
         ticket(3, 'closed', { updatedAt: 450, resolvedAt: 300, closedAt: 400 }),
+        // Auto-resolve candidates: the clock starts at the migration, not at updated_at.
+        ticket(4, 'waiting_user', { updatedAt: 500, resolvedAt: null, closedAt: null }),
       ])
       .execute()
 
+    // SQLite's clock has whole-second precision.
+    const before = Math.floor(Date.now() / 1000) * 1000
     expect(await migrateNode(db, dialect, migrationsDir(dialect))).toEqual(['0005_workspace.sql'])
+    const after = Date.now()
 
     const rows = await db
       .selectFrom('tickets')
@@ -95,6 +103,10 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
       ])
       .orderBy('number')
       .execute()
+    const migratedAt = expect.toSatisfy(
+      (v: unknown) => typeof v === 'number' && v >= before && v <= after,
+      'the migration time',
+    )
     expect(rows.map((r) => ({ ...r, slaPausedMinutes: Number(r.slaPausedMinutes) }))).toEqual([
       {
         number: 1,
@@ -106,7 +118,7 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
       },
       {
         number: 2,
-        statusChangedAt: 200,
+        statusChangedAt: migratedAt,
         slaPausedMinutes: 0,
         firstResponseDueAt: null,
         resolveDueAt: null,
@@ -115,6 +127,14 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
       {
         number: 3,
         statusChangedAt: 400,
+        slaPausedMinutes: 0,
+        firstResponseDueAt: null,
+        resolveDueAt: null,
+        rating: null,
+      },
+      {
+        number: 4,
+        statusChangedAt: migratedAt,
         slaPausedMinutes: 0,
         firstResponseDueAt: null,
         resolveDueAt: null,

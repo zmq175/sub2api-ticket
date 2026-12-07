@@ -10,9 +10,11 @@ ALTER TABLE tickets ADD COLUMN rating INTEGER;
 ALTER TABLE tickets ADD COLUMN rating_comment TEXT;
 ALTER TABLE tickets ADD COLUMN rated_at BIGINT;
 
--- Best guess for existing tickets: when they reached their current status. SLA dues stay NULL.
+-- Existing tickets: waiting_user and resolved drive auto-resolve/close, so their clock starts at
+-- the upgrade (otherwise the first automation run would resolve, mail and close years-old tickets).
+-- Other statuses get a best guess of when they reached their current status. SLA dues stay NULL.
 UPDATE tickets SET status_changed_at = CASE
-  WHEN status = 'resolved' THEN COALESCE(resolved_at, updated_at)
+  WHEN status IN ('waiting_user', 'resolved') THEN (extract(epoch from now()) * 1000)::bigint
   WHEN status = 'closed' THEN COALESCE(closed_at, updated_at)
   ELSE updated_at
 END;

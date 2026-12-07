@@ -18,8 +18,8 @@ The database migration (`0005_workspace`) runs automatically on start (Docker / 
 
 1. **Cloudflare Workers: add the third cron trigger** `*/5 * * * *` (below).
 2. **Every email link sent before the upgrade stops working** (below).
-3. **Auto-resolve and auto-close are on by default** and also apply to existing tickets (below).
-   Set them to 0 right after the upgrade if you do not want that.
+3. **Auto-resolve and auto-close are on by default** and also apply to existing tickets, counted
+   from the upgrade: nothing old is resolved or closed right away (below).
 4. The site name and the "open in site" address are now set under **Settings → General**.
 
 ### Cloudflare Workers: a third cron trigger
@@ -121,12 +121,13 @@ under **Settings → SLA & automation**:
 
 - **Auto-resolve** (waiting on the user for more than 7 days, the requester gets the "resolved"
   mail) and **auto-close** (resolved for more than 7 days) are **on by default** and also apply to
-  tickets from before the upgrade. The migration sets the "status changed" time of existing tickets
-  to their last update, resolution or closing time. So the first runs after the upgrade resolve old
-  waiting tickets and close old resolved tickets: up to 50 per job per run on Node, 10 on Workers,
-  every five minutes, until the backlog is done. To prevent this, set both values to `0` under
-  **Settings → SLA & automation** right after the upgrade (the first run is at most five minutes
-  away).
+  tickets from before the upgrade. For those, the clock starts at the upgrade: the migration sets
+  the "status changed" time of existing "waiting on user" and "resolved" tickets to the time it ran.
+  So an old ticket that still waits on its user is resolved 7 days after the upgrade (the configured
+  number of days), not on the first run, and an old resolved ticket is closed 7 days after the
+  upgrade. If you do not want automation for them, change or turn off (`0`) the values under
+  **Settings → SLA & automation** any time within those days. When the days are up, the backlog
+  is worked through at up to 50 tickets per job per run on Node, 10 on Workers, every five minutes.
 - **Auto-assign** defaults to "none", so nothing changes. "Round robin" rotates over active agents
   (members with the agent role who have signed in at least once); admins are not in the rotation.
   A category's **default assignee** wins over round robin, even when auto-assign is "none".
@@ -217,8 +218,8 @@ Cloudflare Turnstile、客服可见范围、可选的 sub2api 用户上下文，
 
 1. **Cloudflare Workers：加上第三个定时触发器** `*/5 * * * *`（见下文）。
 2. **升级前发出的邮件链接全部失效**（见下文）。
-3. **自动解决和自动关闭默认开启**，并且对已有工单同样生效（见下文）。不希望这样的话，升级后立即把
-   两个天数设为 0。
+3. **自动解决和自动关闭默认开启**，对已有工单同样生效，但从升级时开始计时：旧工单不会被立即解决或
+   关闭（见下文）。
 4. 站点名称和"站内打开地址"改到 **设置 → 常规** 中修改。
 
 ### Cloudflare Workers：第三个定时触发器
@@ -305,10 +306,11 @@ SLA **默认开启**，按营业分钟计时；在 **设置 → SLA 与自动化
 ### 自动化
 
 - **自动解决**（等待用户超过 7 天，提交人会收到"已解决"邮件）和**自动关闭**（已解决超过 7 天）**默认
-  开启**，并且对升级前的工单同样生效。迁移会把已有工单的"状态变更时间"设为它们最后一次更新、解决
-  或关闭的时间。因此升级后的头几轮会解决长期等待用户的旧工单、关闭早已解决的旧工单：每 5 分钟一轮，
-  每项任务每轮最多 50 张（Node）或 10 张（Workers），直到处理完。如果不希望这样，请在升级后立即到
-  **设置 → SLA 与自动化** 把两个天数都设为 `0`（第一轮最多 5 分钟后就会运行）。
+  开启**，并且对升级前的工单同样生效，但从升级时开始计时：迁移会把已有的"等待用户"和"已解决"工单的
+  "状态变更时间"设为迁移执行的时间。所以仍在等待用户的旧工单会在升级 7 天后（即设置的天数）被自动
+  解决，而不是在第一轮就被解决；已解决的旧工单也在升级 7 天后才被关闭。如果不希望自动处理这些工单，
+  在这几天内随时到 **设置 → SLA 与自动化** 修改天数或设为 `0`（关闭）即可。到期后，每 5 分钟一轮，
+  每项任务每轮最多处理 50 张（Node）或 10 张（Workers），直到处理完。
 - **自动分配**默认"不分配"，所以没有变化。"轮流分配"在在职客服之间轮转（角色为客服、且至少登录过
   一次的成员），管理员不参与轮转。分类的**默认处理人**优先于轮流分配，即使自动分配设为"不分配"也
   生效。
