@@ -13,8 +13,15 @@ import { auditQuery } from './audit'
 import { mergeFields, readSettingsJson, settingWriteQuery } from './settings'
 import { RETENTION_KEY } from './settings-keys'
 
-/** Most rows deleted from each table per run (oldest first). */
+/** Most rows deleted from each table per run (oldest first): Node. */
 export const RETENTION_BATCH = 500
+/**
+ * The same on D1. D1 Free allows 100,000 rows written per day, and a deleted row also writes its
+ * index entries (Cloudflare's accounting): 24 runs × 3 tables × 50 rows stay near 15,000 rows
+ * written a day even at 4 per delete (the worker test measures one run's `meta.rows_written`).
+ * A large backlog therefore drains at 1,200 rows per table per day.
+ */
+export const RETENTION_BATCH_D1 = 50
 
 /** Files purged per run: on D1 each is an R2 call inside a 50-subrequest Free invocation. */
 const ATTACHMENTS_PER_RUN_D1 = 10
@@ -77,9 +84,9 @@ export interface RetentionResult {
 
 /**
  * The deletes of one run, for `atomic()`. Each is `DELETE … WHERE id IN (SELECT id … ORDER BY
- * created_at LIMIT n)` (both dialects), so a table loses at most RETENTION_BATCH of its oldest
- * expired rows, and every inner select is a range on a `created_at` index that stops after n
- * matches (rows read ≈ rows deleted; EXPLAIN QUERY PLAN pinned in test/retention.test.ts):
+ * created_at LIMIT n)` (both dialects), so a table loses at most `batch` (RETENTION_BATCH, or
+ * RETENTION_BATCH_D1 on D1) of its oldest expired rows, and every inner select is a range on a
+ * `created_at` index that stops after n matches (rows read ≈ rows deleted; EXPLAIN QUERY PLAN pinned in test/retention.test.ts):
  * - `notification_events`: claimed rows (`outbox_id` set, `'skipped'` included) older than
  *   `outboxDays`; unclaimed ones still wait for the coalescer and are never deleted;
  * - `email_outbox`: rows older than `outboxDays` that are neither `pending` nor `sending` (i.e.
@@ -91,6 +98,7 @@ export function retentionDeletes(
   db: Db,
   s: RetentionSettings,
   now: number,
+  batch: number = RETENTION_BATCH,
 ): { kind: 'events' | 'outbox' | 'audit'; query: CompiledQuery }[] {
   const out: { kind: 'events' | 'outbox' | 'audit'; query: CompiledQuery }[] = []
   if (s.outboxDays > 0) {
@@ -109,7 +117,7 @@ export function retentionDeletes(
               .where('createdAt', '<', cutoff)
               .where('outboxId', 'is not', null)
               .orderBy('createdAt')
-              .limit(RETENTION_BATCH),
+              .limit(batch),
           )
           .compile(),
       },
@@ -126,7 +134,7 @@ export function retentionDeletes(
               .where('createdAt', '<', cutoff)
               .where('status', 'not in', ['pending', 'sending'])
               .orderBy('createdAt')
-              .limit(RETENTION_BATCH),
+              .limit(batch),
           )
           .compile(),
       },
@@ -145,7 +153,7 @@ export function retentionDeletes(
             .select('id')
             .where('createdAt', '<', now - s.auditDays * DAY_MS)
             .orderBy('createdAt')
-            .limit(RETENTION_BATCH),
+            .limit(batch),
         )
         .compile(),
     })
@@ -200,7 +208,8 @@ export async function purgeRetention(
   const s = await getRetentionSettings(deps)
   const now = deps.now()
 
-  const deletes = retentionDeletes(db, s, now)
+  const batch = deps.dialect === 'd1' ? RETENTION_BATCH_D1 : RETENTION_BATCH
+  const deletes = retentionDeletes(db, s, now, batch)
   const deleted = await atomic(
     db,
     deps.dialect,

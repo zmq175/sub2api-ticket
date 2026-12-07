@@ -1,19 +1,23 @@
 /**
  * Counts D1 queries the way the Workers limit does: every executed statement is one, a whole
- * `batch()` is one. Statements are passed to `batch()` unwrapped. `rowsRead()` sums D1's
- * `meta.rows_read` (what the Free plan's daily read budget counts) over `all()`, `run()` and
- * `batch()` results.
+ * `batch()` is one. Statements are passed to `batch()` unwrapped. `rowsRead()` and `rowsWritten()`
+ * sum D1's `meta.rows_read` and `meta.rows_written` (what the Free plan's daily read and write
+ * budgets count; a written index entry is a row written) over `all()`, `run()` and `batch()`
+ * results.
  */
 export function countingD1(db: D1Database): {
   db: D1Database
   count: () => number
   rowsRead: () => number
+  rowsWritten: () => number
 } {
   let n = 0
   let rows = 0
+  let written = 0
   const addRows = (r: unknown) => {
-    const meta = (r as { meta?: { rows_read?: number } } | null)?.meta
+    const meta = (r as { meta?: { rows_read?: number; rows_written?: number } } | null)?.meta
     rows += Number(meta?.rows_read ?? 0)
+    written += Number(meta?.rows_written ?? 0)
     return r
   }
   const originals = new WeakMap<object, D1PreparedStatement>()
@@ -62,5 +66,5 @@ export function countingD1(db: D1Database): {
       return typeof v === 'function' ? v.bind(target) : v
     },
   })
-  return { db: proxy, count: () => n, rowsRead: () => rows }
+  return { db: proxy, count: () => n, rowsRead: () => rows, rowsWritten: () => written }
 }

@@ -8,7 +8,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { createBackupJob, EXPECTED_BACKUP_D1_QUERIES } from '../../src/backup/job'
 import { createD1Db } from '../../src/db/d1'
 import type { AppDeps } from '../../src/deps'
-import { EXPECTED_RETENTION_D1_QUERIES } from '../../src/domain/retention'
+import { EXPECTED_RETENTION_D1_QUERIES, RETENTION_BATCH_D1 } from '../../src/domain/retention'
 import worker, { type WorkerEnv } from '../../src/runtime/worker'
 import { countingD1 } from './counting-d1'
 import { AUTOMATION_JOBS, runCronMeasured, sumOf } from './cron'
@@ -371,6 +371,12 @@ describe('worker scheduled()', () => {
     expect(m.perJob.purgeRetention).toBeLessThanOrEqual(EXPECTED_RETENTION_D1_QUERIES)
     expect(m.perJob.backupTick).toBeLessThanOrEqual(EXPECTED_BACKUP_D1_QUERIES)
     expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
+    // D1 Free: 100,000 rows written per day. A backup step writes only its job row; automation
+    // at its per-run maximum (10 tickets per job) is bounded by the tickets it changes.
+    expect(m.writtenPerJob.backupTick).toBeLessThanOrEqual(BACKUP_STEP_D1_ROWS_WRITTEN_MAX)
+    expect(sumOf({ ...m, perJob: m.writtenPerJob }, AUTOMATION_JOBS)).toBeLessThanOrEqual(
+      AUTOMATION_D1_ROWS_WRITTEN_MAX,
+    )
     // retention did its work in the same invocation
     expect(await env.ATTACHMENTS.get(A5_KEY)).toBeNull()
     const purged = await env.DB.prepare('SELECT purged_at FROM attachments WHERE id = ?')
@@ -388,7 +394,7 @@ describe('worker scheduled()', () => {
     expect(JSON.parse(state?.state_json ?? '{}')).toMatchObject({ phase: 'tables', table: 6 })
   })
 
-  test('retention on D1: once an hour; at its maximum 500 rows per table and 10 attachments in ≤ 6 queries', async () => {
+  test('retention on D1: once an hour; at its maximum 50 rows per table and 10 attachments in ≤ 6 queries and a bounded rows_written', async () => {
     const now = Date.now()
     const old = now - 100 * DAY_MS
     const hour = Math.floor(now / HOUR_MS) * HOUR_MS
@@ -423,17 +429,17 @@ describe('worker scheduled()', () => {
            printf('att/2026/01/0190c000-0000-7000-8000-%012d', x), 'image/png', 3, ? + x FROM n`,
         ).bind(old),
         env.DB.prepare(
-          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 51)
          INSERT INTO audit_logs (id, action, target_type, target_id, created_at)
          SELECT 'r-audit-' || x, 'ticket.update', 'ticket', 'x', ? + x FROM n`,
         ).bind(old),
         env.DB.prepare(
-          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 51)
          INSERT INTO notification_events (id, ticket_id, recipient_id, kind, created_at, outbox_id)
          SELECT 'r-ev-' || x, 'r-t', 'r-u', 'agent_replied', ? + x, 'skipped' FROM n`,
         ).bind(old),
         env.DB.prepare(
-          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+          `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 51)
          INSERT INTO email_outbox (id, kind, to_email, locale, subject, text_body, html_body,
            headers_json, status, created_at, updated_at)
          SELECT 'r-ob-' || x, 'agent_replied', 'r@x.com', 'en', 's', 't', 'h', '{}', 'sent',
@@ -456,18 +462,20 @@ describe('worker scheduled()', () => {
       const untouched = await env.DB.prepare(
         "SELECT count(*) AS n FROM audit_logs WHERE id LIKE 'r-audit-%'",
       ).first<{ n: number }>()
-      expect(untouched?.n).toBe(501)
+      expect(untouched?.n).toBe(51)
 
       const m = await runCronMeasured(AUTOMATION_CRON, hour, workerEnv)
       expect(m.perJob.purgeRetention).toBeLessThanOrEqual(EXPECTED_RETENTION_D1_QUERIES)
       expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
+      // D1 Free: 100,000 rows written per day, index entries included; retention runs 24 times.
+      expect(m.writtenPerJob.purgeRetention).toBeLessThanOrEqual(RETENTION_D1_ROWS_WRITTEN_MAX)
       const done = m.logs.find(
         (l) => l.msg === 'scheduled job finished' && l.data?.job === 'purgeRetention',
       )
       expect(done?.data).toMatchObject({
-        events: 500,
-        outbox: 500,
-        audit: 500,
+        events: RETENTION_BATCH_D1,
+        outbox: RETENTION_BATCH_D1,
+        audit: RETENTION_BATCH_D1,
         attachments: 10,
         storageDown: 0,
       })
@@ -534,6 +542,23 @@ const EXPECTED_D1_QUERIES = 42
  * + purgePresence 1. Independent of the number of tickets (≤ 10 per job on D1).
  */
 const EXPECTED_AUTOMATION_D1_QUERIES = 19
+
+/**
+ * rows_written of one retention run at its D1 maximum (RETENTION_BATCH_D1 rows from each of three
+ * tables, each delete also writing its index entries, plus 10 attachment marks). 24 runs a day stay
+ * far below D1 Free's 100,000 rows written per day.
+ */
+const RETENTION_D1_ROWS_WRITTEN_MAX = 1000
+
+/** rows_written of one backup step (measured 3: the step's lease and its write-back). */
+const BACKUP_STEP_D1_ROWS_WRITTEN_MAX = 10
+
+/**
+ * rows_written of the automation jobs with 10 tickets each to warn, resolve and close (measured
+ * 270: about 5, 13 and 9 per ticket with their events). A ticket is changed once per transition,
+ * so a day's total follows the tickets that change state, not the 288 runs.
+ */
+const AUTOMATION_D1_ROWS_WRITTEN_MAX = 400
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000

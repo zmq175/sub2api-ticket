@@ -12,6 +12,8 @@ export interface CronMeasure {
   total: number
   /** D1 queries per job, from the counter at each "scheduled job finished/failed" log line. */
   perJob: Record<string, number>
+  /** D1 `meta.rows_written` per job (the Free plan's daily write budget; index entries count). */
+  writtenPerJob: Record<string, number>
   logs: { level: string; msg: string; data?: Record<string, unknown> }[]
 }
 
@@ -28,8 +30,9 @@ export async function runCronMeasured(
   e: WorkerEnv,
 ): Promise<CronMeasure> {
   const counted = countingD1(e.DB)
-  const out: CronMeasure = { total: 0, perJob: {}, logs: [] }
+  const out: CronMeasure = { total: 0, perJob: {}, writtenPerJob: {}, logs: [] }
   let last = 0
+  let lastWritten = 0
   const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
     const rec = JSON.parse(String(l)) as CronMeasure['logs'][number]
     out.logs.push(rec)
@@ -37,6 +40,9 @@ export async function runCronMeasured(
       const n = counted.count()
       out.perJob[String(rec.data?.job)] = n - last
       last = n
+      const w = counted.rowsWritten()
+      out.writtenPerJob[String(rec.data?.job)] = w - lastWritten
+      lastWritten = w
     }
   })
   try {
