@@ -154,7 +154,7 @@ packages/web/src/
 - `GET /api/stats?days=7|30|90` → `StatsDto`（agent 与 admin 可看）：`{ days, truncated, daily: { date: 'YYYY-MM-DD', created, resolved }[], firstResponse: { medianMin, p90Min, count }, resolution: { medianMin, p90Min, count }, sla: { firstResponseMetPct: number \| null, resolutionMetPct: number \| null }, satisfaction: { avg: number \| null, count, distribution: [n1,n2,n3,n4,n5] }, agents: { userId, name, openAssigned, resolved, firstResponseMedianMin: number \| null }[] }`。
 - `GET /api/stats.csv?days=&kind=daily\|agents`。
 
-**新错误码**：`TURNSTILE_FAILED`、`TURNSTILE_UNAVAILABLE`、`TURNSTILE_INCOMPLETE`、`INVALID_ASSIGNEE`、`CANNOT_MODIFY_SELF`、`ALREADY_RATED`、`USER_CONTEXT_DISABLED`、`LOGO_INVALID`、`TAG_INVALID`、`TOO_MANY_TAGS`。i18n 中英都要有。
+**新错误码**：`TURNSTILE_FAILED`、`TURNSTILE_UNAVAILABLE`、`TURNSTILE_INCOMPLETE`、`INVALID_ASSIGNEE`、`CANNOT_MODIFY_SELF`、`ALREADY_RATED`、`USER_CONTEXT_DISABLED`、`LOGO_INVALID`、`TAG_INVALID`、`TAG_EXISTS`、`TOO_MANY_TAGS`。i18n 中英都要有。
 
 **受限会话白名单增加**：`POST /api/tickets/:number/reopen`、`POST /api/tickets/:number/rating`（工单号必须等于 scope）。
 
@@ -194,7 +194,7 @@ packages/web/src/
 - [ ] **Step 2: 运行，确认失败。**
 - [ ] **Step 3: 实现。**
   - 限额改为每次请求读 `getLimits`（一次 settings 查询），调用顺序改为先做 zod 校验、后 `checkRateLimit`。
-  - `verifyTurnstile` 用 `deps.fetch`，超时 5 秒，`success !== true` → `TURNSTILE_FAILED`，网络错误/非 2xx → `TURNSTILE_UNAVAILABLE`；`createTicket` 在 Turnstile 开启时于限流之前调用它。
+  - `verifyTurnstile` 用 `deps.fetch`，超时 5 秒，`success !== true` → `TURNSTILE_FAILED`，网络错误/非 2xx → `TURNSTILE_UNAVAILABLE`。接入 `createTicket` 放在 Task 2，本任务只提供函数并单测它。
   - 魔数：PNG `89 50 4E 47`，JPEG `FF D8 FF`，WebP `RIFF....WEBP`，声明的 Content-Type 必须与魔数一致。
   - 时区合法性：`try { new Intl.DateTimeFormat('en-US', { timeZone }) } catch → 400`。
 - [ ] **Step 4: 运行通过**：`pnpm --filter @sub2api-ticket/server test`、`test:workers`。
@@ -290,6 +290,8 @@ packages/web/src/
   - `agent detail includes requester summary with ticket and open counts, and parsed context`。
   - `reopen.test.ts`：resolved → 有处理人回到 `in_progress`、无处理人回到 `open`，`resolved_at` 清空，写系统事件；非提交人 403；open 状态 409；受限会话能用，别的工单号 403。
   - `user reply on resolved clears resolved_at`（P1 遗留）。
+  - `staff replying on a ticket they requested is treated as a user reply`（P1 遗留）：作者是提交人时按 `user_reply` 处理状态与 `last_user_reply_at`，不记首次响应。
+  - `closed ticket still accepts internal notes from staff, rejects public replies`（P1 遗留裁定：保留现状，内部备注不改状态）。
 - [ ] **Step 2–4: 失败 → 实现 → 通过。** 正文搜索用 `EXISTS (SELECT 1 FROM messages WHERE ticket_id = tickets.id AND body LIKE ? ESCAPE '\')`。列表的标签用一次 `IN` 查询按页聚合。D1 上队列一页（50 条）的查询次数 ≤ 10，在 `test/worker/` 断言。
 - [ ] **Step 5: Commit** `feat(server): sla risk queue, filters, agent visibility scope, reopen`
 
@@ -439,6 +441,9 @@ packages/web/src/
   - `healthz does not report failing while a backlog drains if a send succeeded in the last 10 minutes`。
   - `resend-failed audit count equals rows actually reset`。
   - `worker smoke healthz test sets its own email config`（不依赖前一个测试）。
+  - 发信错误归类（P3 遗留）：Cloudflare 未知的 `E_` 错误码 → 可重试；Resend 409 → 永久；SMTP 服务器回复原文不出现在 502 响应体里（日志里截断到 200 字符）。
+  - `empty fromName sends a bare address everywhere consistently`：fromName 为空时三种发信方式都只发地址，不发 `"" <addr>`。
+  - P2 遗留：S3 `boolFlag` 接受 `TRUE`/`True`；附件文件名去掉 bidi 控制字符（U+202A–U+202E、U+2066–U+2069）；HMAC 密钥按 secret 缓存，不在每次调用时重新导入；同一响应里的附件 URL 并行签名（`Promise.all`）。
 - [ ] **Step 2–4: 失败 → 实现 → 通过。** 链接代际放进 HMAC 派生信息：`deriveKey(secret, 'ticket-link:' + generation)`；受限会话的 `scp` 增加 `g`，中间件比对当前代际。
 - [ ] **Step 5: Commit** `fix(server): link revocation and P3 follow-ups`
 
@@ -481,6 +486,7 @@ packages/web/src/
   - 用户侧：resolved 显示"重新打开"；closed 显示"新建工单并引用"跳到 `/new?from=N`；resolved/closed 且未评分时显示评分组件，提交后显示已评；受限会话下评分与重新打开可用，其他白名单外的操作仍隐藏。
   - Turnstile：`turnstileSiteKey` 为空时不加载脚本；非空时加载 `api.js` 一次并在提交时带上 token；token 过期回调后禁用提交。
   - 附件：超过 `maxPerMessage` 时显示提示。
+  - P2/P3 遗留（前端）：上传组件各删除按钮的 aria-label 带文件名、进度条有 `role="progressbar"` 与 `aria-valuenow`、拖拽离开子元素时不闪烁；图片灯箱 `Teleport` 到 body 并在关闭后把焦点还给触发元素；已打开的邮件链接页面在链接被关闭或吊销后跳到会话错误页而不是行内报错；退订页提交前显示要退订的通知类别（服务端 `GET /api/unsubscribe?t=` 若不存在，用令牌里已有的信息在前端解码显示——令牌格式见 `src/security/` 的退订令牌；需要服务端配合时在 T13 联调里补）；模板编辑页的变量列表显示中文/英文说明。
 - [ ] **Step 2–4: 失败 → 实现 → 通过。**
 - [ ] **Step 5: Commit** `feat(web): workspace tools, rating, reopen and turnstile`
 
