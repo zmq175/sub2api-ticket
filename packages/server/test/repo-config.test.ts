@@ -196,6 +196,11 @@ describe('Workers bundle', () => {
     expect(run).toMatch(/tar -xzf/)
     expect(run).toMatch(/deploy --dry-run/)
   })
+
+  test('ci.yml workers job dry-runs the root (Deploy button) config from the repository root', () => {
+    const runs = (ci.jobs.workers?.steps ?? []).map((s) => s.run ?? '')
+    expect(runs).toContain('pnpm exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/root-build"')
+  })
 })
 
 describe('renovate.json', () => {

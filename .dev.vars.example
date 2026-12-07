@@ -1,0 +1,8 @@
+# Secrets for the Worker. The "Deploy to Cloudflare" form asks for each one; for local
+# `wrangler dev`, copy this file to .dev.vars (never commit .dev.vars).
+#
+# APP_SECRET signs sessions and email links and encrypts stored SMTP / Resend / Turnstile /
+# user-context keys. At least 32 random characters; generate one with `openssl rand -hex 32`.
+# Keep a copy in a password manager: Cloudflare cannot show it again, and restoring a backup
+# needs the same APP_SECRET (otherwise only with --drop-secrets).
+APP_SECRET=

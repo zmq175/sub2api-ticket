@@ -127,6 +127,8 @@ jobs:
       - run: pnpm --filter @sub2api-ticket/web build
       - run: pnpm --filter @sub2api-ticket/server test:workers
       - run: pnpm --filter @sub2api-ticket/server exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/wbuild"
+      # The Deploy to Cloudflare button builds from the repository root (root wrangler.jsonc).
+      - run: pnpm exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/root-build"
       # The release asset: built, unpacked outside the checkout and dry-run there on its own.
       - name: Workers bundle deploys standalone (dry run)
         run: |
