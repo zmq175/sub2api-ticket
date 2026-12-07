@@ -456,7 +456,7 @@ export default {
       'Every link already sent by email stops working at once, and everyone signed in through one is signed out. New emails get new links.',
     revokeConfirm: 'Revoke every email link sent so far? This cannot be undone.',
     revokeConfirmBtn: 'Yes, revoke all',
-    revokeDone: 'All email links were revoked (generation {n})',
+    revokeDone: 'All email links were revoked',
     siteMoved: 'The site name and the open-in-site address are set on the {link} page.',
     generalLink: 'General settings',
     coalesce: 'Coalescing window (seconds)',

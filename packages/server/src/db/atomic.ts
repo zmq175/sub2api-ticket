@@ -5,7 +5,9 @@ import type { Db, Dialect } from './schema'
 /**
  * Execute a batch of compiled queries atomically; returns the number of rows each statement
  * changed (0 when the driver reports none), so guarded writes can check that they landed.
- * D1 has no interactive transactions, so it uses `binding.batch` (implicit transaction);
+ * The counts are meaningful only for INSERT / UPDATE / DELETE without RETURNING: for a SELECT or
+ * a statement with RETURNING the drivers report nothing usable (or something that differs between
+ * dialects), so never read a count for those. D1 has no interactive transactions, so it uses `binding.batch` (implicit transaction);
  * sqlite/postgres wrap the queries in a single transaction.
  */
 export async function atomic(

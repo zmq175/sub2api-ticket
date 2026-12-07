@@ -75,8 +75,8 @@ pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
 ## Release 部署包
 
 每个 GitHub release（v0.1.0 起）都附带 `sub2api-ticket-workers-vX.Y.Z.tar.gz`：其中有构建好的 Worker、
-前端、D1 迁移、Cloudflare 备份脚本和一份 `wrangler.jsonc`。只需要 `wrangler`（`npm install -g wrangler`，
-然后 `wrangler login`）。
+前端、D1 迁移、Cloudflare 备份与恢复脚本及其调用的 `sub2api-ticket` 命令行（`cli/`），以及一份
+`wrangler.jsonc`。部署只需要 `wrangler`（`npm install -g wrangler`，然后 `wrangler login`）。
 
 1. **创建数据库和 bucket**（部署包的配置里没有 `database_id`，wrangler 按名称 `sub2api-ticket` 查找数据库）：
 
@@ -102,7 +102,9 @@ pnpm exec wrangler r2 bucket create sub2api-ticket-attachments
    wrangler d1 migrations apply DB --remote && wrangler deploy
    ```
 
-备份脚本在 `scripts/cloudflare/` 里。在部署包目录中运行时请设置 `WRANGLER_CONFIG=wrangler.jsonc`，见
+备份与恢复脚本在 `scripts/cloudflare/` 里，使用部署包自带的命令行：先在部署包目录里执行一次
+`npm install --omit=dev --prefix cli`（需要 Node.js 22 或更新版本），然后在该目录中设置
+`WRANGLER_CONFIG=wrangler.jsonc` 运行脚本，不需要仓库源码。见
 [备份与恢复](../backup-restore.md#在-release-部署包里使用)。
 
 ## 部署之后

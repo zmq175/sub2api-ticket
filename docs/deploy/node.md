@@ -107,7 +107,7 @@ server {
     server_name tickets.example.com;
     # ssl_certificate / ssl_certificate_key ...
 
-    # At least "Attachment settings → Max size per image (MB)" (default 10 MB, at most 25 MB).
+    # At least "Attachments → Max size per image (MB)" (default 10 MB, at most 25 MB).
     client_max_body_size 26m;
 
     location / {

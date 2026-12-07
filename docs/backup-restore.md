@@ -176,7 +176,8 @@ On Workers Paid each step uses far less than the 30-second default; you do not n
 **Restoring is done with the command line only**; the app has no restore button. The command is
 `sub2api-ticket` (in the Docker image it is on the `PATH`; from a source checkout it is
 `node packages/server/dist/cli.js` after `pnpm --filter @sub2api-ticket/server build`, run as the
-service user as shown under [Node](#node)).
+service user as shown under [Node](#node); in the Cloudflare release bundle it is
+`node cli/dist/cli.js`, see [below](#in-the-release-bundle)).
 
 What a restore does:
 
@@ -191,6 +192,10 @@ What a restore does:
    on the way; a backup from a newer version is refused (upgrade the app first).
 4. Puts the attachment files into the configured storage, if the archive has them.
 5. Prints a one-line JSON report.
+
+The restored data gets a new email-link generation (the same rule as **Revoke all email links**):
+every email link, link session and image URL handed out before the restore stops working, also
+those issued after the backup was made. New mail carries new links.
 
 Rows whose parent was missing (a backup taken while users kept working) are dropped or have the
 reference cleared; the report counts them per table.
@@ -210,9 +215,12 @@ The container runs as user `node` (uid 1000), so the archive must be readable by
 ```sh
 docker compose stop app
 docker compose run --rm -v "$PWD/backups:/restore:ro" app \
-  sub2api-ticket restore /restore/sub2api-ticket-backup-20261208-030012-0193a4c2.tar.gz
-docker compose start app
+  sub2api-ticket restore /restore/sub2api-ticket-backup-20261208-030012-0193a4c2.tar.gz \
+  && docker compose start app
 ```
+
+The app starts again only if the restore exits 0. Otherwise read the error and the
+[exit code](#exit-codes), fix the cause and run the restore again before starting the app.
 
 `docker compose run` uses the same environment as the app (`.env`: `APP_SECRET`, the database and
 storage settings). With the PostgreSQL setup add `-f docker-compose.postgres.yml` to every command.
@@ -227,13 +235,18 @@ sudo systemctl stop sub2api-ticket
 # The CLI runs as the service user, so the archive must be readable by it.
 sudo install -o sub2api-ticket -g sub2api-ticket -m 600 \
   sub2api-ticket-backup-….tar.gz /var/lib/sub2api-ticket/restore.tar.gz
+# The rest runs only if the restore exits 0.
 sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
   -p EnvironmentFile=/etc/sub2api-ticket/env \
   -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
-  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz
-sudo rm /var/lib/sub2api-ticket/restore.tar.gz
-sudo systemctl start sub2api-ticket
+  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz \
+  && sudo rm /var/lib/sub2api-ticket/restore.tar.gz \
+  && sudo systemctl start sub2api-ticket
 ```
+
+**Check the exit code before you start the service.** With the `&&` chain above a failed restore
+stops there: the archive copy stays and the service stays stopped. Read the error and the
+[exit code](#exit-codes), fix the cause and run the restore again.
 
 The CLI must run as the service user with the service's environment: the environment file is
 readable only by root, and the database and attachment directory under `/var/lib/sub2api-ticket`
@@ -260,7 +273,7 @@ sub2api-ticket --version | --help
 | `--drop-secrets` | Restore without the sealed secrets ([below](#app_secret-and---drop-secrets)). |
 | `--skip-attachments` | Restore the rows but not the attachment files. |
 | `--check` | Only validate the archive (including the `APP_SECRET` check); touches no database. |
-| `--to-d1-sql <out.sql>` | Write a SQL file for D1 instead of writing a database (used by `restore.sh`). |
+| `--to-d1-sql <out.sql>` | Write a SQL file for D1 instead of writing a database (used by `restore.sh`). The SQL assumes a D1 already migrated to this version's latest schema; `restore.sh` migrates it first. With `STORAGE_DRIVER` set it also uploads the attachments. |
 | `--tmp-dir <dir>` | Where the temporary staging database goes (default: the system temp directory). |
 
 ### Environment per command
@@ -289,36 +302,44 @@ only those the command needs; `SUB2API_BASE_URL` and `PUBLIC_URL` are never requ
 | 0 | `OK` | Success. |
 | 1 | `USAGE` | Wrong arguments, a missing or invalid variable, or an unexpected error. |
 | 2 | `TARGET_NOT_EMPTY` | The target already has users or tickets; add `--force` to replace them. |
-| 3 | `BACKUP_INCOMPATIBLE` / `BACKUP_CORRUPT` | The backup is from a newer version, not a backup of this app, truncated, damaged or repacked. Nothing was written. |
+| 3 | `BACKUP_INCOMPATIBLE` / `BACKUP_CORRUPT` | The backup is from a newer version, not a backup of this app, truncated, damaged or repacked. Normally nothing was written. **Exception:** the file changed while the attachments were being restored (every pass checks the archive again); then the database may already be restored. |
 | 4 | `SECRET_MISMATCH` | `APP_SECRET` differs from the backup's, or the backup has no check value; use the original `APP_SECRET` or add `--drop-secrets`. Nothing was written. |
-| 5 | `STORAGE_FAILED` | Writing or reading attachment files failed. |
+| 5 | `STORAGE_FAILED` | The attachment storage failed. Two cases, the error message says which: **the storage check failed** before any data was written (fix the storage settings and run it again); or **the database was restored and writing the attachment files failed** afterwards: fix the storage and run the same restore again **with `--force`**, since the target is no longer empty. |
 
 ### Output
 
 Progress goes to stderr. stdout is a single JSON line:
 
 ```json
-{"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,
+{"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,"targetMigration":"0006_backup.sql",
  "tables":{"tickets":{"rows":1520,"dropped":0,"nulled":0},"…":{}},
  "attachments":{"restored":310,"missing":0},"secrets":"kept"}
 ```
 
-`dropped` and `nulled` count rows whose parent was missing; `secrets` is `kept` or `dropped`.
+`schemaVersion` is the backup's schema; `targetMigration` is the newest migration of this command
+line, the schema the restored data is in (`restore.sh` compares it with D1's). `dropped` and
+`nulled` count rows whose parent was missing; `secrets` is `kept` or `dropped`.
 
 ## Cloudflare: backup and restore scripts
 
 Both scripts run on your own computer, use `wrangler` (logged in with `wrangler login`, or with
-`CLOUDFLARE_API_TOKEN` set) and the command line above. Run them from a checkout of **the same
-version** as the deployed Worker, after `pnpm install` and
-`pnpm --filter @sub2api-ticket/server build`.
+`CLOUDFLARE_API_TOKEN` set) and the command line above. Run them from one of:
+
+- **the root of a source checkout** of **the same version** as the deployed Worker, after
+  `pnpm install` and `pnpm --filter @sub2api-ticket/server build`;
+- **the unpacked release bundle** of that version, with `WRANGLER_CONFIG=wrangler.jsonc`
+  ([below](#in-the-release-bundle)).
+
+The default paths in the table are relative to the **current directory**, so run the scripts from
+that directory (for example `scripts/cloudflare/backup.sh …`), not from `scripts/cloudflare/`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `APP_SECRET` | – (required) | The Worker's `APP_SECRET`. |
 | `D1_DATABASE` | `DB` | The D1 database (binding name or database name). |
 | `WRANGLER_CONFIG` | `packages/server/wrangler.jsonc` | The wrangler config of your deployment: `wrangler.jsonc` for the Deploy button (repository root) and inside the release bundle. |
-| `D1_TARGET` | `--remote` | `--remote`, or `--local` for a local D1 (tests, drills). |
-| `SUB2API_TICKET_CLI` | `node packages/server/dist/cli.js` | How to run the command line. |
+| `D1_TARGET` | `--remote` | `--remote`, or `--local` for a local D1 (tests, drills; see the [restore drill](#restore-drill)). |
+| `SUB2API_TICKET_CLI` | the bundle's `cli/dist/cli.js`, else `node packages/server/dist/cli.js` | How to run the command line. It is split on spaces, so it cannot be a path that contains spaces. |
 | `STORAGE_DRIVER=s3` and `S3_*` | – | Only for attachments: R2 through its S3 API. `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_BUCKET=sub2api-ticket-attachments`, `S3_REGION=auto`, and the keys of an R2 API token with Object Read & Write on that bucket. |
 
 ### backup.sh
@@ -328,9 +349,12 @@ APP_SECRET=… scripts/cloudflare/backup.sh ./sub2api-ticket-backup.tar.gz [--wi
 ```
 
 It runs `wrangler d1 export` and turns the SQL into a regular backup
-(`sub2api-ticket backup --from-d1-export`). The export blocks other requests to the database while
-it runs, so run it off-peak. It is not subject to Worker limits, which makes it the way to back up
-on the Free plan.
+(`sub2api-ticket backup --from-d1-export`). **While `d1 export` runs, D1 blocks other requests to
+the database**, so run it off-peak. It is not subject to Worker limits, which makes it the way to
+back up on the Free plan.
+
+If the export comes back empty (for example when you answer "no" to wrangler's confirmation
+prompt), it exits 1 and writes no backup.
 
 ### restore.sh
 
@@ -338,37 +362,65 @@ on the Free plan.
 APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz [--force] [--drop-secrets]
 ```
 
-It works in this order:
+**The checkout or bundle must be the version of the deployed Worker.** Step 3 migrates D1 forward
+to the command line's schema, so a newer checkout would migrate the live database ahead of the
+Worker, and an older one is refused.
 
-1. applies the D1 migrations (`wrangler d1 migrations apply`);
-2. checks that the database is at the same schema as the command line, and stops otherwise:
-   **deploy the same version first**;
-3. refuses a database with users or tickets unless `--force` (exit 2);
-4. with `--remote`, **records a D1 Time Travel bookmark first** (`wrangler d1 time-travel info`),
-   prints it and saves it to `restore-bookmark-<time>.txt`;
-5. converts the backup to SQL (`--to-d1-sql`) and runs it with `wrangler d1 execute --file`.
+It works in this order; nothing in D1 changes before step 3:
 
-**There is no automatic rollback.** If the import fails part-way, the database can be left half
-imported. The script then exits non-zero and prints the command that returns the database to the
-moment before the import:
+0. `restore --check`: the whole backup and the `APP_SECRET` check (exit 3: damaged or too new;
+   exit 4: another `APP_SECRET`).
+1. **Read-only:** the D1 schema must not be ahead of the command line (a newer migration, or the
+   same number under another name): otherwise exit 1, use the command line of the deployed
+   version. A D1 without migrations is new.
+2. **Read-only:** the database must be empty (no users or tickets; missing tables count as empty).
+   A non-empty one without `--force`: exit 2.
+3. `wrangler d1 migrations apply`, then the newest migration must be exactly the command line's:
+   otherwise exit 1 (deploy the same version first).
+4. With `--remote` only: **records a D1 Time Travel bookmark** (`wrangler d1 time-travel info`),
+   prints it and saves it in the **current directory** as
+   `restore-bookmark-<UTC yyyymmdd-HHMMSS>.txt`: the bookmark on the first line, then two comment
+   lines (`#`) naming the backup and the rollback command. `--local` has no Time Travel: skipped
+   with a notice.
+5. Converts the backup to SQL (`restore --to-d1-sql`; with `STORAGE_DRIVER` set this also uploads
+   the attachments to R2) and runs it with `wrangler d1 execute --file`.
+6. **Checks that the import landed:** at least as many users and tickets as the backup has (more
+   is fine: a live Worker can get a sign-in right after the import), and the `links` row in D1
+   carries the nonce of this import's SQL. wrangler exits 0 when its "Ok to proceed?" prompt is
+   declined, so this is how a declined import is detected.
+
+Exit codes: 0 restored; 2 not empty (step 2); 3, 4 or 5 from the command line in step 0 or 5, with
+D1 unchanged; 1 for everything else, including a failed or undetected import (step 5 or 6).
+
+**There is no automatic rollback.** If the import fails part-way, or step 6 finds it did not land,
+the database can be left half imported. The script then exits 1 and prints the command that
+returns the database to the bookmark of step 4, with your database and config filled in:
 
 ```sh
-wrangler d1 time-travel restore sub2api-ticket --bookmark=<bookmark>
+wrangler d1 time-travel restore DB --bookmark=<bookmark> --config packages/server/wrangler.jsonc
 ```
 
-(the script prints it with your database). Check the situation, then run it yourself; the script
-never runs it for you. If you import a SQL
-file by hand instead, record the bookmark yourself first with
-`wrangler d1 time-travel info sub2api-ticket`. `--local` has no Time Travel: step 4 is skipped with a notice.
+Check the situation, then run it yourself; **the script never runs it for you**. A Time Travel
+rollback only returns D1: **attachment files that step 5 uploaded to R2 stay** (it is harmless:
+they are the backup's own files under their own keys). If you import a SQL file by hand instead,
+record the bookmark yourself first with `wrangler d1 time-travel info sub2api-ticket`.
 
 ### In the release bundle
 
 The Workers bundle attached to each GitHub release (see [Cloudflare](deploy/cloudflare.md#release-bundle))
-contains `scripts/cloudflare/`. Inside the unpacked bundle, set `WRANGLER_CONFIG=wrangler.jsonc`.
-The bundle has no command line, so point `SUB2API_TICKET_CLI` at one built from a checkout of the
-same version, for example
-`SUB2API_TICKET_CLI="node /path/to/sub2api-ticket/packages/server/dist/cli.js"`, and install
-`wrangler` (`npm install -g wrangler`).
+contains `scripts/cloudflare/backup.sh`, `restore.sh` and the command line they run, in `cli/`
+(`cli/dist/cli.js` with its migrations), of the same version as the bundle's Worker. No checkout
+is needed. In the unpacked bundle directory:
+
+```sh
+npm install --omit=dev --prefix cli     # once: the command line's packages (Node.js 22 or later)
+npm install -g wrangler                 # if you do not have it yet
+WRANGLER_CONFIG=wrangler.jsonc APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
+```
+
+The scripts use `cli/dist/cli.js` by default (they stop with the `npm install` command if its
+packages are missing); `SUB2API_TICKET_CLI` overrides it. `selftest-local.sh` needs a checkout and
+is not in the bundle.
 
 ## Moving between platforms
 
@@ -488,7 +540,41 @@ Rehearse a restore before you need one, and again after upgrades:
 - [ ] The scratch instance starts, `/healthz` is `ok`, and email settings still show "set".
 - [ ] With a different `APP_SECRET`: exit 4; with `--drop-secrets`: success and
   `"secrets":"dropped"`.
-- [ ] On Cloudflare, `restore.sh` with `D1_TARGET=--local` imports the backup into a local D1 (no
-  account involved).
+- [ ] On Cloudflare, rehearse `restore.sh` against a local D1 (no account involved), in one of two
+  ways:
+  - `scripts/cloudflare/selftest-local.sh` from a checkout (below);
+  - or your backup with `D1_TARGET=--local` and **a copy of the wrangler config in a directory of
+    its own**, with the migrations linked next to it. The local D1 lives next to the config
+    (`.wrangler/state`), so a plain `--local` with the default config writes into the same local
+    D1 that `wrangler dev` uses.
+
+    ```sh
+    mkdir drill
+    # in a checkout:
+    cp packages/server/wrangler.jsonc drill/ && ln -s "$PWD/packages/server/migrations" drill/migrations
+    # or in the release bundle:
+    cp wrangler.jsonc drill/ && ln -s "$PWD/migrations" drill/migrations
+
+    WRANGLER_CONFIG=drill/wrangler.jsonc D1_TARGET=--local APP_SECRET=… \
+      scripts/cloudflare/restore.sh <file>
+    rm -rf drill    # the local D1 holds the restored personal data
+    ```
 - [ ] Note how long it took and how big the archive was; delete the scratch data (it holds personal
   data).
+
+### selftest-local.sh
+
+`scripts/cloudflare/selftest-local.sh` tests `backup.sh` and `restore.sh` end to end against a
+throwaway local D1 (`D1_TARGET=--local`, a temporary wrangler state directory). It never contacts a
+Cloudflare account and leaves nothing behind. Run it from a checkout after `pnpm install` (it
+builds the command line itself; about two to three minutes):
+
+```sh
+bash scripts/cloudflare/selftest-local.sh
+```
+
+It builds a seed data set, backs it up, and checks: a restore with another `APP_SECRET` exits 4
+before D1 is touched; a restore into an empty D1 works; again without `--force` exits 2, with
+`--force` replaces; a declined import and a declined export are caught (exit 1); the D1 backup
+restores into SQLite with the same data as the seed; and the schema refusals (D1 ahead of the
+command line, or behind it with data) leave D1 unchanged. CI runs it as well.

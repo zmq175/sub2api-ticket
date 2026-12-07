@@ -39,7 +39,7 @@ First release.
   settings for delivery records, audit logs and attachments of closed tickets.
 - **Releases**: multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR
   (`ghcr.io/zmq175/sub2api-ticket`) and a standalone Cloudflare Workers bundle attached to each
-  GitHub release.
+  GitHub release, with the backup / restore scripts and the command line they run.
 
 [Unreleased]: https://github.com/zmq175/sub2api-ticket/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/zmq175/sub2api-ticket/releases/tag/v0.1.0

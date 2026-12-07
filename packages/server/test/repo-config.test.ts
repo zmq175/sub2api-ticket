@@ -1,6 +1,17 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test } from 'vitest'
 import { parse } from 'yaml'
 
 // Repository-level release guarantees: GHCR is pushed only from tag builds of release.yml,
@@ -209,6 +220,90 @@ describe('Workers bundle', () => {
     )?.run
     expect(run).toMatch(/tar -xzf/)
     expect(run).toMatch(/deploy --dry-run/)
+  })
+
+  test('ci.yml workers job installs and runs the bundled command line (ruling T11-2)', () => {
+    const run = (ci.jobs.workers?.steps ?? []).find((s) =>
+      s.run?.includes('scripts/build-workers-bundle.sh'),
+    )?.run
+    expect(run).toContain('npm install --omit=dev --prefix cli')
+    expect(run).toMatch(/node cli\/dist\/cli\.js --version/)
+  })
+
+  test('release.yml checks that the bundle carries the scripts and the command line', () => {
+    const run = (workflow('release.yml').jobs['workers-bundle']?.steps ?? []).find((s) =>
+      s.run?.includes('scripts/build-workers-bundle.sh'),
+    )?.run
+    for (const f of ['scripts/cloudflare/restore.sh', 'cli/dist/cli.js', 'cli/package.json']) {
+      expect(run).toContain(f)
+    }
+  })
+
+  // The scripts laid out as in the unpacked bundle (scripts/cloudflare next to cli/), with a stub
+  // command line that records its arguments and a stub wrangler that must not be reached.
+  describe.each(['backup.sh', 'restore.sh'])('%s in the bundle layout', (script) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bundle-layout-'))
+    afterAll(() => rmSync(dir, { recursive: true, force: true }))
+    const bundle = join(dir, 'bundle')
+    mkdirSync(join(bundle, 'scripts', 'cloudflare'), { recursive: true })
+    copyFileSync(
+      join(root, 'scripts', 'cloudflare', script),
+      join(bundle, 'scripts', 'cloudflare', script),
+    )
+    mkdirSync(join(bundle, 'cli', 'dist'), { recursive: true })
+    const calls = join(dir, 'calls')
+    // Records its arguments, then fails like a damaged backup (exit 3) so the script stops there.
+    writeFileSync(
+      join(bundle, 'cli', 'dist', 'cli.js'),
+      `require('node:fs').appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n'); process.exit(3)\n`,
+    )
+    mkdirSync(join(dir, 'bin'))
+    writeFileSync(join(dir, 'bin', 'wrangler'), '#!/bin/sh\nexit 99\n', { mode: 0o755 })
+    const archive = join(dir, 'backup.tar.gz')
+    writeFileSync(archive, '')
+    const run = (env: Record<string, string> = {}) => {
+      rmSync(calls, { force: true })
+      const r = spawnSync('bash', [join(bundle, 'scripts', 'cloudflare', script), archive], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+          APP_SECRET: 'bundle-layout-secret-bundle-layout-secret',
+          ...env,
+        },
+      })
+      const recorded = existsSync(calls) ? readFileSync(calls, 'utf8') : ''
+      return { code: r.status, stderr: r.stderr, calls: recorded }
+    }
+
+    test('without cli/node_modules: exit 1 and the npm install command, nothing run', () => {
+      rmSync(join(bundle, 'cli', 'node_modules'), { recursive: true, force: true })
+      const r = run()
+      expect(r.code).toBe(1)
+      expect(r.stderr).toContain('npm install --omit=dev --prefix')
+      expect(r.calls).toBe('')
+    })
+
+    test('runs cli/dist/cli.js once its packages are installed', () => {
+      mkdirSync(join(bundle, 'cli', 'node_modules'), { recursive: true })
+      const r = run()
+      // restore.sh starts with `restore --check`; backup.sh only reaches the command line after
+      // the export, which the stub wrangler fails (exit 99) before.
+      if (script === 'restore.sh') {
+        expect(r.code).toBe(3)
+        expect(r.calls).toBe(`restore ${archive} --check\n`)
+      } else {
+        expect(r.code).toBe(99)
+        expect(r.calls).toBe('')
+      }
+    })
+
+    test('SUB2API_TICKET_CLI overrides the bundled command line', () => {
+      mkdirSync(join(bundle, 'cli', 'node_modules'), { recursive: true })
+      const r = run({ SUB2API_TICKET_CLI: 'false' })
+      expect(r.calls).toBe('')
+      expect(r.code).toBe(script === 'restore.sh' ? 1 : 99)
+    })
   })
 
   test('ci.yml workers job dry-runs the root (Deploy button) config from the repository root', () => {

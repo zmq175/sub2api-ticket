@@ -1,3 +1,4 @@
+import { OUTBOX_STATUSES } from '@sub2api-ticket/shared'
 import { CompiledQuery } from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { purgeOrphanAttachments } from '../src/domain/attachments'
@@ -610,5 +611,14 @@ describe('retention query plans (sqlite)', () => {
     expect(plans.attachments).toContain(
       'SEARCH attachments USING INDEX attachments_unpurged_created_idx (created_at<?)',
     )
+  })
+})
+
+describe('outbox statuses (retention coupling)', () => {
+  // retentionDeletes keeps outbox rows with `status NOT IN ('pending', 'sending')` and deletes the
+  // rest. A new status would be deleted by retention without anyone deciding so: if this fails,
+  // decide whether retention may delete rows in the new status and update retentionDeletes.
+  test('OUTBOX_STATUSES is exactly pending, sending, sent, failed', () => {
+    expect([...OUTBOX_STATUSES]).toEqual(['pending', 'sending', 'sent', 'failed'])
   })
 })

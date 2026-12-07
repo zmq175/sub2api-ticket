@@ -75,7 +75,8 @@ For maintainers. Versions follow semantic versioning; tags are `vX.Y.Z` or `vX.Y
 - **verify**: the tag equals `APP_VERSION`, the CHANGELOG heading has a date (it stops on
   "Unreleased"), and lint, typecheck and tests pass;
 - **workers-bundle**: builds the web app and `sub2api-ticket-workers-vX.Y.Z.tar.gz`
-  (`scripts/build-workers-bundle.sh`);
+  (`scripts/build-workers-bundle.sh`: the Worker, the web app, the migrations, the Cloudflare
+  scripts and the command line they run, in `cli/`);
 - **image**: builds `linux/amd64` and `linux/arm64` and pushes `ghcr.io/zmq175/sub2api-ticket` with
   the tags `X.Y.Z`, `X.Y` and `latest` (from 1.0 also `X`; a pre-release only gets `X.Y.Z-rc.N`),
   with provenance and an SBOM;
@@ -157,7 +158,8 @@ One-time settings the repository owner does on GitHub (not done by any workflow)
 
 - **verify**：tag 与 `APP_VERSION` 一致，CHANGELOG 标题带日期（还是"Unreleased"时会停止），lint、类型检查和
   测试通过；
-- **workers-bundle**：构建前端和 `sub2api-ticket-workers-vX.Y.Z.tar.gz`（`scripts/build-workers-bundle.sh`）；
+- **workers-bundle**：构建前端和 `sub2api-ticket-workers-vX.Y.Z.tar.gz`（`scripts/build-workers-bundle.sh`：
+  Worker、前端、迁移、Cloudflare 脚本以及脚本调用的命令行，放在 `cli/` 下）；
 - **image**：构建 `linux/amd64` 和 `linux/arm64`，推送 `ghcr.io/zmq175/sub2api-ticket`，标签为 `X.Y.Z`、`X.Y`
   和 `latest`（1.0 起还有 `X`；预发布版只有 `X.Y.Z-rc.N`），附带 provenance 和 SBOM；
 - **release**：生成 `SHA256SUMS`，创建 GitHub release，正文取自 CHANGELOG 的这一节，附上部署包和校验和

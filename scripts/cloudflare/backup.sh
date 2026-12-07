@@ -10,8 +10,10 @@
 #   D1_DATABASE         the D1 database, binding or database name (default: DB)
 #   WRANGLER_CONFIG     the deployment's wrangler config (default: packages/server/wrangler.jsonc)
 #   D1_TARGET           --remote (default) or --local
-#   SUB2API_TICKET_CLI  how to run the command line (default: node packages/server/dist/cli.js;
-#                       split on spaces)
+#   SUB2API_TICKET_CLI  how to run the command line, split on spaces (so no path with spaces).
+#                       Default: in the release bundle its cli/dist/cli.js (after
+#                       `npm install --omit=dev --prefix cli`), otherwise
+#                       node packages/server/dist/cli.js (a checkout, after the server build)
 #   STORAGE_DRIVER=s3 and S3_*  needed with --with-attachments: R2 through its S3 API
 # Relative paths are relative to the current directory (defaults: the repository root).
 #
@@ -48,10 +50,23 @@ case "$target" in
   --remote | --local) ;;
   *) echo "error: D1_TARGET must be --remote or --local, not '$target'" >&2; exit 1 ;;
 esac
-read -r -a cli <<<"${SUB2API_TICKET_CLI:-node packages/server/dist/cli.js}"
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The release bundle has its command line in cli/, two levels above this script.
+bundled=$(cd "$here/../.." && pwd)/cli
+if [ -n "${SUB2API_TICKET_CLI:-}" ]; then
+  read -r -a cli <<<"$SUB2API_TICKET_CLI"
+elif [ -f "$bundled/dist/cli.js" ]; then
+  if [ ! -d "$bundled/node_modules" ]; then
+    echo "error: install the bundled command line's packages first: npm install --omit=dev --prefix $(printf %q "$bundled")" >&2
+    exit 1
+  fi
+  cli=(node "$bundled/dist/cli.js")
+else
+  cli=(node packages/server/dist/cli.js)
+fi
 
 # The checkout's pinned wrangler when there is one, otherwise wrangler on PATH.
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [ -x "$here/../../packages/server/node_modules/.bin/wrangler" ]; then
   wrangler=("$here/../../packages/server/node_modules/.bin/wrangler")
 elif command -v wrangler >/dev/null 2>&1; then

@@ -19,8 +19,8 @@
 
 ## 嵌入是怎么工作的
 
-- sub2api 在 iframe 里显示这个页面，并在 URL 上附带用户的登录令牌和几个显示参数（`token`、`user_id`、
-  `theme`、`lang`、`ui_mode=embedded`）。
+- sub2api 在 iframe 里显示这个页面，并在 URL 上附带用户的登录令牌、用户 ID、sub2api 页面的地址和几个
+  显示参数（`token`、`user_id`、`src_url`、`src_host`、`theme`、`lang`、`ui_mode=embedded`）。
 - 应用会立即把令牌和用户 ID（`token`、`user_id`，以及 sub2api 的 `src_url` / `src_host`）从地址栏去掉；
   `theme`、`lang` 和 `ui_mode` 保留。应用把令牌交给自己的服务端，由服务端用 `SUB2API_BASE_URL/api/v1/user/profile`
   校验。令牌不会被保存，也不会写进日志。用户得到一个保存在当前标签页里的 12 小时会话（不用 Cookie，所以
