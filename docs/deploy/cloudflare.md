@@ -82,8 +82,9 @@ the Deploy button; `packages/server/wrangler.jsonc` is the one for manual deploy
 ## Release bundle
 
 Each GitHub release (from v0.1.0) has `sub2api-ticket-workers-vX.Y.Z.tar.gz`: the Worker already
-built, the web app, the D1 migrations, the Cloudflare backup scripts and a `wrangler.jsonc`. You
-only need `wrangler` (`npm install -g wrangler`, then `wrangler login`).
+built, the web app, the D1 migrations, the Cloudflare backup and restore scripts with the
+`sub2api-ticket` command line they run (`cli/`), and a `wrangler.jsonc`. To deploy you only need
+`wrangler` (`npm install -g wrangler`, then `wrangler login`).
 
 1. **Create the database and the bucket** (the bundle's config has no `database_id`; wrangler finds
    the database by its name, `sub2api-ticket`):
@@ -110,8 +111,9 @@ only need `wrangler` (`npm install -g wrangler`, then `wrangler login`).
    wrangler d1 migrations apply DB --remote && wrangler deploy
    ```
 
-The backup scripts are in `scripts/cloudflare/`. Inside the bundle run them with
-`WRANGLER_CONFIG=wrangler.jsonc`; see
+The backup and restore scripts are in `scripts/cloudflare/` and use the bundled command line: run
+`npm install --omit=dev --prefix cli` once in the bundle directory (Node.js 22 or later), then run
+the scripts there with `WRANGLER_CONFIG=wrangler.jsonc`; no repository checkout is needed. See
 [backup and restore](../backup-restore.md#in-the-release-bundle).
 
 ## After deploying
@@ -140,8 +142,8 @@ What else to know:
   465 or 587) and Resend need no binding.
 - **Logs**: the config turns off invocation logs and redacts query strings, because users arrive
   with their sub2api token in the address. Keep it that way.
-- **Memory**: a Worker has 128 MB and each upload is processed in memory: keep **Attachment
-  settings → Max size per image (MB)** at 10 or less.
+- **Memory**: a Worker has 128 MB and each upload is processed in memory: keep
+  **Attachments → Max size per image (MB)** at 10 or less.
 
 ## Free and Paid plans
 

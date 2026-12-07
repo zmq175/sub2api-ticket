@@ -140,6 +140,9 @@ jobs:
           cd "$RUNNER_TEMP/unpacked/sub2api-ticket-workers-ci"
           for f in worker/index.js web/index.html migrations/0001_init.sql; do test -f "$f"; done
           "$wrangler" deploy --dry-run --outdir "$RUNNER_TEMP/unpacked-build"
+          # The bundled command line that backup.sh / restore.sh run, installed as the docs say.
+          npm install --omit=dev --prefix cli --no-audit --no-fund
+          test "$(node cli/dist/cli.js --version)" = "$(node -p "require('./cli/package.json').version")"
   e2e:
     runs-on: ubuntu-latest
     steps:

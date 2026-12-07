@@ -109,13 +109,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sub2api-ticket/web build
-      # A release bundle must carry the Cloudflare backup / restore scripts.
+      # A release bundle must carry the Cloudflare backup / restore scripts and the command line
+      # they run (cli/dist/cli.js; the build script builds it).
       - name: Build the Workers bundle
         env:
           TAG: ${{ github.ref_name }}
         run: |
           test -d scripts/cloudflare || { echo "::error::scripts/cloudflare is missing"; exit 1; }
           bash scripts/build-workers-bundle.sh "dist/sub2api-ticket-workers-$TAG.tar.gz"
+          listing=$(tar -tzf "dist/sub2api-ticket-workers-$TAG.tar.gz")
+          for f in scripts/cloudflare/restore.sh cli/dist/cli.js cli/package.json cli/migrations/sqlite/0001_init.sql; do
+            grep -qx "sub2api-ticket-workers-$TAG/$f" <<<"$listing" || { echo "::error::the bundle has no $f"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: workers-bundle
