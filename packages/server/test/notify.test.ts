@@ -311,7 +311,7 @@ describe.each(dialectsUnderTest())('notification events (%s)', (d) => {
     await expect(
       patchTicket(
         c.deps,
-        agentRow,
+        { user: agentRow, role: 'agent' },
         t2.number,
         { assigneeId: c.agent2.userId, status: 'resolved' },
         {

@@ -94,12 +94,20 @@ export const CategoryBody = z.object({
 
 export const MAX_PAGE_SIZE = 50
 
+const msTimestamp = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+
 export const QueueQuery = z.object({
-  view: z.enum(['unassigned', 'mine', 'waiting', 'all']).default('all'),
+  view: z.enum(['unassigned', 'mine', 'waiting', 'sla_risk', 'all']).default('all'),
   status: statusSchema.optional(),
   priority: prioritySchema.optional(),
   categoryId: z.string().optional(),
   assigneeId: z.string().optional(),
+  /** Tag name, case-insensitive; blank means no tag filter. */
+  tag: z.string().max(100).optional(),
+  /** Creation time range in epoch ms, both ends inclusive. */
+  createdFrom: msTimestamp.optional(),
+  createdTo: msTimestamp.optional(),
+  /** `#123` / digits: ticket number; otherwise subject, requester email and message bodies. */
   q: z.string().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   // D1 allows at most 100 bound parameters per statement; keep pages small enough for batch lookups.

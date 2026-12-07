@@ -6,12 +6,13 @@ import type {
   Priority,
   QueueQuery as QueueQuerySchema,
   ReplyBody as ReplyBodySchema,
+  RequesterSummary,
   Role,
   TicketEventPayload,
   TicketSlaDto,
   TicketStatus,
 } from '@sub2api-ticket/shared'
-import { INT4_MAX } from '@sub2api-ticket/shared'
+import { INT4_MAX, SLA_RISK_WINDOW_MS } from '@sub2api-ticket/shared'
 import { type CompiledQuery, type Selectable, sql } from 'kysely'
 import type { z } from 'zod'
 import { atomic } from '../db/atomic'
@@ -36,6 +37,8 @@ import {
 import { getSlaContext } from './sla-settings'
 import { type TicketEvent, transition } from './state-machine'
 import { getUserById, resolveRole, type UserRow } from './users'
+import { assertVisible, visibleTo } from './visibility'
+import { getWorkspaceSettings } from './workspace-settings'
 
 type CreateTicketBody = z.infer<typeof CreateTicketBodySchema>
 type ReplyBody = z.infer<typeof ReplyBodySchema>
@@ -52,7 +55,8 @@ export interface TicketDto {
   categoryId: string
   priority: Priority
   status: TicketStatus
-  requester: { id: string; email: string; username: string }
+  /** Staff views add `sub2apiUserId`, `ticketCount` and `openCount` (a `RequesterSummary`). */
+  requester: { id: string; email: string; username: string } & Partial<RequesterSummary>
   assignee: { id: string; username: string } | null
   context: Record<string, unknown> | null
   createdAt: number
@@ -63,6 +67,8 @@ export interface TicketDto {
   closedAt: number | null
   /** Staff views only; omitted for requesters. */
   sla?: TicketSlaDto
+  /** Staff views only; omitted for requesters. Sorted case-insensitively. */
+  tags?: string[]
 }
 
 export interface MessageDto {
@@ -122,23 +128,93 @@ function toSlaDto(r: TicketRow, now: number): TicketSlaDto {
   }
 }
 
+/** Tag names per ticket id, one (chunked) query; names sorted case-insensitively. */
+async function tagsByTicket(db: Db, ticketIds: string[]): Promise<Map<string, string[]>> {
+  const parts = await Promise.all(
+    chunks([...new Set(ticketIds)]).map((part) =>
+      db
+        .selectFrom('ticketTags')
+        .innerJoin('tags', 'tags.id', 'ticketTags.tagId')
+        .select(['ticketTags.ticketId as ticketId', 'tags.name as name'])
+        .where('ticketTags.ticketId', 'in', part)
+        .orderBy('tags.nameLower')
+        .execute(),
+    ),
+  )
+  const out = new Map<string, string[]>()
+  for (const r of parts.flat()) {
+    const list = out.get(r.ticketId)
+    if (list) list.push(r.name)
+    else out.set(r.ticketId, [r.name])
+  }
+  return out
+}
+
+/** Ticket totals per requester: all tickets, and those not closed. One (chunked) query. */
+async function requesterCounts(
+  db: Db,
+  requesterIds: string[],
+): Promise<Map<string, { ticketCount: number; openCount: number }>> {
+  const parts = await Promise.all(
+    chunks([...new Set(requesterIds)]).map((part) =>
+      db
+        .selectFrom('tickets')
+        .select([
+          'requesterId',
+          sql<number>`count(*)`.as('total'),
+          sql<number>`coalesce(sum(case when status != 'closed' then 1 else 0 end), 0)`.as('open'),
+        ])
+        .where('requesterId', 'in', part)
+        .groupBy('requesterId')
+        .execute(),
+    ),
+  )
+  return new Map(
+    parts
+      .flat()
+      .map((r) => [r.requesterId, { ticketCount: Number(r.total), openCount: Number(r.open) }]),
+  )
+}
+
 /**
- * Builds DTOs for a batch of rows with one (chunked) user lookup. `slaAt` (staff views only)
- * adds the SLA block, its state evaluated at that time.
+ * Builds DTOs for a batch of rows with one (chunked) user lookup. `staffAt` (staff views only)
+ * adds the SLA block (state evaluated at that time), tags and the requester summary: two more
+ * (chunked) queries for the whole batch.
  */
 export async function toTicketDtos(
   db: Db,
   rows: TicketRow[],
-  opts: { slaAt?: number } = {},
+  opts: { staffAt?: number } = {},
 ): Promise<TicketDto[]> {
-  const users = await usersByIds(
-    db,
-    rows.flatMap((r) => (r.assigneeId ? [r.requesterId, r.assigneeId] : [r.requesterId])),
-  )
+  const staff = opts.staffAt !== undefined
+  const [users, tags, counts] = await Promise.all([
+    usersByIds(
+      db,
+      rows.flatMap((r) => (r.assigneeId ? [r.requesterId, r.assigneeId] : [r.requesterId])),
+    ),
+    staff
+      ? tagsByTicket(
+          db,
+          rows.map((r) => r.id),
+        )
+      : null,
+    staff
+      ? requesterCounts(
+          db,
+          rows.map((r) => r.requesterId),
+        )
+      : null,
+  ])
   const byId = new Map(users.map((u) => [u.id, u]))
   return rows.map((r) => {
     const req = byId.get(r.requesterId)
     const asg = r.assigneeId ? byId.get(r.assigneeId) : undefined
+    const summary = counts
+      ? {
+          sub2apiUserId: Number(req?.sub2apiUserId ?? 0),
+          ...(counts.get(r.requesterId) ?? { ticketCount: 0, openCount: 0 }),
+        }
+      : {}
     return {
       id: r.id,
       number: Number(r.number),
@@ -151,6 +227,7 @@ export async function toTicketDtos(
         id: r.requesterId,
         email: req?.email ?? '',
         username: req?.username ?? '',
+        ...summary,
       },
       assignee: asg ? { id: asg.id, username: asg.username } : null,
       context: parseJson<Record<string, unknown>>(r.contextJson),
@@ -160,13 +237,15 @@ export async function toTicketDtos(
       firstResponseAt: num(r.firstResponseAt),
       resolvedAt: num(r.resolvedAt),
       closedAt: num(r.closedAt),
-      ...(opts.slaAt === undefined ? {} : { sla: toSlaDto(r, opts.slaAt) }),
+      ...(opts.staffAt === undefined
+        ? {}
+        : { sla: toSlaDto(r, opts.staffAt), tags: tags?.get(r.id) ?? [] }),
     }
   })
 }
 
-/** Requesters never see SLA; staff do. */
-const slaAtFor = (viewer: Viewer, now: number) => (viewer.role === 'user' ? {} : { slaAt: now })
+/** Requesters never see SLA, tags or the requester summary; staff do. */
+const dtoOptsFor = (viewer: Viewer, now: number) => (viewer.role === 'user' ? {} : { staffAt: now })
 
 async function toMessageDtos(deps: AppDeps, rows: MessageRow[]): Promise<MessageDto[]> {
   const authors = await usersByIds(
@@ -209,16 +288,21 @@ export function parseTicketNumber(raw: string): number {
   return n
 }
 
-/** Loads a ticket by its integer number; non-staff viewers only see their own (else 404, never 403). */
-async function findVisible(db: Db, viewer: Viewer, number: number): Promise<TicketRow> {
+/**
+ * Loads a ticket by its integer number (else 404, never 403). Users only see their own; agents
+ * only what the visibility scope allows, plus tickets they requested themselves.
+ */
+async function findVisible(deps: AppDeps, viewer: Viewer, number: number): Promise<TicketRow> {
   if (!isTicketNumber(number)) throw notFound()
-  const row = await db
+  const row = await deps.db
     .selectFrom('tickets')
     .selectAll()
     .where('number', '=', number)
     .executeTakeFirst()
   if (!row) throw notFound()
-  if (viewer.role === 'user' && row.requesterId !== viewer.user.id) throw notFound()
+  if (row.requesterId === viewer.user.id) return row
+  if (viewer.role === 'user') throw notFound()
+  await assertVisible(deps, { userId: viewer.user.id, role: viewer.role }, row)
   return row
 }
 
@@ -355,12 +439,12 @@ export async function getTicketFor(
   viewer: Viewer,
   number: number,
 ): Promise<{ ticket: TicketDto; messages: MessageDto[] }> {
-  const row = await findVisible(deps.db, viewer, number)
+  const row = await findVisible(deps, viewer, number)
   let q = deps.db.selectFrom('messages').selectAll().where('ticketId', '=', row.id)
   if (viewer.role === 'user') q = q.where('kind', '!=', 'internal')
   const msgs = await q.orderBy('createdAt', 'asc').orderBy('id', 'asc').execute()
   return {
-    ticket: (await toTicketDtos(deps.db, [row], slaAtFor(viewer, deps.now())))[0] as TicketDto,
+    ticket: (await toTicketDtos(deps.db, [row], dtoOptsFor(viewer, deps.now())))[0] as TicketDto,
     messages: await toMessageDtos(deps, msgs),
   }
 }
@@ -518,18 +602,21 @@ export async function replyToTicket(
   hooks: WriteHooks = {},
 ): Promise<{ ticket: TicketDto; message: MessageDto }> {
   const { db } = deps
-  const row = await findVisible(db, viewer, number)
+  const row = await findVisible(deps, viewer, number)
   const isStaff = viewer.role !== 'user'
   if (!isStaff) {
     if (body.kind === 'internal') {
       throw new AppError(403, 'FORBIDDEN', 'Only staff can post internal notes')
     }
   }
+  // Staff replying publicly on a ticket they requested themselves speak as the requester:
+  // user_reply status rules, last_user_reply_at, no first response, staff get notified.
+  const asAgent = isStaff && row.requesterId !== viewer.user.id
   const now = deps.now()
   const current = row.status as TicketStatus
   let next = current
   if (body.kind === 'public') {
-    const ev: TicketEvent = isStaff
+    const ev: TicketEvent = asAgent
       ? { type: 'agent_reply', setStatus: body.setStatus }
       : { type: 'user_reply' }
     next = transition(current, ev, row.assigneeId !== null)
@@ -557,7 +644,7 @@ export async function replyToTicket(
       next,
       now,
       actor: viewer.user,
-      reply: body.kind === 'public' ? (isStaff ? 'agent' : 'user') : null,
+      reply: body.kind === 'public' ? (asAgent ? 'agent' : 'user') : null,
       sla: await loadSlaContext(deps, row, next, row.priority as Priority),
     },
     uuidv7(),
@@ -566,7 +653,7 @@ export async function replyToTicket(
     type: 'reply',
     ticket: row,
     actor: viewer.user,
-    actorIsStaff: isStaff,
+    actorIsStaff: asAgent,
     kind: body.kind,
     nextStatus: next,
     messageId: msg.id,
@@ -600,7 +687,7 @@ export async function replyToTicket(
     .selectAll()
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
-  const [ticket] = await toTicketDtos(db, [fresh], slaAtFor(viewer, now))
+  const [ticket] = await toTicketDtos(db, [fresh], dtoOptsFor(viewer, now))
   const [message] = await toMessageDtos(deps, [msg])
   return { ticket: ticket as TicketDto, message: message as MessageDto }
 }
@@ -612,7 +699,7 @@ export async function closeTicket(
   hooks: WriteHooks = {},
 ): Promise<TicketDto> {
   const { db } = deps
-  const row = await findVisible(db, viewer, number)
+  const row = await findVisible(deps, viewer, number)
   if (row.requesterId !== viewer.user.id) {
     throw new AppError(403, 'FORBIDDEN', 'Only the requester can close this ticket')
   }
@@ -642,7 +729,52 @@ export async function closeTicket(
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
   if (fresh.status !== 'closed' || Number(fresh.closedAt) !== now) throw changed()
-  return (await toTicketDtos(db, [fresh], slaAtFor(viewer, now)))[0] as TicketDto
+  return (await toTicketDtos(db, [fresh], dtoOptsFor(viewer, now)))[0] as TicketDto
+}
+
+/**
+ * The requester reopens a resolved ticket: back to in_progress when assigned, else open, with
+ * `resolved_at` cleared. Same write path as close (status bookkeeping, SLA columns, status event).
+ * Returns the requester's detail view, like `getTicketFor`.
+ */
+export async function reopenTicket(
+  deps: AppDeps,
+  actor: Viewer,
+  number: number,
+  hooks: WriteHooks = {},
+): Promise<{ ticket: TicketDto; messages: MessageDto[] }> {
+  const { db } = deps
+  const row = await findVisible(deps, actor, number)
+  if (row.requesterId !== actor.user.id) {
+    throw new AppError(403, 'FORBIDDEN', 'Only the requester can reopen this ticket')
+  }
+  const now = deps.now()
+  const next = transition(
+    row.status as TicketStatus,
+    { type: 'user_reopen' },
+    row.assigneeId !== null,
+  )
+  const queries = ticketChangeQueries(
+    db,
+    row,
+    {
+      next,
+      now,
+      actor: actor.user,
+      reply: null,
+      sla: await loadSlaContext(deps, row, next, row.priority as Priority),
+    },
+    uuidv7(),
+  )
+  await hooks.afterRead?.()
+  await atomic(db, deps.dialect, queries)
+  const fresh = await db
+    .selectFrom('tickets')
+    .select(['status', 'statusChangedAt'])
+    .where('id', '=', row.id)
+    .executeTakeFirstOrThrow()
+  if (fresh.status !== next || Number(fresh.statusChangedAt) !== now) throw changed()
+  return await getTicketFor(deps, actor, number)
 }
 
 const ASSIGNEE_INVALID = () =>
@@ -662,28 +794,51 @@ const escapeLike = (s: string) => s.replace(/[\\%_]/g, (m) => `\\${m}`)
 
 export async function listQueue(
   deps: AppDeps,
-  agent: UserRow,
+  viewer: Viewer,
   q: QueueQuery,
 ): Promise<{
   items: TicketDto[]
   total: number
   page: number
   pageSize: number
-  counts: { unassigned: number; mine: number; waiting: number; all: number }
+  counts: { unassigned: number; mine: number; waiting: number; sla_risk: number; all: number }
 }> {
   const { db } = deps
+  const now = deps.now()
+  const visible = visibleTo(
+    { userId: viewer.user.id, role: viewer.role },
+    await getWorkspaceSettings(deps),
+  )
   const unassigned = sql<boolean>`assignee_id is null and status not in ('resolved', 'closed')`
-  const mine = sql<boolean>`assignee_id = ${agent.id} and status != 'closed'`
+  const mine = sql<boolean>`assignee_id = ${viewer.user.id} and status != 'closed'`
   const waiting = sql<boolean>`status = 'waiting_user'`
+  // Same rule as slaState's at_risk / breached: an open deadline within the window or passed.
+  // Paused (waiting_user) and finished (resolved / closed) tickets are never at risk.
+  const riskBy = now + SLA_RISK_WINDOW_MS
+  const slaRisk = sql<boolean>`status in ('open', 'in_progress') and (
+    (first_response_at is null and first_response_due_at <= ${riskBy})
+    or resolve_due_at <= ${riskBy})`
 
-  let base = db.selectFrom('tickets')
+  let scoped = db.selectFrom('tickets')
+  if (visible) scoped = scoped.where(visible)
+  let base = scoped
   if (q.view === 'unassigned') base = base.where(unassigned)
   else if (q.view === 'mine') base = base.where(mine)
   else if (q.view === 'waiting') base = base.where(waiting)
+  else if (q.view === 'sla_risk') base = base.where(slaRisk)
   if (q.status) base = base.where('status', '=', q.status)
   if (q.priority) base = base.where('priority', '=', q.priority)
   if (q.categoryId) base = base.where('categoryId', '=', q.categoryId)
   if (q.assigneeId) base = base.where('assigneeId', '=', q.assigneeId)
+  if (q.createdFrom !== undefined) base = base.where('createdAt', '>=', q.createdFrom)
+  if (q.createdTo !== undefined) base = base.where('createdAt', '<=', q.createdTo)
+  const tag = q.tag?.trim().toLowerCase()
+  if (tag) {
+    base = base.where(
+      sql<boolean>`exists (select 1 from ticket_tags tt join tags tg on tg.id = tt.tag_id
+        where tt.ticket_id = tickets.id and tg.name_lower = ${tag})`,
+    )
+  }
   const term = q.q?.trim()
   if (term) {
     const m = /^#?(\d+)$/.exec(term)
@@ -693,15 +848,17 @@ export async function listQueue(
       const n = digits.length > 15 ? -1 : Number(digits)
       base = base.where('number', '=', isTicketNumber(n) ? n : -1)
     } else {
+      // Staff-only search: message bodies include internal notes.
       const pat = `%${escapeLike(term)}%`
       base = base.where(
         sql<boolean>`(lower(subject) like lower(${pat}) escape '\\'
-          or requester_id in (select id from users where lower(email) like lower(${pat}) escape '\\'))`,
+          or requester_id in (select id from users where lower(email) like lower(${pat}) escape '\\')
+          or exists (select 1 from messages where messages.ticket_id = tickets.id
+            and lower(messages.body) like lower(${pat}) escape '\\'))`,
       )
     }
   }
 
-  const total = await base.select((eb) => eb.fn.countAll().as('n')).executeTakeFirstOrThrow()
   const rows = await base
     .selectAll()
     .orderBy(PRIORITY_RANK)
@@ -710,24 +867,27 @@ export async function listQueue(
     .limit(q.pageSize)
     .offset((q.page - 1) * q.pageSize)
     .execute()
-  const c = await db
-    .selectFrom('tickets')
+  // The filtered total rides along with the per-view counts (which ignore filters): one query.
+  const c = await scoped
     .select([
+      base.select((eb) => eb.fn.countAll().as('n')).as('total'),
       sql<number>`coalesce(sum(case when ${unassigned} then 1 else 0 end), 0)`.as('unassigned'),
       sql<number>`coalesce(sum(case when ${mine} then 1 else 0 end), 0)`.as('mine'),
       sql<number>`coalesce(sum(case when ${waiting} then 1 else 0 end), 0)`.as('waiting'),
+      sql<number>`coalesce(sum(case when ${slaRisk} then 1 else 0 end), 0)`.as('slaRisk'),
       sql<number>`count(*)`.as('all'),
     ])
     .executeTakeFirstOrThrow()
   return {
-    items: await toTicketDtos(db, rows, { slaAt: deps.now() }),
-    total: Number(total.n),
+    items: await toTicketDtos(db, rows, { staffAt: now }),
+    total: Number(c.total),
     page: q.page,
     pageSize: q.pageSize,
     counts: {
       unassigned: Number(c.unassigned),
       mine: Number(c.mine),
       waiting: Number(c.waiting),
+      sla_risk: Number(c.slaRisk),
       all: Number(c.all),
     },
   }
@@ -735,13 +895,14 @@ export async function listQueue(
 
 export async function patchTicket(
   deps: AppDeps,
-  agent: UserRow,
+  viewer: Viewer,
   number: number,
   body: AgentPatchBody,
   hooks: WriteHooks = {},
 ): Promise<TicketDto> {
   const { db } = deps
-  const row = await findVisible(db, { user: agent, role: 'agent' }, number)
+  const agent = viewer.user
+  const row = await findVisible(deps, viewer, number)
   const prevStatus = row.status as TicketStatus
   const prevPriority = row.priority as Priority
   // Ruling R11: closed is terminal for metadata too (status, priority, category, assignee).
@@ -822,7 +983,7 @@ export async function patchTicket(
   }
 
   if (changes.length === 0) {
-    return (await toTicketDtos(db, [row], { slaAt: deps.now() }))[0] as TicketDto
+    return (await toTicketDtos(db, [row], { staffAt: deps.now() }))[0] as TicketDto
   }
 
   const now = deps.now()
@@ -906,5 +1067,5 @@ export async function patchTicket(
     .selectAll()
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow()
-  return (await toTicketDtos(db, [fresh], { slaAt: now }))[0] as TicketDto
+  return (await toTicketDtos(db, [fresh], { staffAt: now }))[0] as TicketDto
 }

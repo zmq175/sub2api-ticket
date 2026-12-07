@@ -58,6 +58,11 @@ const cases: Case[] = [
   ],
   ['user_close from open', 'open', { type: 'user_close' }, false, 'closed'],
   ['user_close from resolved', 'resolved', { type: 'user_close' }, true, 'closed'],
+  ['user_reopen resolved, assigned', 'resolved', { type: 'user_reopen' }, true, 'in_progress'],
+  ['user_reopen resolved, unassigned', 'resolved', { type: 'user_reopen' }, false, 'open'],
+  ['user_reopen rejects open', 'open', { type: 'user_reopen' }, false, 'ERR'],
+  ['user_reopen rejects in_progress', 'in_progress', { type: 'user_reopen' }, true, 'ERR'],
+  ['user_reopen rejects waiting_user', 'waiting_user', { type: 'user_reopen' }, true, 'ERR'],
   ['closed rejects user_reply', 'closed', { type: 'user_reply' }, true, 'ERR'],
   ['closed rejects agent_reply', 'closed', { type: 'agent_reply' }, true, 'ERR'],
   [
@@ -75,6 +80,7 @@ const cases: Case[] = [
     'ERR',
   ],
   ['closed rejects user_close', 'closed', { type: 'user_close' }, true, 'ERR'],
+  ['closed rejects user_reopen', 'closed', { type: 'user_reopen' }, true, 'ERR'],
 ]
 
 describe('transition', () => {

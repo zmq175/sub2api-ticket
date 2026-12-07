@@ -13,7 +13,8 @@ export type AuthEnv = { Variables: AuthVars }
 /**
  * Which link (scoped) sessions a route admits. Unmarked routes admit none (default deny):
  * - `session`: any scoped session (e.g. /me, attachments, categories).
- * - `ticket`: only when the route's `:number` is exactly the session's ticket number.
+ * - `ticket`: only when the route's `:number` is exactly the session's ticket number
+ *   (ticket detail, public reply, reopen, rating, agent detail).
  */
 export type ScopedAccess = 'session' | 'ticket'
 export interface AuthOptions {

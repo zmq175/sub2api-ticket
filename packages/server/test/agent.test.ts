@@ -85,7 +85,7 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
     // counts ignore other filters
     const filtered = await c.list(c.agent, '?view=waiting&priority=urgent')
     expect(filtered.items).toEqual([])
-    expect(filtered.counts).toEqual({ unassigned: 1, mine: 1, waiting: 1, all: 4 })
+    expect(filtered.counts).toEqual({ unassigned: 1, mine: 1, waiting: 1, sla_risk: 0, all: 4 })
     // closed tickets leave "mine"
     await c.req(c.user, 'POST', `/api/tickets/${t2.number}/close`)
     expect((await c.list(c.agent, '?view=mine')).counts.mine).toBe(0)
@@ -295,7 +295,7 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
     await expect(
       patchTicket(
         c.deps,
-        agentRow,
+        { user: agentRow, role: 'agent' },
         t.number,
         { priority: 'urgent', assigneeId: c.agent.userId },
         {
@@ -328,7 +328,7 @@ describe.each(dialectsUnderTest())('agent api (%s)', (d) => {
     await expect(
       patchTicket(
         c.deps,
-        agentRow,
+        { user: agentRow, role: 'agent' },
         t.number,
         { status: 'in_progress', priority: 'high' },
         {

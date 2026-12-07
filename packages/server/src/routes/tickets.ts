@@ -9,6 +9,7 @@ import {
   getTicketFor,
   listTicketsFor,
   parseTicketNumber as parseNumber,
+  reopenTicket,
   replyToTicket,
 } from '../domain/tickets'
 import { clientIp } from '../security/client-ip'
@@ -52,6 +53,10 @@ export function registerTicketRoutes(api: Hono, deps: AppDeps): void {
       201,
     )
   })
+  // Requester only (checked in the domain); link sessions may reopen their own ticket.
+  t.post('/tickets/:number/reopen', ticketAuth, async (c) =>
+    c.json(await reopenTicket(deps, viewer(c), parseNumber(c.req.param('number')))),
+  )
   t.post('/tickets/:number/close', auth, async (c) =>
     c.json(await closeTicket(deps, viewer(c), parseNumber(c.req.param('number')))),
   )
