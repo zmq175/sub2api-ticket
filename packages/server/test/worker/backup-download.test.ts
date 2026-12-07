@@ -134,7 +134,13 @@ describe('backup download on D1 and R2', () => {
     }
 
     // an error is an HTML page within the same budget
-    const bad = await counting(() => app.request(url.replace(/sig=./, 'sig=_')), 403)
+    // Change the first signature character to one guaranteed to differ (a fixed replacement
+    // would be a no-op whenever the signature already starts with it).
+    const tampered = new URL(url, 'http://x')
+    const sig = tampered.searchParams.get('sig') as string
+    tampered.searchParams.set('sig', (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1))
+    expect(tampered.searchParams.get('sig')).not.toBe(sig)
+    const bad = await counting(() => app.request(`${tampered.pathname}${tampered.search}`), 403)
     expect(bad.queries).toBe(0)
     expect(new TextDecoder().decode(bad.body)).toContain('DOWNLOAD_LINK_INVALID')
 
