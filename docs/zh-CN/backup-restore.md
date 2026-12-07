@@ -152,7 +152,8 @@ Free 上还要注意：
 
 **恢复只能用命令行**，应用里没有恢复按钮。命令是 `sub2api-ticket`（Docker 镜像里已在 `PATH` 中；源码
 部署时，执行 `pnpm --filter @sub2api-ticket/server build` 之后为 `node packages/server/dist/cli.js`，按
-[Node](#node) 一节以服务用户运行）。
+[Node](#node) 一节以服务用户运行；Cloudflare release 部署包里为 `node cli/dist/cli.js`，见
+[下文](#在-release-部署包里使用)）。
 
 恢复会依次：
 
@@ -164,6 +165,9 @@ Free 上还要注意：
    途中迁移到新 schema；新版本的备份会被拒绝（请先升级应用）。
 4. 归档里有附件时，把附件文件写入配置的存储。
 5. 输出一行 JSON 报告。
+
+恢复后的数据使用新的邮件链接代际（规则与 **吊销所有邮件链接** 相同）：恢复之前发出的所有邮件链接、受限会话
+和图片地址都会失效，包括备份之后才发出的那些。新邮件带新链接。
 
 父记录缺失的行（备份过程中用户还在操作）会被丢弃或把引用置空，报告里按表统计数量。
 
@@ -182,9 +186,12 @@ Free 上还要注意：
 ```sh
 docker compose stop app
 docker compose run --rm -v "$PWD/backups:/restore:ro" app \
-  sub2api-ticket restore /restore/sub2api-ticket-backup-20261208-030012-0193a4c2.tar.gz
-docker compose start app
+  sub2api-ticket restore /restore/sub2api-ticket-backup-20261208-030012-0193a4c2.tar.gz \
+  && docker compose start app
 ```
+
+只有恢复以退出码 0 结束时才会重新启动应用。否则请查看错误信息和[退出码](#退出码)，排除原因后重新恢复，
+再启动应用。
 
 `docker compose run` 使用与应用相同的环境（`.env` 里的 `APP_SECRET`、数据库和存储设置）。使用 PostgreSQL
 配置时，每条命令都加 `-f docker-compose.postgres.yml`。容器能读到的任何路径都可以，包括 `/data` 下的
@@ -197,13 +204,17 @@ sudo systemctl stop sub2api-ticket
 # 命令行以服务用户运行，所以归档必须对它可读。
 sudo install -o sub2api-ticket -g sub2api-ticket -m 600 \
   sub2api-ticket-backup-….tar.gz /var/lib/sub2api-ticket/restore.tar.gz
+# 只有恢复以退出码 0 结束时，才会执行后面的命令。
 sudo systemd-run --uid=sub2api-ticket --gid=sub2api-ticket \
   -p EnvironmentFile=/etc/sub2api-ticket/env \
   -p WorkingDirectory=/opt/sub2api-ticket/packages/server \
-  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz
-sudo rm /var/lib/sub2api-ticket/restore.tar.gz
-sudo systemctl start sub2api-ticket
+  --wait --pty /usr/bin/node dist/cli.js restore /var/lib/sub2api-ticket/restore.tar.gz \
+  && sudo rm /var/lib/sub2api-ticket/restore.tar.gz \
+  && sudo systemctl start sub2api-ticket
 ```
+
+**启动服务之前先确认退出码。** 用上面的 `&&` 串起来时，恢复失败就会停在那里：归档副本保留，服务保持停止。
+请查看错误信息和[退出码](#退出码)，排除原因后重新恢复。
 
 命令行必须以服务用户、使用服务的环境运行：环境变量文件只有 root 能读，`/var/lib/sub2api-ticket` 下的数据库
 和附件目录属于 `sub2api-ticket`。`systemd-run` 同时解决这两点，并返回命令行的退出码。用户、路径和工作目录
@@ -229,7 +240,7 @@ sub2api-ticket --version | --help
 | `--drop-secrets` | 不恢复加密的密钥（见[下文](#app_secret-与---drop-secrets)）。 |
 | `--skip-attachments` | 只恢复数据行，不恢复附件文件。 |
 | `--check` | 只检查归档（包括 `APP_SECRET` 核对），不碰任何数据库。 |
-| `--to-d1-sql <out.sql>` | 不写数据库，而是生成给 D1 用的 SQL 文件（`restore.sh` 使用）。 |
+| `--to-d1-sql <out.sql>` | 不写数据库，而是生成给 D1 用的 SQL 文件（`restore.sh` 使用）。这个 SQL 假定 D1 已经迁移到本版本最新的 schema；`restore.sh` 会先迁移。设置了 `STORAGE_DRIVER` 时还会上传附件。 |
 | `--tmp-dir <dir>` | 临时中转数据库的位置（默认：系统临时目录）。 |
 
 ### 各命令需要的环境变量
@@ -258,35 +269,43 @@ sub2api-ticket --version | --help
 | 0 | `OK` | 成功。 |
 | 1 | `USAGE` | 参数错误、变量缺失或无效，或者意外错误。 |
 | 2 | `TARGET_NOT_EMPTY` | 目标库已有用户或工单；加 `--force` 替换。 |
-| 3 | `BACKUP_INCOMPATIBLE` / `BACKUP_CORRUPT` | 备份来自更新的版本、不是本应用的备份、被截断、已损坏或被重新打包。没有写入任何东西。 |
+| 3 | `BACKUP_INCOMPATIBLE` / `BACKUP_CORRUPT` | 备份来自更新的版本、不是本应用的备份、被截断、已损坏或被重新打包。通常什么都没有写入。**例外：** 恢复附件期间文件被改动（每一遍都会重新检查归档），这时数据库可能已经恢复完成。 |
 | 4 | `SECRET_MISMATCH` | `APP_SECRET` 与备份的不同，或者备份没有核对值；请使用原来的 `APP_SECRET`，或加 `--drop-secrets`。没有写入任何东西。 |
-| 5 | `STORAGE_FAILED` | 读写附件文件失败。 |
+| 5 | `STORAGE_FAILED` | 附件存储出错。分两种情况，错误信息会说明是哪一种：**存储检查失败**，此时还没有写入任何数据（修正存储设置后重新执行）；或者**数据库已经恢复，之后写入附件文件失败**：修正存储后，**加 `--force`** 重新执行同一个恢复，因为目标库已经不是空的。 |
 
 ### 输出
 
 进度写到 stderr。stdout 只有一行 JSON：
 
 ```json
-{"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,
+{"ok":true,"backupId":"0193a4c2-…","schemaVersion":6,"targetMigration":"0006_backup.sql",
  "tables":{"tickets":{"rows":1520,"dropped":0,"nulled":0},"…":{}},
  "attachments":{"restored":310,"missing":0},"secrets":"kept"}
 ```
 
-`dropped` 和 `nulled` 统计父记录缺失的行；`secrets` 为 `kept` 或 `dropped`。
+`schemaVersion` 是备份的 schema；`targetMigration` 是本命令行最新的迁移，也就是恢复后数据所在的 schema
+（`restore.sh` 拿它与 D1 比较）。`dropped` 和 `nulled` 统计父记录缺失的行；`secrets` 为 `kept` 或
+`dropped`。
 
 ## Cloudflare：备份与恢复脚本
 
 两个脚本都在你自己的电脑上运行，使用 `wrangler`（已用 `wrangler login` 登录，或设置了
-`CLOUDFLARE_API_TOKEN`）和上面的命令行。请在与线上 Worker **同一版本**的源码目录里运行，先执行
-`pnpm install` 和 `pnpm --filter @sub2api-ticket/server build`。
+`CLOUDFLARE_API_TOKEN`）和上面的命令行。在以下任一位置运行：
+
+- 与线上 Worker **同一版本**的**源码根目录**，先执行 `pnpm install` 和
+  `pnpm --filter @sub2api-ticket/server build`；
+- 该版本**解压后的 release 部署包目录**，并设置 `WRANGLER_CONFIG=wrangler.jsonc`（见[下文](#在-release-部署包里使用)）。
+
+表里的默认路径都相对于**当前目录**，所以请在上述目录里运行脚本（例如 `scripts/cloudflare/backup.sh …`），
+不要在 `scripts/cloudflare/` 里运行。
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
 | `APP_SECRET` | –（必填） | Worker 的 `APP_SECRET`。 |
 | `D1_DATABASE` | `DB` | D1 数据库（绑定名或数据库名）。 |
 | `WRANGLER_CONFIG` | `packages/server/wrangler.jsonc` | 你的部署所用的 wrangler 配置：Deploy 按钮部署（仓库根目录）和 release 部署包里都是 `wrangler.jsonc`。 |
-| `D1_TARGET` | `--remote` | `--remote`，或者 `--local`（本地 D1，用于测试和演练）。 |
-| `SUB2API_TICKET_CLI` | `node packages/server/dist/cli.js` | 如何运行命令行。 |
+| `D1_TARGET` | `--remote` | `--remote`，或者 `--local`（本地 D1，用于测试和演练，见[恢复演练](#恢复演练)）。 |
+| `SUB2API_TICKET_CLI` | 部署包的 `cli/dist/cli.js`，否则 `node packages/server/dist/cli.js` | 如何运行命令行。它按空格切分，所以不能是包含空格的路径。 |
 | `STORAGE_DRIVER=s3` 和 `S3_*` | – | 只在处理附件时需要：通过 S3 接口访问 R2。`S3_ENDPOINT=https://<账号 ID>.r2.cloudflarestorage.com`、`S3_BUCKET=sub2api-ticket-attachments`、`S3_REGION=auto`，以及一个对该 bucket 有 Object Read & Write 权限的 R2 API 令牌的密钥。 |
 
 ### backup.sh
@@ -295,8 +314,11 @@ sub2api-ticket --version | --help
 APP_SECRET=… scripts/cloudflare/backup.sh ./sub2api-ticket-backup.tar.gz [--with-attachments]
 ```
 
-它执行 `wrangler d1 export`，再把 SQL 转成一份普通备份（`sub2api-ticket backup --from-d1-export`）。导出
-期间该数据库的其他请求会被阻塞，请在低峰期运行。它不受 Worker 限制，因此是 Free 计划上的备份方式。
+它执行 `wrangler d1 export`，再把 SQL 转成一份普通备份（`sub2api-ticket backup --from-d1-export`）。
+**`d1 export` 运行期间，D1 会阻塞该数据库的其他请求**，请在低峰期运行。它不受 Worker 限制，因此是 Free 计划
+上的备份方式。
+
+导出结果为空时（例如你在 wrangler 的确认提示里回答了"否"），脚本以退出码 1 结束，不写备份。
 
 ### restore.sh
 
@@ -304,32 +326,54 @@ APP_SECRET=… scripts/cloudflare/backup.sh ./sub2api-ticket-backup.tar.gz [--wi
 APP_SECRET=… scripts/cloudflare/restore.sh ./sub2api-ticket-backup-….tar.gz [--force] [--drop-secrets]
 ```
 
-执行顺序：
+**源码或部署包必须与线上 Worker 是同一版本。** 第 3 步会把 D1 向前迁移到命令行的 schema，所以更新的源码会
+让线上数据库的 schema 跑到 Worker 前面，更旧的则会被拒绝。
 
-1. 执行 D1 迁移（`wrangler d1 migrations apply`）；
-2. 确认数据库的 schema 与命令行一致，否则停止：**请先部署同一版本**；
-3. 数据库里有用户或工单时拒绝，除非加 `--force`（退出码 2）；
-4. `--remote` 时**先记录 D1 Time Travel 书签**（`wrangler d1 time-travel info`），打印出来并写入
-   `restore-bookmark-<时间>.txt`；
-5. 把备份转成 SQL（`--to-d1-sql`），用 `wrangler d1 execute --file` 执行。
+执行顺序如下；第 3 步之前不会改动 D1：
 
-**没有自动回滚。** 导入中途失败时，数据库可能停在导入了一半的状态。此时脚本以非零退出，并打印把数据库
-恢复到导入之前的命令：
+0. `restore --check`：完整检查备份并核对 `APP_SECRET`（退出码 3：损坏或版本过新；退出码 4：`APP_SECRET`
+   不同）。
+1. **只读：** D1 的 schema 不能比命令行新（有更新的迁移，或同一编号但名字不同）：否则退出码 1，请使用线上
+   版本的命令行。没有迁移记录的 D1 视为新库。
+2. **只读：** 数据库必须为空（没有用户和工单；表不存在也算空）。不为空且没加 `--force`：退出码 2。
+3. `wrangler d1 migrations apply`，然后最新的迁移必须与命令行的完全一致：否则退出码 1（请先部署同一版本）。
+4. 仅 `--remote`：**记录 D1 Time Travel 书签**（`wrangler d1 time-travel info`），打印出来，并保存到
+   **当前目录**下的 `restore-bookmark-<UTC yyyymmdd-HHMMSS>.txt`：第一行是书签，后面两行注释（`#`）写明
+   备份文件和回滚命令。`--local` 没有 Time Travel：跳过并给出提示。
+5. 把备份转成 SQL（`restore --to-d1-sql`；设置了 `STORAGE_DRIVER` 时同时把附件上传到 R2），再用
+   `wrangler d1 execute --file` 执行。
+6. **确认导入已经生效：** 用户和工单至少与备份一样多（更多也可以：线上 Worker 在导入后可能马上有人登录），
+   并且 D1 里 `links` 行的 nonce 与本次生成的 SQL 中的一致。wrangler 在"Ok to proceed?"提示被拒绝时也以 0
+   退出，所以要靠这一步发现被拒绝的导入。
+
+退出码：0 恢复成功；2 数据库不为空（第 2 步）；3、4 或 5 来自第 0 步或第 5 步的命令行，此时 D1 没有变化；
+其他情况都是 1，包括导入失败或没有生效（第 5、6 步）。
+
+**没有自动回滚。** 导入中途失败，或第 6 步发现导入没有生效时，数据库可能停在导入了一半的状态。此时脚本以
+退出码 1 结束，并打印把数据库恢复到第 4 步书签的命令，其中已填入你的数据库和配置：
 
 ```sh
-wrangler d1 time-travel restore sub2api-ticket --bookmark=<书签>
+wrangler d1 time-travel restore DB --bookmark=<书签> --config packages/server/wrangler.jsonc
 ```
 
-（脚本打印时会填入你的数据库）。确认情况后由你手动执行，脚本不会替你执行。如果你自己手动导入 SQL 文件，请先用
-`wrangler d1 time-travel info sub2api-ticket` 记下书签。`--local` 没有 Time Travel：第 4 步会跳过并给出提示。
+确认情况后由你手动执行，**脚本不会替你执行**。Time Travel 回滚只恢复 D1：**第 5 步上传到 R2 的附件文件会
+留下**（无害：它们是备份里的文件，使用各自原来的 key）。如果你自己手动导入 SQL 文件，请先用
+`wrangler d1 time-travel info sub2api-ticket` 记下书签。
 
 ### 在 release 部署包里使用
 
 每个 GitHub release 附带的 Workers 部署包（见 [Cloudflare](deploy/cloudflare.md#release-部署包)）里有
-`scripts/cloudflare/`。在解压后的部署包目录里，设置 `WRANGLER_CONFIG=wrangler.jsonc`。部署包里没有
-命令行，所以请把 `SUB2API_TICKET_CLI` 指向从同一版本源码构建的命令行，例如
-`SUB2API_TICKET_CLI="node /path/to/sub2api-ticket/packages/server/dist/cli.js"`，并安装 `wrangler`
-（`npm install -g wrangler`）。
+`scripts/cloudflare/backup.sh`、`restore.sh`，以及它们调用的命令行，在 `cli/` 下（`cli/dist/cli.js` 及其
+迁移文件），版本与部署包里的 Worker 相同。不需要仓库源码。在解压后的部署包目录里：
+
+```sh
+npm install --omit=dev --prefix cli     # 只需一次：安装命令行依赖的包（Node.js 22 或更新版本）
+npm install -g wrangler                 # 如果还没有安装
+WRANGLER_CONFIG=wrangler.jsonc APP_SECRET=… scripts/cloudflare/backup.sh ./backup.tar.gz
+```
+
+脚本默认使用 `cli/dist/cli.js`（缺少依赖包时会停下并给出 `npm install` 命令）；可以用 `SUB2API_TICKET_CLI`
+覆盖。`selftest-local.sh` 需要源码，不在部署包里。
 
 ## 跨平台迁移
 
@@ -432,5 +476,36 @@ API Key 被清空，邮件、Turnstile 和用户上下文面板被关闭，报�
 - [ ] 报告里的行数与备份页面上该备份的行数一致；`dropped` 和 `nulled` 为 0 或能解释。
 - [ ] 临时实例能启动，`/healthz` 为 `ok`，邮件设置仍显示"已设置"。
 - [ ] 换一个 `APP_SECRET`：退出码 4；加 `--drop-secrets`：成功，且 `"secrets":"dropped"`。
-- [ ] Cloudflare 上，用 `D1_TARGET=--local` 运行 `restore.sh`，把备份导入本地 D1（不涉及账号）。
+- [ ] Cloudflare 上，用本地 D1 演练 `restore.sh`（不涉及账号），两种方式任选：
+  - 在源码目录里运行 `scripts/cloudflare/selftest-local.sh`（见下文）；
+  - 或者用你的备份、`D1_TARGET=--local` 和**放在单独目录里的一份 wrangler 配置副本**，并在旁边链接迁移
+    目录。本地 D1 存放在配置文件旁边（`.wrangler/state`），所以直接用默认配置加 `--local`，会写进
+    `wrangler dev` 使用的同一个本地 D1。
+
+    ```sh
+    mkdir drill
+    # 源码目录里：
+    cp packages/server/wrangler.jsonc drill/ && ln -s "$PWD/packages/server/migrations" drill/migrations
+    # 或者 release 部署包里：
+    cp wrangler.jsonc drill/ && ln -s "$PWD/migrations" drill/migrations
+
+    WRANGLER_CONFIG=drill/wrangler.jsonc D1_TARGET=--local APP_SECRET=… \
+      scripts/cloudflare/restore.sh <文件>
+    rm -rf drill    # 本地 D1 里有恢复出来的个人信息
+    ```
 - [ ] 记下耗时和归档大小；删除临时数据（其中有个人信息）。
+
+### selftest-local.sh
+
+`scripts/cloudflare/selftest-local.sh` 在一个用完即删的本地 D1（`D1_TARGET=--local`，临时的 wrangler 状态
+目录）上端到端测试 `backup.sh` 和 `restore.sh`。它从不连接 Cloudflare 账号，也不留下任何东西。在源码目录里
+执行 `pnpm install` 之后运行（它会自己构建命令行；大约两三分钟）：
+
+```sh
+bash scripts/cloudflare/selftest-local.sh
+```
+
+它生成一套种子数据并备份，然后检查：用另一个 `APP_SECRET` 恢复时，在碰到 D1 之前就以退出码 4 结束；恢复到
+空的 D1 成功；不加 `--force` 再恢复一次得到退出码 2，加 `--force` 则替换；被拒绝的导入和导出都能被发现（退出
+码 1）；D1 的备份恢复到 SQLite 后与种子数据一致；以及 schema 不符时的拒绝（D1 比命令行新，或者比命令行旧且
+有数据）不会改动 D1。CI 也会运行它。
