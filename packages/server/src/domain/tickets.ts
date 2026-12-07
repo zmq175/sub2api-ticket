@@ -123,6 +123,7 @@ function toSlaDto(r: TicketRow, now: number): TicketSlaDto {
     resolvedAt: num(r.resolvedAt),
     resolveDueAt: num(r.resolveDueAt),
     slaPausedAt: num(r.slaPausedAt),
+    closedAt: num(r.closedAt),
   }
   return {
     firstResponseDueAt: t.firstResponseDueAt,

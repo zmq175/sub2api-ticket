@@ -288,6 +288,7 @@ describe('slaState', () => {
     resolvedAt: null,
     resolveDueAt: now + 24 * 3_600_000,
     slaPausedAt: null,
+    closedAt: null,
     ...o,
   })
 
@@ -320,6 +321,46 @@ describe('slaState', () => {
         now,
       ),
     ).toBe('breached')
+  })
+  // Ruling T8-3: same miss rule as the statistics. A deadline without its event counts as missed
+  // only if it lapsed before the ticket stopped (resolved/closed; for resolution also paused).
+  describe('stopped tickets without the event', () => {
+    const H = 3_600_000
+    const later = now + 48 * H
+    test('closed before the first-response due, no reply: not breached', () => {
+      expect(
+        slaState(t({ status: 'closed', closedAt: now - H, firstResponseDueAt: now }), later),
+      ).toBe('met')
+    })
+    test('closed after the first-response due, no reply: breached', () => {
+      expect(
+        slaState(
+          t({ status: 'closed', closedAt: now - H, firstResponseDueAt: now - 2 * H }),
+          later,
+        ),
+      ).toBe('breached')
+    })
+    test('resolved before the first-response due, no reply: not breached; after it: breached', () => {
+      const resolved = { status: 'resolved' as const, resolvedAt: now - H }
+      expect(slaState(t({ ...resolved, firstResponseDueAt: now }), later)).toBe('met')
+      expect(slaState(t({ ...resolved, firstResponseDueAt: now - 2 * H }), later)).toBe('breached')
+    })
+    test('closed without resolving before the resolution due: not breached; after it: breached', () => {
+      const closed = { status: 'closed' as const, firstResponseAt: now - 3 * H, closedAt: now - H }
+      expect(slaState(t({ ...closed, resolveDueAt: now }), later)).toBe('met')
+      expect(slaState(t({ ...closed, resolveDueAt: now - 2 * H }), later)).toBe('breached')
+    })
+    test('the resolution clock also stops at the pause', () => {
+      const closed = { status: 'closed' as const, firstResponseAt: now - 4 * H, closedAt: now - H }
+      // Paused (waiting on the user) before the due, then closed after it: not breached.
+      expect(
+        slaState(t({ ...closed, slaPausedAt: now - 3 * H, resolveDueAt: now - 2 * H }), later),
+      ).toBe('met')
+      // Paused after the due: breached.
+      expect(
+        slaState(t({ ...closed, slaPausedAt: now - 2 * H, resolveDueAt: now - 3 * H }), later),
+      ).toBe('breached')
+    })
   })
   test('breached: an open deadline has passed', () => {
     expect(slaState(t({ firstResponseDueAt: now - 1 }), now)).toBe('breached')

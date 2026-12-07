@@ -343,6 +343,22 @@ describe.each(dialectsUnderTest())('SLA on tickets (%s)', (d) => {
     const late = await j(await c.req(c.agent, 'GET', `/api/agent/tickets/${t.number}`))
     expect(late.ticket.sla.state).toBe('breached')
   })
+
+  test('a ticket closed before its first-response due without a reply is not breached', async () => {
+    const c = await setup()
+    const early = await c.create('urgent')
+    expect((await c.req(c.user, 'POST', `/api/tickets/${early.number}/close`)).status).toBe(200)
+    const late = await c.create('urgent')
+    c.advance(61 * MIN)
+    expect((await c.req(c.user, 'POST', `/api/tickets/${late.number}/close`)).status).toBe(200)
+    c.advance(HOUR)
+
+    const state = async (n: number) =>
+      (await j(await c.req(c.agent, 'GET', `/api/agent/tickets/${n}`))).ticket.sla.state
+    // Same rule as the statistics (ruling T8-3): neither met nor missed shows as met.
+    expect(await state(early.number)).toBe('met')
+    expect(await state(late.number)).toBe('breached')
+  })
 })
 
 describe.each(dialectsUnderTest())('SLA and automation settings (%s)', (d) => {

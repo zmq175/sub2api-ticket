@@ -229,18 +229,28 @@ export interface SlaTicket {
   resolvedAt: number | null
   resolveDueAt: number | null
   slaPausedAt: number | null
+  closedAt: number | null
 }
 
-const onTime = (doneAt: number | null, due: number | null) =>
-  due === null || (doneAt !== null && doneAt <= due)
+/**
+ * Whether a deadline of a stopped ticket was missed: its event came late or, without the event,
+ * the deadline lapsed before the clock stopped at `stopped`. Same rule as the statistics
+ * (`lapsed` in stats.ts), so badge and SLA percentages agree.
+ */
+const missed = (doneAt: number | null, due: number | null, stopped: number) =>
+  due !== null && (doneAt !== null ? doneAt > due : due < stopped)
 
 export function slaState(t: SlaTicket, now: number): SlaState {
   if (t.firstResponseDueAt === null && t.resolveDueAt === null) return 'none'
   if (t.status === 'waiting_user') return 'paused'
   if (t.status === 'resolved' || t.status === 'closed') {
-    return onTime(t.firstResponseAt, t.firstResponseDueAt) && onTime(t.resolvedAt, t.resolveDueAt)
-      ? 'met'
-      : 'breached'
+    // Neither met nor missed (stopped before the due without the event) shows as met.
+    const stopped = Math.min(t.resolvedAt ?? now, t.closedAt ?? now, now)
+    const resolutionStopped = Math.min(t.slaPausedAt ?? now, stopped)
+    return missed(t.firstResponseAt, t.firstResponseDueAt, stopped) ||
+      missed(t.resolvedAt, t.resolveDueAt, resolutionStopped)
+      ? 'breached'
+      : 'met'
   }
   const open = [t.firstResponseAt === null ? t.firstResponseDueAt : null, t.resolveDueAt].filter(
     (d): d is number => d !== null,
