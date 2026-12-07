@@ -236,8 +236,8 @@ a{display:inline-block;margin-top:.75rem;color:#2563eb}
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      // Shown inside sub2api's iframe like the rest of the app: the same frame-ancestors.
+      'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors ${new URL(deps.env.SUB2API_BASE_URL).origin}`,
       'Cache-Control': 'no-store',
     },
   })

@@ -22,7 +22,12 @@ afterAll(closeAll)
 // biome-ignore lint/suspicious/noExplicitAny: test helper for loosely-typed JSON
 const j = async (r: Response): Promise<any> => r.json()
 
-const DOWNLOAD_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+/**
+ * The download error page renders inside sub2api's iframe (the admin works there), so it keeps the
+ * app's frame-ancestors (the sub2api origin), not 'none' (amends ruling T3-4).
+ */
+const DOWNLOAD_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors https://sub2api.test"
 
 async function bytesOf(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   return new Uint8Array(await new Response(body).arrayBuffer())
