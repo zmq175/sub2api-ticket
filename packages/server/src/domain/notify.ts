@@ -10,6 +10,8 @@ import { replyExcerpt } from '../mail/templates'
 import { emailSwitchedOn, getEmailSettings } from './email-settings'
 import { type AllPrefs, prefsByUser } from './prefs'
 import { listAssignees, type UserRow } from './users'
+import { isVisible } from './visibility'
+import { getWorkspaceSettings } from './workspace-settings'
 
 /**
  * `notification_events.payload_json`, read by the coalescer (Task 7) so it can render without
@@ -175,9 +177,9 @@ export async function planNotifications(
 /**
  * `planNotifications` for many changes at once (bulk actions, automation): the email switch,
  * recipients and their preferences are read once for all of them (≤ 3 queries plus one staff
- * list if needed). Staff mail meant for an assignee who cannot be reached (inactive, no usable
- * address) goes to the staff who get new-ticket mail instead. Returns one list per input, in
- * input order.
+ * list and the workspace settings if needed). Staff mail meant for an assignee who cannot be
+ * reached (inactive, no usable address) goes to the staff who get new-ticket mail and can see the
+ * ticket instead. Returns one list per input, in input order.
  */
 export async function planNotificationsMany(
   deps: AppDeps,
@@ -215,11 +217,16 @@ export async function planNotificationsMany(
   )
   if (lost.length > 0) {
     // listAssignees returns active users only.
-    const list = await staffList()
+    const [list, workspace] = await Promise.all([staffList(), getWorkspaceSettings(deps)])
     for (const s of list) if (isEmail(s.email)) reachable.add(s.id)
     for (const d of lost) {
-      const { kind, prefs } = d.fallback
-      d.candidates.push(...list.map((s) => ({ recipientId: s.id, kind, prefs })))
+      const { assigneeId, kind, prefs } = d.fallback
+      // The mail can quote the user: only staff who can see the ticket (under restricted
+      // visibility, a ticket assigned to someone else is visible to admins only).
+      const seeing = list.filter((s) =>
+        isVisible({ userId: s.id, role: s.role }, workspace, { assigneeId }),
+      )
+      d.candidates.push(...seeing.map((s) => ({ recipientId: s.id, kind, prefs })))
     }
   }
 

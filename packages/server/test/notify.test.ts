@@ -368,6 +368,37 @@ describe.each(dialectsUnderTest())('notification events (%s)', (d) => {
     expect(await c.pairs(mark)).toEqual([])
   })
 
+  test('the fallback skips agents who cannot see the ticket under restricted visibility', async () => {
+    const c = await setup()
+    const admin = await loginAs(c, { id: 1, email: 'admin@x.com', role: 'admin' })
+    const t = await c.create()
+    await c.patch(c.agent, t.number, { assigneeId: c.agent2.userId })
+    await c.db
+      .updateTable('users')
+      .set({ status: 'disabled' })
+      .where('id', '=', c.agent2.userId)
+      .execute()
+    const setVisibility = async (agentVisibility: string) =>
+      expect(
+        (await c.req(admin, 'PUT', '/api/admin/settings/workspace', { agentVisibility })).status,
+      ).toBe(200)
+
+    // Assigned to agent2: under "assigned and unassigned" only admins see it, so only they get
+    // the mail (which quotes the user's message).
+    await setVisibility('assigned_and_unassigned')
+    let mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'anyone?' })
+    expect(await c.pairs(mark)).toEqual([`user_replied→${admin.userId}`])
+
+    // Every agent sees every ticket: all newTicket staff get it.
+    await setVisibility('all')
+    mark = (await c.events()).length
+    await c.reply(c.user, t.number, { body: 'hello?' })
+    expect((await c.pairs(mark)).sort()).toEqual(
+      [`user_replied→${admin.userId}`, `user_replied→${c.agent.userId}`].sort(),
+    )
+  })
+
   test('info_requested only on transition into waiting_user', async () => {
     const c = await setup()
     const t = await c.create()
