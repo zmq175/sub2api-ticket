@@ -383,6 +383,7 @@ export default {
     overflow: 'At most {max} images per message: {n} more were not added',
     uploading: 'Uploading {name}',
     purged: 'Attachment deleted under the data retention policy',
+    unavailable: 'Image unavailable',
   },
   attachmentSettings: {
     title: 'Attachment settings',

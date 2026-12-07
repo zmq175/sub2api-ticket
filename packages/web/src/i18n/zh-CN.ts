@@ -379,6 +379,7 @@ export default {
     overflow: '每条最多 {max} 张图片，另有 {n} 张未添加',
     uploading: '{name} 上传进度',
     purged: '附件已按保留策略删除',
+    unavailable: '图片暂时无法显示',
   },
   attachmentSettings: {
     title: '附件设置',
