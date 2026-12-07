@@ -92,6 +92,8 @@ export function registerAuthRoutes(api: Hono, deps: AppDeps): void {
     const links = await getLinkAccess(deps)
     if (!links.enabled) throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
     const { number, k } = LinkExchangeBody.parse(await c.req.json())
+    // An unreadable `links` row verifies no code (fail closed until links are revoked).
+    if (links.generation === null) throw linkInvalid()
     const v = await verifyTicketLink(deps.env.APP_SECRET, k, now, links.generation)
     if (v === 'expired') throw new AppError(403, 'LINK_EXPIRED', 'This link has expired')
     if (!v) throw linkInvalid()

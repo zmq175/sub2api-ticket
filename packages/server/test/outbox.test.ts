@@ -653,13 +653,15 @@ describe.each(dialectsUnderTest())('email outbox (%s)', (d) => {
     const codeOf = (body: string) => must(body.match(/\/t\/\d+\?k=([A-Za-z0-9_-]+)/)?.[1])
     const oldK = codeOf(must((await c.mailsTo(c.user.userId)).at(-1)).textBody)
     const admin = await loginAs(c, { id: 99, email: 'admin@x.com', role: 'admin' })
-    expect(await revokeLinks(c.deps, admin.userId)).toEqual({ generation: 1 })
+    // max(prev + 1, now): the clock
+    const g = c.deps.now()
+    expect(await revokeLinks(c.deps, admin.userId)).toEqual({ generation: g })
     await c.reply(c.agent, t.number, 'after')
     await coalesceNotifications(c.deps)
     const newK = codeOf(must((await c.mailsTo(c.user.userId)).at(-1)).textBody)
     const secret = c.deps.env.APP_SECRET
     expect(await verifyTicketLink(secret, newK, c.deps.now(), 0)).toBeNull()
-    expect(await verifyTicketLink(secret, newK, c.deps.now(), 1)).toMatchObject({ ticketId: t.id })
+    expect(await verifyTicketLink(secret, newK, c.deps.now(), g)).toMatchObject({ ticketId: t.id })
     const ex = await exchangeLink(c, t.number, newK)
     expect(ex.status).toBe(200)
     const old = await exchangeLink(c, t.number, oldK)

@@ -8,6 +8,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { createBackupJob, EXPECTED_BACKUP_D1_QUERIES } from '../../src/backup/job'
 import { createD1Db } from '../../src/db/d1'
 import type { AppDeps } from '../../src/deps'
+import { EXPECTED_RETENTION_D1_QUERIES } from '../../src/domain/retention'
 import worker, { type WorkerEnv } from '../../src/runtime/worker'
 import { countingD1 } from './counting-d1'
 import { AUTOMATION_JOBS, runCronMeasured, sumOf } from './cron'
@@ -81,6 +82,34 @@ describe('worker scheduled()', () => {
     const warn = lines.map((l) => JSON.parse(l)).find((r) => r.level === 'warn')
     expect(warn).toMatchObject({ data: { cron: '*/7 * * * *' } })
     expect(warn.msg).toMatch(/unknown cron/i)
+  })
+
+  test('worker scheduled logs a non-binding startup error before rethrowing', async () => {
+    const errors: string[] = []
+    const spy = vi.spyOn(console, 'error').mockImplementation((l: unknown) => {
+      errors.push(String(l))
+    })
+    try {
+      // APP_SECRET too short: parseEnv throws (not a missing binding)
+      const bad = { ...workerEnv, APP_SECRET: 'short' }
+      const ctx = createExecutionContext()
+      await expect(
+        worker.scheduled(
+          createScheduledController({ scheduledTime: 0, cron: QUARTER_CRON }),
+          bad,
+          ctx,
+        ),
+      ).rejects.toThrow()
+      await waitOnExecutionContext(ctx)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(errors).toHaveLength(1)
+    const rec = JSON.parse(errors[0] as string)
+    expect(rec).toMatchObject({ level: 'error', data: { cron: QUARTER_CRON } })
+    expect(rec.msg).toMatch(/startup failed/i)
+    expect(JSON.stringify(rec)).toContain('APP_SECRET')
+    expect(JSON.stringify(rec)).not.toContain('"short"')
   })
 
   test('minute cron coalesces events and delivers them via the EMAIL binding within the D1 budget', async () => {
@@ -283,6 +312,32 @@ describe('worker scheduled()', () => {
         dues[1],
         status === 'waiting_user' ? changedAt : null,
       )
+    // Retention at its maximum: every table has rows to delete and a ticket closed 31 days ago
+    // still has an image (settings 1 + deletes 1 + attachment select 1 + mark 1).
+    seed.push(
+      env.DB.prepare(
+        `INSERT INTO settings (key, value_json, updated_at) VALUES ('retention', ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+      ).bind(JSON.stringify({ outboxDays: 7, auditDays: 30, closedAttachmentDays: 30 }), now),
+      env.DB.prepare(
+        `INSERT INTO tickets (id, number, requester_id, subject, category_id, priority, status,
+          created_at, updated_at, last_activity_at, closed_at, status_changed_at)
+          VALUES ('a5-closed', 1099, ?, 'Old', 'a5-cat', 'normal', 'closed', ?, ?, ?, ?, ?)`,
+      ).bind(user, now - 40 * DAY, now - 31 * DAY, now - 31 * DAY, now - 31 * DAY, now - 31 * DAY),
+      env.DB.prepare(
+        `INSERT INTO messages (id, ticket_id, author_id, kind, body, created_at)
+          VALUES ('a5-closed-m', 'a5-closed', ?, 'reply', 'image', ?)`,
+      ).bind(user, now - 40 * DAY),
+      env.DB.prepare(
+        `INSERT INTO attachments (id, uploader_id, ticket_id, message_id, storage_key, mime, size,
+          created_at) VALUES (?, ?, 'a5-closed', 'a5-closed-m', ?, 'image/png', 3, ?)`,
+      ).bind(A5_ATT, user, A5_KEY, now - 40 * DAY),
+      env.DB.prepare(
+        `INSERT INTO audit_logs (id, action, target_type, target_id, created_at)
+          VALUES ('a5-audit', 'ticket.update', 'ticket', 'x', ?)`,
+      ).bind(now - 31 * DAY),
+    )
+    await env.ATTACHMENTS.put(A5_KEY, new Uint8Array([1, 2, 3]))
     for (let i = 0; i < 10; i++) {
       seed.push(ticket(i, 'waiting_user', old, [old + 1, old + 2 * DAY]))
       seed.push(ticket(10 + i, 'resolved', old, [null, null]))
@@ -312,14 +367,111 @@ describe('worker scheduled()', () => {
     // Workers Free: at most 50 D1 queries per invocation. Each component of the 5-minute cron
     // separately (automation exactly, backup within its bound), then the whole invocation.
     expect(sumOf(m, AUTOMATION_JOBS)).toBe(EXPECTED_AUTOMATION_D1_QUERIES)
+    expect(m.perJob.purgeRetention).toBeLessThanOrEqual(EXPECTED_RETENTION_D1_QUERIES)
+    expect(m.perJob.purgeRetention).toBe(4) // measured at its maximum (settings, deletes batch, select, mark)
     expect(m.perJob.backupTick).toBeLessThanOrEqual(EXPECTED_BACKUP_D1_QUERIES)
     expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
+    // retention did its work in the same invocation
+    expect(await env.ATTACHMENTS.get(A5_KEY)).toBeNull()
+    const purged = await env.DB.prepare('SELECT purged_at FROM attachments WHERE id = ?')
+      .bind(A5_ATT)
+      .first<{ purged_at: number | null }>()
+    expect(purged?.purged_at).toBeGreaterThanOrEqual(now)
+    expect(
+      await env.DB.prepare("SELECT id FROM audit_logs WHERE id = 'a5-audit'").first(),
+    ).toBeNull()
     const state = await env.DB.prepare('SELECT status, state_json FROM backups WHERE id = ?')
       .bind(job.id)
       .first<{ status: string; state_json: string }>()
     // the step read six tables (one page each)
     expect(state?.status).toBe('running')
     expect(JSON.parse(state?.state_json ?? '{}')).toMatchObject({ phase: 'tables', table: 6 })
+  })
+
+  test('retention at its maximum on D1: 500 rows per table and 10 attachments in ≤ 6 queries (4 measured)', async () => {
+    const now = Date.now()
+    const old = now - 100 * DAY_MS
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO settings (key, value_json, updated_at) VALUES ('retention', ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+      ).bind(JSON.stringify({ outboxDays: 7, auditDays: 30, closedAttachmentDays: 30 }), now),
+      env.DB.prepare(
+        `INSERT INTO users (id, sub2api_user_id, email, username, sub2api_role, status, created_at,
+          updated_at) VALUES ('r-u', 851, 'r@x.com', 'r', 'user', 'active', ?, ?)`,
+      ).bind(old, old),
+      env.DB.prepare(
+        `INSERT INTO categories (id, name_zh, name_en, created_at, updated_at)
+          VALUES ('r-cat', '计费', 'Billing', ?, ?)`,
+      ).bind(old, old),
+      env.DB.prepare(
+        `INSERT INTO tickets (id, number, requester_id, subject, category_id, priority, status,
+          created_at, updated_at, last_activity_at, closed_at, status_changed_at)
+          VALUES ('r-t', 1199, 'r-u', 'Old', 'r-cat', 'normal', 'closed', ?, ?, ?, ?, ?)`,
+      ).bind(old, old, old, old, old),
+      env.DB.prepare(
+        `INSERT INTO messages (id, ticket_id, author_id, kind, body, created_at)
+          VALUES ('r-m', 'r-t', 'r-u', 'reply', 'images', ?)`,
+      ).bind(old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 11)
+         INSERT INTO attachments (id, uploader_id, ticket_id, message_id, storage_key, mime, size,
+           created_at)
+         SELECT printf('0190c000-0000-7000-8000-%012d', x), 'r-u', 'r-t', 'r-m',
+           printf('att/2026/01/0190c000-0000-7000-8000-%012d', x), 'image/png', 3, ? + x FROM n`,
+      ).bind(old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+         INSERT INTO audit_logs (id, action, target_type, target_id, created_at)
+         SELECT 'r-audit-' || x, 'ticket.update', 'ticket', 'x', ? + x FROM n`,
+      ).bind(old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+         INSERT INTO notification_events (id, ticket_id, recipient_id, kind, created_at, outbox_id)
+         SELECT 'r-ev-' || x, 'r-t', 'r-u', 'agent_replied', ? + x, 'skipped' FROM n`,
+      ).bind(old),
+      env.DB.prepare(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 501)
+         INSERT INTO email_outbox (id, kind, to_email, locale, subject, text_body, html_body,
+           headers_json, status, created_at, updated_at)
+         SELECT 'r-ob-' || x, 'agent_replied', 'r@x.com', 'en', 's', 't', 'h', '{}', 'sent',
+           ? + x, ? + x FROM n`,
+      ).bind(old, old),
+    ])
+    for (let x = 1; x <= 11; x++) {
+      await env.ATTACHMENTS.put(
+        `att/2026/01/0190c000-0000-7000-8000-${String(x).padStart(12, '0')}`,
+        new Uint8Array([1]),
+      )
+    }
+    const m = await runCronMeasured(AUTOMATION_CRON, now, workerEnv)
+    expect(m.perJob.purgeRetention).toBeLessThanOrEqual(EXPECTED_RETENTION_D1_QUERIES)
+    // measured: settings 1 + the three deletes in one batch 1 + attachment select 1 + mark 1
+    expect(m.perJob.purgeRetention).toBe(4)
+    expect(m.total).toBeLessThanOrEqual(FIVE_MINUTE_CRON_D1_QUERIES_MAX)
+    const done = m.logs.find(
+      (l) => l.msg === 'scheduled job finished' && l.data?.job === 'purgeRetention',
+    )
+    expect(done?.data).toMatchObject({
+      events: 500,
+      outbox: 500,
+      audit: 500,
+      attachments: 10,
+      storageDown: 0,
+    })
+    const left = await env.DB.prepare(
+      `SELECT (SELECT count(*) FROM audit_logs WHERE id LIKE 'r-audit-%') AS a,
+        (SELECT count(*) FROM notification_events WHERE id LIKE 'r-ev-%') AS e,
+        (SELECT count(*) FROM email_outbox WHERE id LIKE 'r-ob-%') AS o,
+        (SELECT count(*) FROM attachments WHERE ticket_id = 'r-t' AND purged_at IS NULL) AS p`,
+    ).first<{ a: number; e: number; o: number; p: number }>()
+    expect(left).toEqual({ a: 1, e: 1, o: 1, p: 1 })
+    // the 11th (youngest) image is still there; the other ten are gone
+    expect(
+      await env.ATTACHMENTS.get('att/2026/01/0190c000-0000-7000-8000-000000000011'),
+    ).not.toBeNull()
+    expect(await env.ATTACHMENTS.get('att/2026/01/0190c000-0000-7000-8000-000000000001')).toBeNull()
+    await env.DB.prepare("DELETE FROM settings WHERE key = 'retention'").run()
   })
 
   test('the 15-minute cron at its maximum (41 orphans, 5000+ stale rate limits) stays within the D1 limit', async () => {
@@ -367,8 +519,12 @@ const EXPECTED_D1_QUERIES = 42
  */
 const EXPECTED_AUTOMATION_D1_QUERIES = 19
 
+const DAY_MS = 86_400_000
+const A5_ATT = '0190d000-0000-7000-8000-000000000001'
+const A5_KEY = `att/2026/01/${A5_ATT}`
+
 /**
- * The whole 5-minute cron: automation 19 + retention ≤ 6 (EXPECTED_RETENTION_D1_QUERIES, Task 6)
+ * The whole 5-minute cron: automation 19 + retention ≤ 6 (EXPECTED_RETENTION_D1_QUERIES)
  * + backup ≤ 13 (EXPECTED_BACKUP_D1_QUERIES), two below the 40-query budget.
  */
 const FIVE_MINUTE_CRON_D1_QUERIES_MAX = 38

@@ -238,17 +238,20 @@ async function findTag(db: Db, id: string) {
 
 /**
  * Admin rename. A new spelling of the same name is allowed; another tag's name is 409 TAG_EXISTS
- * (tags are not merged). Audit `tag.rename { from, to }`.
+ * (tags are not merged). Audit `tag.rename { from, to }`, guarded on the tag now carrying the new
+ * name: a tag deleted after the read is 404 TAG_NOT_FOUND with no audit.
  */
 export async function renameTag(
   deps: AppDeps,
   actorId: string,
   id: string,
   rawName: string,
+  hooks: { afterRead?: () => Promise<unknown> } = {},
 ): Promise<TagDto> {
   const { db } = deps
   const next = checkName(rawName)
   const tag = await findTag(db, id)
+  await hooks.afterRead?.()
   if (tag.name === next.name) return { id, name: tag.name }
   if (next.lower !== tag.nameLower) {
     const clash = await db
@@ -259,14 +262,15 @@ export async function renameTag(
     if (clash) throw tagExists()
   }
   const now = deps.now()
+  let renamed: number | undefined
   try {
-    await atomic(db, deps.dialect, [
+    ;[renamed] = await atomic(db, deps.dialect, [
       db
         .updateTable('tags')
         .set({ name: next.name, nameLower: next.lower })
         .where('id', '=', id)
         .compile(),
-      auditQuery(
+      guardedAuditQuery(
         db,
         {
           actorId,
@@ -276,12 +280,16 @@ export async function renameTag(
           data: { from: tag.name, to: next.name },
         },
         now,
+        sql`exists (select 1 from tags where id = cast(${id} as text)
+          and name = cast(${next.name} as text))`,
       ),
     ])
   } catch (err) {
     if (isUniqueViolation(err)) throw tagExists()
     throw err
   }
+  // Deleted between the read and the write: nothing was renamed (and the audit guard failed).
+  if (renamed === 0) throw tagNotFound()
   return { id, name: next.name }
 }
 

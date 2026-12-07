@@ -36,32 +36,49 @@ function fromBase64Url(s: string): Uint8Array {
   return Uint8Array.from(bin, (ch) => ch.charCodeAt(0))
 }
 
-/** `exp` is rounded up to a 5-minute boundary so repeated renders share a cacheable URL. */
+const GENERATION_RE = /^(0|[1-9]\d{0,15})$/
+
+/** MAC input: the generation is bound into the signature, so it cannot be swapped in the URL. */
+const macInput = (id: string, exp: number | string, generation: number | string) =>
+  new TextEncoder().encode(`${id}.${exp}.${generation}`)
+
+/**
+ * `exp` is rounded up to a 5-minute boundary so repeated renders share a cacheable URL. The URL is
+ * bound to the current link generation (`g`): revoking links (domain/links.ts) also ends every
+ * attachment URL signed before.
+ */
 export async function signFileUrl(
   secret: string,
   id: string,
   now: number,
+  generation: number,
 ): Promise<{ url: string; expiresAt: number }> {
   const expiresAt = Math.ceil((now + VALID_MS) / BUCKET_MS) * BUCKET_MS
   const sig = await crypto.subtle.sign(
     'HMAC',
     await hmacKey(secret),
-    new TextEncoder().encode(`${id}.${expiresAt}`),
+    macInput(id, expiresAt, generation),
   )
   return {
-    url: `/api/files/${id}?exp=${expiresAt}&sig=${toBase64Url(new Uint8Array(sig))}`,
+    url: `/api/files/${id}?exp=${expiresAt}&sig=${toBase64Url(new Uint8Array(sig))}&g=${generation}`,
     expiresAt,
   }
 }
 
+/**
+ * `current` is the link generation now (null when it cannot be read: every URL is invalid). A URL
+ * of another generation is invalid even if it has also expired.
+ */
 export async function verifyFileUrl(
   secret: string,
   id: string,
-  exp: string,
-  sig: string,
+  q: { exp: string; sig: string; g: string },
   now: number,
+  current: number | null,
 ): Promise<'ok' | 'expired' | 'invalid'> {
-  if (!/^\d{1,16}$/.test(exp) || !SIG_RE.test(sig)) return 'invalid'
+  const { exp, sig, g } = q
+  if (!/^\d{1,16}$/.test(exp) || !SIG_RE.test(sig) || !GENERATION_RE.test(g)) return 'invalid'
+  if (current === null || g !== String(current)) return 'invalid'
   const sigBytes = fromBase64Url(sig)
   // Reject non-canonical encodings (the last char carries spare bits).
   if (toBase64Url(sigBytes) !== sig) return 'invalid'
@@ -69,7 +86,7 @@ export async function verifyFileUrl(
     'HMAC',
     await hmacKey(secret),
     sigBytes as BufferSource,
-    new TextEncoder().encode(`${id}.${exp}`),
+    macInput(id, exp, g),
   )
   if (!valid) return 'invalid'
   return now > Number(exp) ? 'expired' : 'ok'

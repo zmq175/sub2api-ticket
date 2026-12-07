@@ -77,7 +77,12 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const young = await seed(c, u.userId, 47)
     const old = await seed(c, u.userId, 49)
     const linked = await seed(c, u.userId, 49, u.session)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 1, failed: 0, skipped: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 1,
+      failed: 0,
+      skipped: 0,
+      storageDown: 0,
+    })
     expect(await rowExists(c, old.id)).toBe(false)
     expect(await objExists(c, old.key)).toBe(false)
     for (const a of [young, linked]) {
@@ -109,7 +114,12 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
       .set({ storageKey: segment })
       .where('id', '=', old.id)
       .execute()
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1, skipped: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 0,
+      failed: 1,
+      skipped: 0,
+      storageDown: 0,
+    })
     expect(calls).toEqual([])
     expect(await mem.get(segment)).not.toBeNull()
     // The row is gone, so it cannot block later purges.
@@ -133,7 +143,12 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const c = await createTestContext({ dialect: d, storage: store })
     const u = await loginAs(c, { id: 10, email: 'u@x.com' })
     const old = await seed(c, u.userId, 49)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1, skipped: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 0,
+      failed: 1,
+      skipped: 0,
+      storageDown: 0,
+    })
     expect(await rowExists(c, old.id)).toBe(false)
     expect(
       c.logs.some((l) => l.includes('orphan blob left after purge') && l.includes(old.key)),
@@ -163,7 +178,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
         },
       },
     )
-    expect(res).toEqual({ deleted: 0, failed: 0, skipped: 1 })
+    expect(res).toEqual({ deleted: 0, failed: 0, skipped: 1, storageDown: 0 })
     expect(await objExists(c, race.key)).toBe(true)
     const row = await c.db
       .selectFrom('attachments')
@@ -182,6 +197,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
       deleted: 1,
       failed: 0,
       skipped: 0,
+      storageDown: 0,
     })
     expect(await rowExists(c, a.id)).toBe(false)
     expect(await rowExists(c, b.id)).toBe(true)
@@ -302,6 +318,7 @@ describe('scheduled jobs', () => {
       ['deliverOutbox', 1],
       ['purgeOrphanAttachments', 15],
       ['sweepRateLimits', 15],
+      ['purgeRetention', 5],
       ['backupTick', 5],
     ])
   })
@@ -320,6 +337,7 @@ describe('scheduled jobs', () => {
       'autoResolve',
       'autoClose',
       'purgePresence',
+      'purgeRetention',
       'backupTick',
     ])
     expect(jobsForCron('0 * * * *')).toBeNull()

@@ -1,12 +1,13 @@
-// Email link generation (P4): `links = { generation }`, default 0. Link codes are MACed with a key
-// derived for the current generation and link sessions carry it (`scp.g`), so raising it
-// invalidates every issued code and every existing link session at once (true revocation; the
-// P3 switch `linksEnabled` only pauses, see ruling R10).
+// Email link generation (P4): `links = { generation, nonce }`, default 0. Link codes are MACed
+// with a key derived for the current generation, link sessions carry it (`scp.g`) and attachment
+// URLs are signed for it (`g`), so raising it invalidates every issued code, every existing link
+// session and every attachment URL at once (true revocation; the P3 switch `linksEnabled` only
+// pauses, see ruling R10). A row that exists but cannot be read fails closed (P5).
 import { sql } from 'kysely'
 import { z } from 'zod'
 import { atomic } from '../db/atomic'
 import type { AppDeps } from '../deps'
-import { uuidv7 } from '../ids'
+import { shouldLog } from '../logging/logger'
 import { guardedAuditQuery } from './audit'
 import { parseNotificationSettings } from './email-settings'
 import { readSettingsJson } from './settings'
@@ -18,39 +19,76 @@ const Generation = z
   .min(0)
   .max(Number.MAX_SAFE_INTEGER - 1)
 
-/** The generation in a stored `links` value (raw JSON); 0 when unset or unreadable. */
-export function linkGenerationOf(stored: unknown): number {
-  if (!stored || typeof stored !== 'object') return 0
+/**
+ * The generation in a stored `links` value (parsed JSON; `undefined` when there is no row): 0 when
+ * unset, null when the row exists but holds no valid generation (unparseable JSON is passed as
+ * null by the readers below). Callers fail closed on null: no link code verifies, no link session
+ * or attachment URL is accepted, until an admin revokes links (which repairs the row).
+ */
+export function linkGenerationOf(stored: unknown): number | null {
+  if (stored === undefined) return 0
+  if (!stored || typeof stored !== 'object') return null
   const g = Generation.safeParse((stored as { generation?: unknown }).generation)
-  return g.success ? g.data : 0
+  return g.success ? g.data : null
+}
+
+/**
+ * The generation from rows read with `readSettingsJson(…, { unreadable })`; logs a broken row at
+ * most once an hour (it is checked on every link request).
+ */
+export function linkGenerationFrom(
+  deps: Pick<AppDeps, 'logger' | 'now'>,
+  rows: Map<string, unknown>,
+  unreadable: Set<string>,
+): number | null {
+  const g = linkGenerationOf(unreadable.has(LINKS_KEY) ? null : rows.get(LINKS_KEY))
+  if (g === null && shouldLog(deps.logger, 'links-unreadable', deps.now())) {
+    deps.logger.error(
+      'links setting is unreadable: email links, link sessions and attachment URLs are refused until an admin revokes links',
+    )
+  }
+  return g
 }
 
 export interface LinkAccess {
   /** P3 switch (`email.notifications.linksEnabled`). */
   enabled: boolean
-  generation: number
+  /** null: the stored generation is unreadable (fail closed). */
+  generation: number | null
 }
 
 /**
- * What a link exchange or a link session needs, in one query over two small rows (the
- * notification settings and `links`; never the `general` row with its logo).
+ * What a link exchange, a link session or a signed attachment URL needs, in one query over two
+ * small rows (the notification settings and `links`; never the `general` row with its logo).
  */
-export async function getLinkAccess(deps: Pick<AppDeps, 'db' | 'env'>): Promise<LinkAccess> {
-  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, LINKS_KEY])
+export async function getLinkAccess(
+  deps: Pick<AppDeps, 'db' | 'env' | 'logger' | 'now'>,
+): Promise<LinkAccess> {
+  const unreadable = new Set<string>()
+  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, LINKS_KEY], { unreadable })
   return {
     enabled: parseNotificationSettings(rows.get(NOTIFICATIONS_KEY), deps.env).linksEnabled,
-    generation: linkGenerationOf(rows.get(LINKS_KEY)),
+    generation: linkGenerationFrom(deps, rows, unreadable),
   }
 }
 
 const MAX_ATTEMPTS = 5
 
 /**
- * Raises the generation by one and audits `links.revoke { generation }`. The write is guarded on
- * the value it read (compare-and-set), so two concurrent revocations give two increments; a lost
- * race reads again. Queries per attempt: read, batch (write + guarded audit), landing check.
+ * Raises the generation to `max(prev + 1, now)` and audits `links.revoke { generation }`; `prev`
+ * counts as 0 when the row is unreadable, so a repaired row is still above every generation issued
+ * before (they never exceed the clock at the time they were written), and in normal operation it
+ * keeps increasing. The stored value `{ generation, nonce }` carries a random nonce: the write is
+ * a compare-and-set on the value read, and the audit is guarded on this attempt's own nonce, so
+ * two revocations in the same millisecond give two increments with two audits (a lost race reads
+ * again), never one increment with two audits. Queries per attempt: read, batch (write + guarded
+ * audit; the batch reports whether each landed).
  */
-export async function revokeLinks(deps: AppDeps, actorId: string): Promise<{ generation: number }> {
+export async function revokeLinks(
+  deps: AppDeps,
+  actorId: string,
+  hooks: { afterRead?: () => Promise<unknown> } = {},
+): Promise<{ generation: number }> {
   const { db } = deps
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const row = await db
@@ -62,12 +100,13 @@ export async function revokeLinks(deps: AppDeps, actorId: string): Promise<{ gen
     try {
       current = row ? JSON.parse(row.valueJson) : undefined
     } catch {
-      current = undefined
+      current = null
     }
-    const generation = linkGenerationOf(current) + 1
-    const valueJson = JSON.stringify({ generation })
+    await hooks.afterRead?.()
     const now = deps.now()
-    const auditId = uuidv7()
+    const prev = linkGenerationOf(current) ?? 0
+    const generation = Math.min(Math.max(prev + 1, now), Number.MAX_SAFE_INTEGER - 1)
+    const valueJson = JSON.stringify({ generation, nonce: crypto.randomUUID() })
     const write = row
       ? db
           .updateTable('settings')
@@ -80,7 +119,7 @@ export async function revokeLinks(deps: AppDeps, actorId: string): Promise<{ gen
           .values({ key: LINKS_KEY, valueJson, updatedAt: now })
           .onConflict((oc) => oc.column('key').doNothing())
           .compile()
-    await atomic(db, deps.dialect, [
+    const [, audited] = await atomic(db, deps.dialect, [
       write,
       guardedAuditQuery(
         db,
@@ -93,16 +132,10 @@ export async function revokeLinks(deps: AppDeps, actorId: string): Promise<{ gen
         },
         now,
         sql`exists (select 1 from settings where key = cast(${LINKS_KEY} as text)
-          and value_json = cast(${valueJson} as text) and updated_at = cast(${now} as bigint))`,
-        auditId,
+          and value_json = cast(${valueJson} as text))`,
       ),
     ])
-    const landed = await db
-      .selectFrom('auditLogs')
-      .select('id')
-      .where('id', '=', auditId)
-      .executeTakeFirst()
-    if (landed) return { generation }
+    if (audited === 1) return { generation }
   }
   throw new Error('links.revoke: lost the compare-and-set race repeatedly')
 }

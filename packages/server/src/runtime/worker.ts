@@ -5,7 +5,7 @@ import { createD1Db } from '../db/d1'
 import { type AppDeps, type MailDeps, workerMailCapabilities } from '../deps'
 import { parseEnv } from '../env'
 import { jobsForCron, runJobs, runScheduledJobs } from '../jobs/scheduled'
-import { createLogger } from '../logging/logger'
+import { createLogger, redact } from '../logging/logger'
 import { connectWorker } from '../mail/socket-worker'
 import { securityHeaderValues } from '../security/headers'
 import { createR2Store } from '../storage/r2'
@@ -119,7 +119,18 @@ export default {
     try {
       deps = getApp(env).deps
     } catch (err) {
-      if (!(err instanceof MissingBindingError)) throw err
+      if (!(err instanceof MissingBindingError)) {
+        // No logger exists yet (env parsing is what failed): write the line ourselves, so the
+        // reason shows in the Workers logs next to the failed invocation.
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            msg: 'worker startup failed',
+            data: redact({ cron: controller.cron, err }),
+          }),
+        )
+        throw err
+      }
       logMisconfig(err)
       return
     }

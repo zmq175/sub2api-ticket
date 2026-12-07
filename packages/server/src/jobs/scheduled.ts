@@ -7,6 +7,7 @@ import { autoClose, autoResolve, slaWarnings } from '../domain/automation'
 import { coalesceNotifications, deliverOutbox } from '../domain/outbox'
 import { purgePresence } from '../domain/presence'
 import { sweepRateLimits } from '../domain/rate-limit'
+import { purgeRetention } from '../domain/retention'
 
 export interface Job {
   name: string
@@ -40,6 +41,8 @@ export const jobs: Job[] = [
     everyMinutes: 15,
     run: (d) => sweepRateLimits(d.db, d.now(), 1000, d.dialect === 'd1' ? 5 : 10),
   },
+  // Data retention (D1: ≤ 6 queries, EXPECTED_RETENTION_D1_QUERIES; ≤ 10 R2 deletes).
+  { name: 'purgeRetention', everyMinutes: 5, run: async (d) => ({ ...(await purgeRetention(d)) }) },
   // Last, so a step the platform kills for CPU time (Workers Free) never stops the automation
   // run in the same invocation. D1: ≤ 13 queries (EXPECTED_BACKUP_D1_QUERIES).
   {

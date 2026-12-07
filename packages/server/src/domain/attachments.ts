@@ -14,6 +14,7 @@ import {
 import { signFileUrl, verifyFileUrl } from '../security/file-url'
 import { assertAttachmentKey, isAttachmentKey } from '../storage/types'
 import { getLimits } from './limits'
+import { getLinkAccess } from './links'
 import { consumeQuota, refundQuota } from './rate-limit'
 import { getAttachmentSettings } from './settings'
 import type { UserRow } from './users'
@@ -50,8 +51,22 @@ export function sanitizeFilename(raw: string | null): string | null {
   return name === '' ? null : name
 }
 
-export async function toAttachmentDto(deps: AppDeps, row: AttachmentRow): Promise<AttachmentDto> {
-  const { url, expiresAt } = await signFileUrl(deps.env.APP_SECRET, row.id, deps.now())
+/**
+ * `generation` is the link generation the URL is signed for: the caller reads it once per request
+ * (`getLinkAccess`) and passes it to every attachment, so a list costs one settings read, not one
+ * per image. No URL (`url` and `expiresAt` null) when it is null (unreadable `links` row: fail
+ * closed) or when the retention policy has deleted the file (`purgedAt`).
+ */
+export async function toAttachmentDto(
+  deps: AppDeps,
+  row: AttachmentRow,
+  generation: number | null,
+): Promise<AttachmentDto> {
+  const purgedAt = row.purgedAt === null || row.purgedAt === undefined ? null : Number(row.purgedAt)
+  const { url, expiresAt } =
+    generation === null || purgedAt !== null
+      ? { url: null, expiresAt: null }
+      : await signFileUrl(deps.env.APP_SECRET, row.id, deps.now(), generation)
   return {
     id: row.id,
     mime: row.mime as AttachmentMime,
@@ -61,7 +76,7 @@ export async function toAttachmentDto(deps: AppDeps, row: AttachmentRow): Promis
     filename: row.filename,
     url,
     expiresAt,
-    purgedAt: row.purgedAt ?? null,
+    purgedAt,
   }
 }
 
@@ -169,7 +184,7 @@ export async function uploadAttachment(
     await refund()
     throw err
   }
-  return toAttachmentDto(deps, row)
+  return toAttachmentDto(deps, row, (await getLinkAccess(deps)).generation)
 }
 
 export async function deleteAttachment(deps: AppDeps, user: UserRow, id: string): Promise<void> {
@@ -217,18 +232,20 @@ function contentDisposition(filename: string | null): string {
 export async function serveFile(
   deps: AppDeps,
   id: string,
-  exp: string,
-  sig: string,
+  q: { exp: string; sig: string; g: string },
   method: 'GET' | 'HEAD',
 ): Promise<Response> {
-  const check = await verifyFileUrl(deps.env.APP_SECRET, id, exp, sig, deps.now())
+  const { generation } = await getLinkAccess(deps)
+  const check = await verifyFileUrl(deps.env.APP_SECRET, id, q, deps.now(), generation)
   if (check === 'invalid') throw new AppError(403, 'FILE_LINK_INVALID', 'File link is invalid')
   if (check === 'expired') throw new AppError(403, 'FILE_LINK_EXPIRED', 'File link has expired')
-  const row = await deps.db
+  const found = await deps.db
     .selectFrom('attachments')
     .selectAll()
     .where('id', '=', id)
     .executeTakeFirst()
+  // Deleted by the retention policy: the row stays, the file is gone.
+  const row = found && found.purgedAt === null ? found : undefined
   if (row && !isAttachmentKey(row.storageKey)) {
     deps.logger.error('attachment row has a non-attachment storage key', {
       attachmentId: row.id,
@@ -320,8 +337,11 @@ export async function attachmentsByMessage(
     ),
   )
   const rows = parts.flat()
-  // Signing is independent per attachment: all URLs of a response are signed in parallel.
-  const dtos = await Promise.all(rows.map((row) => toAttachmentDto(deps, row)))
+  if (rows.length === 0) return out
+  // One settings read for the whole list (not one per image); signing is independent per
+  // attachment, so all URLs of a response are signed in parallel.
+  const { generation } = await getLinkAccess(deps)
+  const dtos = await Promise.all(rows.map((row) => toAttachmentDto(deps, row, generation)))
   rows.forEach((row, i) => {
     const list = out.get(row.messageId as string) ?? []
     list.push(dtos[i] as AttachmentDto)
@@ -334,12 +354,20 @@ const ORPHAN_TTL_MS = 48 * 3600 * 1000
 const PURGE_BATCH = 200
 
 /** Deletes uploads never linked to a message after the TTL. The row is claimed first (guarded
- * delete), so an attachment linked meanwhile is skipped and its object is never touched. */
+ * delete), so an attachment linked meanwhile is skipped and its object is never touched. When the
+ * store is unusable (`check()` throws) the run does nothing: claiming rows then would leave their
+ * files behind for good (`storageDown: 1`). */
 export async function purgeOrphanAttachments(
   deps: AppDeps,
   opts: { olderThanMs?: number; batch?: number } = {},
   hooks: { afterSelect?: () => Promise<void> } = {},
-): Promise<{ deleted: number; failed: number; skipped: number }> {
+): Promise<{ deleted: number; failed: number; skipped: number; storageDown: number }> {
+  try {
+    await deps.storage.check()
+  } catch (err) {
+    deps.logger.warn('orphan attachment purge skipped: storage is unavailable', { err })
+    return { deleted: 0, failed: 0, skipped: 0, storageDown: 1 }
+  }
   const cutoff = deps.now() - (opts.olderThanMs ?? ORPHAN_TTL_MS)
   const rows = await deps.db
     .selectFrom('attachments')
@@ -386,5 +414,5 @@ export async function purgeOrphanAttachments(
       deps.logger.warn('orphan blob left after purge', { key: r.storageKey, err })
     }
   }
-  return { deleted, failed, skipped }
+  return { deleted, failed, skipped, storageDown: 0 }
 }

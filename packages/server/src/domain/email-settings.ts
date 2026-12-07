@@ -11,6 +11,7 @@ import type { Db } from '../db/schema'
 import type { AppDeps, MailCapabilities } from '../deps'
 import type { Env } from '../env'
 import { AppError } from '../errors'
+import { shouldLog } from '../logging/logger'
 import { openSecret, SecretBoxError, sealSecret } from '../security/secret-box'
 import { auditQuery } from './audit'
 import { readSettingsJson } from './settings'
@@ -374,7 +375,10 @@ export async function resolveEmailConfig(deps: AppDeps): Promise<EmailConfigStat
     opened = need.sealed ? await openSecret(secret, need.sealed) : null
   } catch (err) {
     if (err instanceof SecretBoxError) {
-      deps.logger.error(SECRET_UNREADABLE)
+      // Checked on every delivery run (each minute): one line an hour is enough.
+      if (shouldLog(deps.logger, 'email-secret-unreadable', deps.now())) {
+        deps.logger.error(SECRET_UNREADABLE)
+      }
       return { state: 'unusable', reason: SECRET_UNREADABLE }
     }
     throw err

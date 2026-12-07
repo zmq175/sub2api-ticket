@@ -9,6 +9,7 @@ import { uuidv7 } from '../../src/ids'
 import { createLogger } from '../../src/logging/logger'
 import { LINK_TTL_MS, signTicketLink } from '../../src/security/ticket-link'
 import { createMemoryStore } from '../../src/storage/memory'
+import { makePng } from '../attachment-fixtures'
 import { createFakeSub2api } from '../fake-sub2api'
 import { countingD1 } from './counting-d1'
 
@@ -183,5 +184,82 @@ describe('email links on D1', () => {
     await env.DB.prepare(`DELETE FROM email_outbox WHERE id IN (${ids.map(() => '?').join(',')})`)
       .bind(...ids)
       .run()
+  })
+
+  test('attachment URLs on D1: one link-generation read per response, however many images', async () => {
+    const sub2api = createFakeSub2api()
+    const counted = countingD1(env.DB)
+    const deps = {
+      db: createD1Db(counted.db),
+      dialect: 'd1' as const,
+      fetch: sub2api.fetch,
+      env: parseEnv(rawEnv),
+      now: () => Date.now(),
+      logger: createLogger('error'),
+      storage: createMemoryStore(),
+      mailCapabilities: NODE_MAIL_CAPABILITIES,
+      mail: {},
+      clientIpSource: 'cf-connecting-ip' as const,
+    }
+    const app = createApp(deps)
+    const call = (session: string, method: string, path: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: {
+          authorization: `Bearer ${session}`,
+          'content-type': 'application/json',
+          'cf-connecting-ip': '198.51.100.32',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    sub2api.addUser({ token: 'tok-983', id: 983, email: 'user983@x.com', role: 'user' })
+    const ex = await app.request('/api/auth/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'tok-983' }),
+    })
+    const session = (await j(ex)).session as string
+    const upload = async (pad: number) => {
+      const r = await app.request('/api/attachments', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${session}` },
+        body: makePng(pad) as BodyInit,
+      })
+      expect(r.status).toBe(201)
+      return (await j(r)).id as string
+    }
+    const open = async (attachmentIds: string[]) => {
+      const r = await call(session, 'POST', '/api/tickets', {
+        subject: 'images',
+        categoryId: '00000000-0000-7000-8000-000000000001',
+        body: 'b',
+        attachmentIds,
+      })
+      expect(r.status).toBe(201)
+      return (await j(r)).number as number
+    }
+    const plain = await open([])
+    const withImages = await open([await upload(1), await upload(2)])
+    const reply = await call(session, 'POST', `/api/tickets/${withImages}/messages`, {
+      body: 'more',
+      attachmentIds: [await upload(3)],
+    })
+    expect(reply.status).toBe(201)
+    const detail = async (n: number) => {
+      const before = counted.count()
+      const r = await call(session, 'GET', `/api/tickets/${n}`)
+      expect(r.status).toBe(200)
+      return { n: counted.count() - before, body: await j(r) }
+    }
+    const a = await detail(plain)
+    const b = await detail(withImages)
+    const urls = b.body.messages.flatMap((m: { attachments: { url: string }[] }) =>
+      m.attachments.map((x) => x.url),
+    )
+    expect(urls).toHaveLength(3)
+    // Task 6: the link generation is read once for the response (the attachments select runs
+    // for both tickets), independent of the number of images; without images it is not read.
+    expect(b.n - a.n).toBe(1)
+    expect(b.n).toBeLessThanOrEqual(40)
   })
 })

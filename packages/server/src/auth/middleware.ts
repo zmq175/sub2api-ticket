@@ -34,8 +34,9 @@ export const scopeRestricted = () =>
  * a route that is not marked with `allowScoped` can never be reached with a scoped session.
  * Scoped sessions are revalidated on every request: user active (USER_DISABLED), links still
  * enabled (LINKS_DISABLED) and not revoked since the session was issued (its link generation is
- * the current one, else SESSION_INVALID, exactly like an expired session). Both come from one
- * read of two small settings rows, for scoped sessions only. The role stays live.
+ * the current one, else SESSION_INVALID, exactly like an expired session; an unreadable `links`
+ * row admits no link session at all). Both come from one read of two small settings rows, for
+ * scoped sessions only. The role stays live.
  */
 export function requireAuth(deps: AppDeps, opts: AuthOptions = {}): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
@@ -49,7 +50,8 @@ export function requireAuth(deps: AppDeps, opts: AuthOptions = {}): MiddlewareHa
     if (scope) {
       const links = await getLinkAccess(deps)
       if (!links.enabled) throw new AppError(403, 'LINKS_DISABLED', 'Email links are turned off')
-      if (scope.generation !== links.generation) {
+      // An unreadable generation (null) matches no session: fail closed, like an expired one.
+      if (links.generation === null || scope.generation !== links.generation) {
         throw new AppError(401, 'SESSION_INVALID', 'Session missing or invalid')
       }
       if (!opts.scoped) throw scopeRestricted()

@@ -57,8 +57,14 @@ export async function putAttachmentSettings(
 /**
  * Raw parsed JSON of several settings keys in one query. A missing key, or a row whose JSON does
  * not parse, is absent from the map; callers validate the values (a bad row means defaults).
+ * Callers that must tell the two apart (a security setting fails closed) pass `unreadable`: the
+ * keys whose row exists but does not parse are added to it.
  */
-export async function readSettingsJson(db: Db, keys: string[]): Promise<Map<string, unknown>> {
+export async function readSettingsJson(
+  db: Db,
+  keys: string[],
+  opts: { unreadable?: Set<string> } = {},
+): Promise<Map<string, unknown>> {
   const rows = await db
     .selectFrom('settings')
     .select(['key', 'valueJson'])
@@ -69,7 +75,8 @@ export async function readSettingsJson(db: Db, keys: string[]): Promise<Map<stri
     try {
       out.set(r.key, JSON.parse(r.valueJson))
     } catch {
-      // unparseable: treated as unset
+      // unparseable: treated as unset, unless the caller asked to know
+      opts.unreadable?.add(r.key)
     }
   }
   return out

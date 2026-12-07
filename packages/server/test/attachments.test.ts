@@ -76,7 +76,7 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
       filename: 'a.jpg',
     })
     expect(dto.size).toBeLessThan(input.length)
-    expect(dto.url).toMatch(/^\/api\/files\/.+\?exp=\d+&sig=[\w-]+$/)
+    expect(dto.url).toMatch(/^\/api\/files\/.+\?exp=\d+&sig=[\w-]+&g=0$/)
     const row = await db.selectFrom('attachments').selectAll().executeTakeFirstOrThrow()
     expect(row).toMatchObject({
       id: dto.id,
@@ -426,7 +426,7 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect(r.status).toBe(404)
     expect((await j(r)).error.code).toBe('ATTACHMENT_NOT_FOUND')
     const { signFileUrl } = await import('../src/security/file-url')
-    const ghost = await signFileUrl(deps.env.APP_SECRET, 'nope', deps.now())
+    const ghost = await signFileUrl(deps.env.APP_SECRET, 'nope', deps.now(), 0)
     expect((await app.request(ghost.url)).status).toBe(404)
   })
 

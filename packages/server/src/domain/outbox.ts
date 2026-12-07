@@ -49,7 +49,7 @@ import {
   resolveEmailConfig,
   type StoredEmailSettings,
 } from './email-settings'
-import { linkGenerationOf } from './links'
+import { linkGenerationFrom } from './links'
 import type { NotificationPayload } from './notify'
 import { readSettingsJson } from './settings'
 import { EMAIL_KEY, GENERAL_KEY, LINKS_KEY, NOTIFICATIONS_KEY } from './settings-keys'
@@ -195,15 +195,21 @@ function prefFor(kind: string, recipientId: string, ticket: TicketInfo): Unsubsc
   }
 }
 
-/** Effective notification settings plus the link generation the codes are signed for. */
-type MailSettings = NotificationSettings & { linkGeneration: number }
+/** Effective notification settings plus the link generation the codes are signed for (null:
+ *  the `links` row is unreadable, so mails carry the plain open-in-site link, no code). */
+type MailSettings = NotificationSettings & { linkGeneration: number | null }
 
 /** One query: notification settings (with the `general` overlay) and the link generation. */
-async function getMailSettings(deps: Pick<AppDeps, 'db' | 'env'>): Promise<MailSettings> {
-  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY, LINKS_KEY])
+async function getMailSettings(
+  deps: Pick<AppDeps, 'db' | 'env' | 'logger' | 'now'>,
+): Promise<MailSettings> {
+  const unreadable = new Set<string>()
+  const rows = await readSettingsJson(deps.db, [NOTIFICATIONS_KEY, GENERAL_KEY, LINKS_KEY], {
+    unreadable,
+  })
   return {
     ...notificationSettingsFrom(rows, deps.env),
-    linkGeneration: linkGenerationOf(rows.get(LINKS_KEY)),
+    linkGeneration: linkGenerationFrom(deps, rows, unreadable),
   }
 }
 
@@ -253,7 +259,7 @@ async function renderMail(
   let link: string
   // The resolved mail's rating link: the ticket page scrolled to its rating form.
   let ratingLink: string
-  if (notif.linksEnabled) {
+  if (notif.linksEnabled && notif.linkGeneration !== null) {
     const k = await signTicketLink(secret, {
       ticketId: ticket.id,
       userId: recipient.id,

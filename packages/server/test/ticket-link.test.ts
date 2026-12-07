@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'vitest'
 import { SESSION_TTL_MS } from '../src/auth/session'
+import { revokeLinks } from '../src/domain/links'
 import { deriveKey } from '../src/security/derive-key'
 import {
   LINK_TTL_MS,
@@ -611,7 +612,9 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
 
     const r = await c.call(c.admin, 'POST', '/api/admin/links/revoke')
     expect(r.status).toBe(200)
-    expect(await j(r)).toEqual({ generation: 1 })
+    // max(prev + 1, now): the clock, so it is above any generation ever issued
+    const g1 = c.deps.now()
+    expect(await j(r)).toEqual({ generation: g1 })
 
     // issued codes: LINK_INVALID (not expired)
     const ex = await exchangeLink(c, c.a.number, k)
@@ -627,7 +630,7 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
       ...c.a,
       userId: c.user.userId,
       exp: c.deps.now() + 1000,
-      generation: 1,
+      generation: g1,
     })
     c.advance(1001)
     const expired = await c.call(expiring, 'GET', '/api/me')
@@ -636,12 +639,15 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     expect((await c.call(c.user, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
 
     // codes of the new generation (new mails) work
-    const fresh = await linkSession(c, { ...c.a, userId: c.user.userId, generation: 1 })
+    const fresh = await linkSession(c, { ...c.a, userId: c.user.userId, generation: g1 })
     expect((await c.call(fresh, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
 
     // each revocation raises the generation and is audited
+    // the clock moved on since: the clock again (always above the previous one)
+    const g2 = c.deps.now()
+    expect(g2).toBeGreaterThan(g1)
     expect(await j(await c.call(c.admin, 'POST', '/api/admin/links/revoke'))).toEqual({
-      generation: 2,
+      generation: g2,
     })
     const gone = await c.call(fresh, 'GET', '/api/me')
     expect([gone.status, await c.code(gone)]).toEqual([401, 'SESSION_INVALID'])
@@ -656,15 +662,140 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
         actorId: c.admin.userId,
         targetType: 'settings',
         targetId: 'links',
-        dataJson: { generation: 1 },
+        dataJson: { generation: g1 },
       },
       {
         actorId: c.admin.userId,
         targetType: 'settings',
         targetId: 'links',
-        dataJson: { generation: 2 },
+        dataJson: { generation: g2 },
       },
     ])
+  })
+
+  /** A ticket by `user` whose first message carries one image; returns its signed URL. */
+  async function imageTicket(c: Awaited<ReturnType<typeof setup>>) {
+    const up = await c.app.request('/api/attachments', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${c.user.session}` },
+      body: makePng(7) as BodyInit,
+    })
+    expect(up.status).toBe(201)
+    const att = await j(up)
+    const categoryId = (await c.db.selectFrom('categories').select('id').executeTakeFirstOrThrow())
+      .id
+    const r = await c.call(c.user, 'POST', '/api/tickets', {
+      subject: 'img',
+      categoryId,
+      body: 'b',
+      attachmentIds: [att.id],
+    })
+    expect(r.status).toBe(201)
+    const t = await j(r)
+    const urlNow = async (who = c.user) =>
+      (await j(await c.call(who, 'GET', `/api/tickets/${t.number}`))).messages[0].attachments[0]
+        .url as string | null
+    return { ticketId: t.id as string, number: t.number as number, urlNow }
+  }
+
+  test('corrupt links row fails closed', async () => {
+    const c = await setup()
+    const img = await imageTicket(c)
+    const k = await c.sign(c.a.ticketId, c.user.userId)
+    const s = await linkSession(c, { ...c.a, userId: c.user.userId })
+    const fileUrl = await img.urlNow()
+    expect(fileUrl).toMatch(/&g=0$/)
+    expect((await c.app.request(fileUrl as string)).status).toBe(200)
+    const unreadable = () =>
+      c.logs.filter((l) => l.includes('"level":"error"') && l.includes('links setting')).length
+
+    for (const corrupt of ['{not json', '{"generation":-1}', '"x"', 'null']) {
+      await c.db
+        .insertInto('settings')
+        .values({ key: 'links', valueJson: corrupt, updatedAt: c.deps.now() })
+        .onConflict((oc) => oc.column('key').doUpdateSet({ valueJson: corrupt }))
+        .execute()
+      // mail-link exchange: LINK_INVALID
+      const ex = await exchangeLink(c, c.a.number, k)
+      expect([corrupt, ex.status, await c.code(ex)]).toEqual([corrupt, 403, 'LINK_INVALID'])
+      // existing link session: like an expired session
+      const me = await c.call(s, 'GET', '/api/me')
+      expect([corrupt, me.status, await c.code(me)]).toEqual([corrupt, 401, 'SESSION_INVALID'])
+      // attachment URLs signed before: FILE_LINK_INVALID; new DTOs carry no URL
+      const f = await c.app.request(fileUrl as string)
+      expect([corrupt, f.status, await c.code(f)]).toEqual([corrupt, 403, 'FILE_LINK_INVALID'])
+      expect(await img.urlNow()).toBeNull()
+      // ordinary sessions keep working
+      expect((await c.call(c.user, 'GET', `/api/tickets/${c.a.number}`)).status).toBe(200)
+    }
+    // the error is logged once an hour, however many requests see it
+    expect(unreadable()).toBe(1)
+    c.advance(3600_000)
+    await c.call(s, 'GET', '/api/me')
+    await c.call(s, 'GET', '/api/me')
+    expect(unreadable()).toBe(2)
+
+    // revoking repairs the row: max(prev + 1, now) with prev = 0, so the clock
+    const r = await c.call(c.admin, 'POST', '/api/admin/links/revoke')
+    expect([r.status, await j(r)]).toEqual([200, { generation: c.deps.now() }])
+    const g = c.deps.now()
+    const ok = await linkSession(c, { ...c.a, userId: c.user.userId, generation: g })
+    expect((await c.call(ok, 'GET', '/api/me')).status).toBe(200)
+    const fresh = await img.urlNow()
+    expect(fresh).toMatch(new RegExp(`&g=${g}$`))
+    expect((await c.app.request(fresh as string)).status).toBe(200)
+  })
+
+  test('two revocations in the same millisecond write two increments and two audits, or one and one', async () => {
+    const c = await setup()
+    const now = c.deps.now()
+    let inner: { generation: number } | undefined
+    const outer = await revokeLinks(c.deps, c.admin.userId, {
+      afterRead: async () => {
+        // a second admin's revocation lands between this one's read and its write (same ms)
+        if (!inner) inner = await revokeLinks(c.deps, c.admin.userId)
+      },
+    })
+    expect(c.deps.now()).toBe(now)
+    expect(inner).toEqual({ generation: now })
+    expect(outer).toEqual({ generation: now + 1 })
+    const stored = await c.db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'links')
+      .executeTakeFirstOrThrow()
+    expect(JSON.parse(stored.valueJson)).toMatchObject({ generation: now + 1 })
+    const audits = await c.db
+      .selectFrom('auditLogs')
+      .select('dataJson')
+      .where('action', '=', 'links.revoke')
+      .execute()
+    // one audit per increment, each with the generation it wrote
+    const data = audits.map((a) => JSON.parse(a.dataJson as string) as { generation: number })
+    expect(data.sort((x, y) => x.generation - y.generation)).toEqual([
+      { generation: now },
+      { generation: now + 1 },
+    ])
+  })
+
+  test('revocation invalidates attachment URLs signed before it', async () => {
+    const c = await setup()
+    const img = await imageTicket(c)
+    const before = (await img.urlNow()) as string
+    expect((await c.app.request(before)).status).toBe(200)
+    // a URL is signed for its generation: changing g breaks the signature
+    const forged = before.replace(/&g=0$/, `&g=${c.deps.now()}`)
+    expect((await c.app.request(forged)).status).toBe(403)
+    expect((await c.call(c.admin, 'POST', '/api/admin/links/revoke')).status).toBe(200)
+    const dead = await c.app.request(before)
+    expect([dead.status, await c.code(dead)]).toEqual([403, 'FILE_LINK_INVALID'])
+    const head = await c.app.request(before, { method: 'HEAD' })
+    expect(head.status).toBe(403)
+    // the forged URL now names the current generation, but its MAC is still the old one
+    expect((await c.app.request(forged)).status).toBe(403)
+    const after = (await img.urlNow()) as string
+    expect(after).not.toBe(before)
+    expect((await c.app.request(after)).status).toBe(200)
   })
 
   test('auth responses carry Cache-Control: no-store', async () => {
