@@ -26,7 +26,7 @@
 #                       with attachments and no STORAGE_DRIVER is refused unless --skip-attachments
 # Relative paths are relative to the current directory (defaults: the repository root).
 #
-# Order of work (nothing in D1 changes before step 4):
+# Order of work (steps 0–2 only read D1; step 3 applies migrations; the data changes from step 5):
 #   0. the command line checks the whole backup and APP_SECRET (`restore --check`); exit 3: damaged
 #      or too new, exit 4: other APP_SECRET;
 #   1. schema: a D1 whose newest migration is newer than the command line's is refused (exit 1:
