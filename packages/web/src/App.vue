@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { auth, isStaff } from './auth'
 import LinkSessionBanner from './components/LinkSessionBanner.vue'
+import { publicSite } from './site'
 import { ui } from './ui'
 
 const ON = '!bg-primary/10 !text-primary font-medium'
@@ -13,29 +14,42 @@ const route = useRoute()
 const showNav = computed(() => !!auth.user && !auth.scope && !route.meta.public)
 watchEffect(() => {
   locale.value = ui.locale
-  document.title = t('app.title')
+  document.title = publicSite.value?.siteName || t('app.title')
 })
 
+type NavLink = { to: string; label: string; group?: string }
+
 const links = computed(() => {
-  const l: { to: string; label: string; group?: string }[] = [
-    { to: '/', label: t('nav.myTickets') },
-  ]
+  const admin = auth.role === 'admin'
+  const workspace = t('nav.groupWorkspace')
+  const settings = t('nav.groupSettings')
+  const email = t('nav.email')
+  const reports = t('nav.groupReports')
+  const l: NavLink[] = [{ to: '/', label: t('nav.myTickets') }]
   if (isStaff()) {
     l.push(
-      { to: '/agent', label: t('nav.agent') },
-      { to: '/me/notifications', label: t('nav.notifications') },
+      { to: '/agent', label: t('nav.agent'), group: workspace },
+      { to: '/me/notifications', label: t('nav.notifications'), group: workspace },
     )
   }
-  if (auth.role === 'admin') {
+  if (admin) {
     l.push(
-      { to: '/admin/team', label: t('nav.team') },
-      { to: '/admin/categories', label: t('nav.categories') },
-      { to: '/admin/settings/attachments', label: t('nav.attachmentSettings') },
-      { to: '/admin/email/settings', label: t('nav.emailSettings'), group: t('nav.email') },
-      { to: '/admin/email/templates', label: t('nav.emailTemplates'), group: t('nav.email') },
-      { to: '/admin/email/outbox', label: t('nav.emailOutbox'), group: t('nav.email') },
+      { to: '/admin/settings/general', label: t('nav.general'), group: settings },
+      { to: '/admin/team', label: t('nav.team'), group: settings },
+      { to: '/admin/categories', label: t('nav.categories'), group: settings },
+      { to: '/admin/tags', label: t('nav.tags'), group: settings },
+      { to: '/admin/settings/workspace', label: t('nav.visibility'), group: settings },
+      { to: '/admin/settings/sla', label: t('nav.sla'), group: settings },
+      { to: '/admin/settings/limits', label: t('nav.limits'), group: settings },
+      { to: '/admin/settings/attachments', label: t('nav.attachmentSettings'), group: settings },
+      { to: '/admin/settings/user-context', label: t('nav.userContext'), group: settings },
+      { to: '/admin/email/settings', label: t('nav.emailSettings'), group: email },
+      { to: '/admin/email/templates', label: t('nav.emailTemplates'), group: email },
+      { to: '/admin/email/outbox', label: t('nav.emailOutbox'), group: email },
     )
   }
+  if (isStaff()) l.push({ to: '/stats', label: t('nav.stats'), group: reports })
+  if (admin) l.push({ to: '/admin/audit', label: t('nav.audit'), group: reports })
   return l
 })
 </script>
@@ -47,7 +61,16 @@ const links = computed(() => {
     class="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800"
   >
     <div class="mx-auto flex max-w-6xl items-center gap-6 px-4 py-2">
-      <span v-if="!ui.embedded" class="font-semibold text-primary">{{ $t('app.title') }}</span>
+      <span v-if="!ui.embedded" class="flex shrink-0 items-center gap-2 font-semibold text-primary">
+        <img
+          v-if="publicSite?.logoUrl"
+          :src="publicSite.logoUrl"
+          alt=""
+          class="h-7 max-w-32 object-contain"
+          data-test="site-logo"
+        />
+        <span data-test="site-name">{{ publicSite?.siteName || $t('app.title') }}</span>
+      </span>
       <nav class="flex flex-wrap gap-1 text-sm">
         <template v-for="(l, i) in links" :key="l.to">
         <span

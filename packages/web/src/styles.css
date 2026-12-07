@@ -2,8 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --color-primary: #0d9488;
-  --color-primary-hover: #0f766e;
+  /* --brand is set at runtime from the site's theme color (see site.ts). */
+  --color-primary: var(--brand, #2563eb);
+  --color-primary-hover: color-mix(in oklab, var(--brand, #2563eb) 85%, black);
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;

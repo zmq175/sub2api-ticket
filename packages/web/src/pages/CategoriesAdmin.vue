@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { loadCategories } from '../categories'
 import { useErrorText } from '../format'
-import type { CategoryDto } from '../types'
+import type { AssigneeDto, CategoryDto } from '../types'
 
 const errorText = useErrorText()
 const list = ref<CategoryDto[]>([])
@@ -17,8 +17,11 @@ const blank = () => ({
   descriptionEn: '',
   sort: 0,
   active: true,
+  defaultAssigneeId: '',
 })
 const form = reactive(blank())
+
+const assignees = ref<AssigneeDto[]>([])
 
 async function load() {
   try {
@@ -27,6 +30,19 @@ async function load() {
     error.value = errorText(e)
   }
 }
+
+/** Default assignees are agents and admins (the server checks they are active: INVALID_ASSIGNEE). */
+function loadAssignees() {
+  api<AssigneeDto[]>('/api/agent/assignees').then(
+    (a) => {
+      assignees.value = a
+    },
+    () => {},
+  )
+}
+
+const assigneeName = (id: string | null | undefined) =>
+  id ? (assignees.value.find((a) => a.id === id)?.username ?? '—') : ''
 
 async function run(fn: () => Promise<unknown>) {
   busy.value = true
@@ -51,6 +67,7 @@ function edit(c: CategoryDto) {
     descriptionEn: c.descriptionEn ?? '',
     sort: c.sort,
     active: c.active,
+    defaultAssigneeId: c.defaultAssigneeId ?? '',
   })
 }
 
@@ -69,6 +86,7 @@ function save() {
     sort: sortValue(),
     descriptionZh: form.descriptionZh || undefined,
     descriptionEn: form.descriptionEn || undefined,
+    defaultAssigneeId: form.defaultAssigneeId || null,
   })
   const id = editingId.value
   run(async () => {
@@ -88,7 +106,10 @@ const toggle = (c: CategoryDto) =>
     }),
   )
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadAssignees()
+})
 </script>
 
 <template>
@@ -124,6 +145,14 @@ onMounted(load)
           @blur="form.sort = sortValue()"
         />
       </label>
+      <label class="block">
+        <span class="label">{{ $t('categories.defaultAssignee') }}</span>
+        <select id="cat-default-assignee" v-model="form.defaultAssigneeId" class="input">
+          <option value="">{{ $t('categories.noDefaultAssignee') }}</option>
+          <option v-for="a in assignees" :key="a.id" :value="a.id">{{ a.username }}</option>
+        </select>
+        <span class="mt-1 block text-xs text-gray-500">{{ $t('categories.defaultAssigneeHint') }}</span>
+      </label>
       <label class="flex items-center gap-2 self-end pb-1.5 text-sm">
         <input v-model="form.active" type="checkbox" />
         {{ $t('categories.active') }}
@@ -150,6 +179,11 @@ onMounted(load)
             <td class="px-4 py-2">
               <div class="font-medium">{{ c.nameZh }} / {{ c.nameEn }}</div>
               <div class="text-xs text-gray-500">{{ c.descriptionZh }} {{ c.descriptionEn }}</div>
+            </td>
+            <td class="px-4 py-2 text-gray-500">
+              <template v-if="c.defaultAssigneeId">
+                {{ $t('categories.defaultAssignee') }}: {{ assigneeName(c.defaultAssigneeId) }}
+              </template>
             </td>
             <td class="px-4 py-2 text-gray-500">
               {{ c.active ? $t('categories.active') : $t('categories.inactive') }}

@@ -18,3 +18,16 @@ export function useErrorText() {
     return t('errors.unknown')
   }
 }
+
+/** Returns a function that shows a number of minutes as hours and minutes ("8 h", "1 h 30 min"). */
+export function useMinutesText() {
+  const { t } = useI18n()
+  return (minutes: number | null | undefined): string => {
+    if (minutes == null || !Number.isFinite(minutes)) return '—'
+    const total = Math.round(minutes)
+    const h = Math.floor(total / 60)
+    const m = total % 60
+    if (h === 0) return t('sla.duration.m', { m })
+    return m === 0 ? t('sla.duration.h', { h }) : t('sla.duration.hm', { h, m })
+  }
+}

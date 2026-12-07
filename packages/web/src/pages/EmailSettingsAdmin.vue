@@ -3,6 +3,7 @@ import type {
   EmailProvider,
   EmailSettingsDto,
   EmailSettingsPut,
+  LinksRevokeDto,
   Locale,
   NotificationSettings,
   SmtpSecure,
@@ -54,6 +55,10 @@ const form = reactive({
   resendKeySet: false,
   clearResendKey: false,
 })
+/**
+ * `siteName` and `openInSiteUrl` moved to the General page: they are not edited here, only sent back
+ * as loaded (the P3 endpoint still requires them; the server prefers the General values).
+ */
 const notif = reactive<NotificationSettings>({
   linksEnabled: true,
   coalesceSeconds: 120,
@@ -212,6 +217,25 @@ async function saveNotif() {
   }
 }
 
+// --- Revoke every email link (two steps) -----------------------------------------------------
+const revokeAsk = ref(false)
+const revokeBusy = ref(false)
+const revokeResult = ref<{ ok: boolean; text: string } | null>(null)
+
+async function revokeLinks() {
+  revokeBusy.value = true
+  revokeResult.value = null
+  try {
+    const r = await api<LinksRevokeDto>('/api/admin/links/revoke', { method: 'POST' })
+    revokeResult.value = { ok: true, text: t('emailSettings.revokeDone', { n: r.generation }) }
+  } catch (e) {
+    revokeResult.value = { ok: false, text: errorText(e) }
+  } finally {
+    revokeBusy.value = false
+    revokeAsk.value = false
+  }
+}
+
 async function sendTest() {
   testBusy.value = true
   testResult.value = null
@@ -243,7 +267,13 @@ onMounted(load)
       </button>
     </p>
 
-    <form id="email-form" class="card space-y-4 p-4" @submit.prevent="saveEmail">
+    <form
+      id="email-form"
+      class="card space-y-4 p-4"
+      @submit.prevent="saveEmail"
+      @input="emailSaved = false"
+      @change="emailSaved = false"
+    >
       <p
         v-if="emailSaved"
         role="status"
@@ -415,7 +445,13 @@ onMounted(load)
       </p>
     </div>
 
-    <form id="notif-form" class="card space-y-4 p-4" @submit.prevent="saveNotif">
+    <form
+      id="notif-form"
+      class="card space-y-4 p-4"
+      @submit.prevent="saveNotif"
+      @input="notifSaved = false"
+      @change="notifSaved = false"
+    >
       <h2 class="text-sm font-semibold">{{ $t('emailSettings.notifTitle') }}</h2>
       <p
         v-if="notifSaved"
@@ -431,19 +467,59 @@ onMounted(load)
         </label>
         <span class="mt-1 block text-xs text-gray-500">{{ $t('emailSettings.linksHint') }}</span>
       </div>
+      <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+        <p class="mb-2 text-xs text-gray-500">{{ $t('emailSettings.revokeHint') }}</p>
+        <button
+          v-if="!revokeAsk"
+          type="button"
+          class="btn-danger"
+          data-test="revoke-links"
+          :disabled="revokeBusy"
+          @click="(revokeAsk = true), (revokeResult = null)"
+        >
+          {{ $t('emailSettings.revoke') }}
+        </button>
+        <div v-else role="alertdialog" class="space-y-2" data-test="revoke-ask">
+          <p class="text-sm font-medium text-red-700 dark:text-red-300">
+            {{ $t('emailSettings.revokeConfirm') }}
+          </p>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="btn-danger"
+              data-test="revoke-confirm"
+              :disabled="revokeBusy"
+              @click="revokeLinks"
+            >
+              {{ $t('emailSettings.revokeConfirmBtn') }}
+            </button>
+            <button type="button" class="btn-ghost" data-test="revoke-cancel" @click="revokeAsk = false">
+              {{ $t('common.cancel') }}
+            </button>
+          </div>
+        </div>
+        <p
+          v-if="revokeResult"
+          role="status"
+          data-test="revoke-result"
+          class="mt-2 text-sm"
+          :class="revokeResult.ok ? 'text-teal-700 dark:text-teal-300' : 'error-text'"
+        >
+          {{ revokeResult.text }}
+        </p>
+      </div>
       <div>
         <label class="label" for="coalesce-seconds">{{ $t('emailSettings.coalesce') }}</label>
         <input id="coalesce-seconds" v-model.number="notif.coalesceSeconds" type="number" min="0" max="600" class="input" />
         <span class="mt-1 block text-xs text-gray-500">{{ $t('emailSettings.coalesceHint') }}</span>
       </div>
-      <label class="block">
-        <span class="label">{{ $t('emailSettings.siteName') }}</span>
-        <input id="site-name" v-model="notif.siteName" class="input" />
-      </label>
-      <label class="block">
-        <span class="label">{{ $t('emailSettings.openInSiteUrl') }}</span>
-        <input id="open-in-site-url" v-model="notif.openInSiteUrl" type="url" class="input" />
-      </label>
+      <i18n-t keypath="emailSettings.siteMoved" tag="p" class="text-xs text-gray-500" data-test="site-moved">
+        <template #link>
+          <RouterLink to="/admin/settings/general" class="text-primary underline" data-test="general-link">
+            {{ $t('emailSettings.generalLink') }}
+          </RouterLink>
+        </template>
+      </i18n-t>
       <label class="block">
         <span class="label">{{ $t('emailSettings.defaultLocale') }}</span>
         <select id="default-locale" v-model="notif.defaultLocale" class="input">

@@ -57,6 +57,8 @@ export type CategoryDto = {
   descriptionEn?: string | null
   sort: number
   active: boolean
+  /** Active agent new tickets in this category go to (beats round robin). */
+  defaultAssigneeId?: string | null
 }
 
 export type TeamMemberDto = {
@@ -68,6 +70,17 @@ export type TeamMemberDto = {
   role: 'agent' | 'admin'
   active: boolean
   pending: boolean
+  /** Read-only overview of the member's own email preferences. */
+  notificationPrefs?: Record<NotificationPrefKey, boolean>
 }
+
+export const NOTIFICATION_PREF_KEYS = [
+  'newTicket',
+  'assigned',
+  'userReply',
+  'replies',
+  'slaWarning',
+] as const
+export type NotificationPrefKey = (typeof NOTIFICATION_PREF_KEYS)[number]
 
 export type AssigneeDto = { id: string; username: string; email: string; role: Role }
