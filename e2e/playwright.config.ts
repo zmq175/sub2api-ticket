@@ -18,7 +18,14 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testIgnore: 'email.spec.ts',
+      testIgnore: ['email.spec.ts', 'backup.spec.ts', 'screenshots.spec.ts'],
+      use: { ...devices['Desktop Chrome'] },
+    },
+    // After the other specs, so the archive it downloads and checks holds their tickets.
+    {
+      name: 'backup',
+      testMatch: 'backup.spec.ts',
+      dependencies: ['chromium'],
       use: { ...devices['Desktop Chrome'] },
     },
     // Runs after the other specs: they assert ticket numbers and run with email disabled, and the
@@ -29,6 +36,17 @@ export default defineConfig({
       dependencies: ['chromium'],
       use: { ...devices['Desktop Chrome'] },
     },
+    // README images (docs/images): only with SCREENSHOTS=1, on a fresh server of its own:
+    // `SCREENSHOTS=1 pnpm --filter @sub2api-ticket/e2e exec playwright test --project screenshots`.
+    ...(process.env.SCREENSHOTS === '1'
+      ? [
+          {
+            name: 'screenshots',
+            testMatch: 'screenshots.spec.ts',
+            use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+          },
+        ]
+      : []),
   ],
   webServer: [
     {

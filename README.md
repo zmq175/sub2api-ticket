@@ -10,7 +10,13 @@ team an agent workspace, email notifications and SLA tracking.
 [中文说明](README.zh-CN.md) · [Documentation](#documentation) ·
 [Upgrading](docs/UPGRADING.md)
 
-<!-- Screenshots (docs/images/) are added with the first release. -->
+| Requester: my tickets                                                                         | Agent: ticket queue                                    |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| ![The requester's ticket list](docs/images/my-tickets.png)                                    | ![The agent ticket queue](docs/images/agent-queue.png) |
+| **Agent: ticket detail**                                                                      | **Admin: backups**                                     |
+| ![A ticket with replies, an internal note and the staff panel](docs/images/ticket-detail.png) | ![The backups page](docs/images/backups.png)           |
+
+<sub>Screenshots show demo data.</sub>
 
 ## Features
 
