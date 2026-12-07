@@ -145,6 +145,7 @@ export default {
         cron: controller.cron,
       })
     }
-    ctx.waitUntil(list ? runJobs(deps, list) : runScheduledJobs(deps, controller.scheduledTime))
+    const at = controller.scheduledTime
+    ctx.waitUntil(list ? runJobs(deps, list, at) : runScheduledJobs(deps, at))
   },
 }

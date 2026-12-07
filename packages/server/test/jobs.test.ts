@@ -3,7 +3,13 @@ import { purgeOrphanAttachments } from '../src/domain/attachments'
 import { sweepRateLimits } from '../src/domain/rate-limit'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
-import { jobs, jobsForCron, runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
+import {
+  firstTickOfHour,
+  jobs,
+  jobsForCron,
+  runScheduledJobs,
+  startNodeScheduler,
+} from '../src/jobs/scheduled'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import {
@@ -387,6 +393,28 @@ describe('scheduled jobs', () => {
     s.stop()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(ats).toHaveLength(3)
+  })
+
+  test('retention runs once an hour on Node: the first 5-minute tick of each hour', async () => {
+    vi.useFakeTimers()
+    const c = await createTestContext({ dialect: 'sqlite' })
+    const retentionOnly = jobs.filter((j) => j.name === 'purgeRetention')
+    // the e2e-style short interval: tick n is minute n
+    const s = startNodeScheduler(c.deps, 1000, (d, at) => runScheduledJobs(d, at, retentionOnly))
+    await vi.advanceTimersByTimeAsync(1000 * 61)
+    s.stop()
+    const runs = c.logs
+      .map((l) => JSON.parse(l) as { msg: string; data?: Record<string, unknown> })
+      .filter((r) => r.msg === 'scheduled job finished' && r.data?.job === 'purgeRetention')
+    // ticks 0, 5, …, 60 are due for a 5-minute job; only minutes 0 and 60 do the work
+    expect(runs).toHaveLength(13)
+    expect(runs.filter((r) => r.data?.skipped === 1)).toHaveLength(11)
+    expect(runs.filter((r) => 'events' in (r.data ?? {}))).toHaveLength(2)
+    // the wall-clock path: minute 0–4 of a UTC hour only
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 0))).toBe(true)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 4, 59, 999))).toBe(true)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 5))).toBe(false)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 55))).toBe(false)
   })
 
   test('SCHEDULER_INTERVAL_MS defaults to 60000 and is bounded', () => {

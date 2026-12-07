@@ -59,6 +59,7 @@ test('0006 on D1: backups table, purged_at, indexes; one scheduled run per day',
       'backups_status_created_idx',
       'rate_limits_window_idx',
       'notification_events_created_idx',
+      'attachments_unpurged_created_idx',
     ]),
   )
   const insert = env.DB.prepare(

@@ -36,6 +36,9 @@ CREATE UNIQUE INDEX backups_active_uq ON backups ((status IN ('queued', 'running
 CREATE INDEX backups_status_created_idx ON backups (status, created_at);
 
 ALTER TABLE attachments ADD COLUMN purged_at INTEGER;
+-- Retention: unpurged files by upload time (the closed-ticket purge reads only files older than
+-- its cutoff that are still stored; purged history drops out of the index).
+CREATE INDEX attachments_unpurged_created_idx ON attachments (created_at) WHERE purged_at IS NULL;
 
 CREATE INDEX rate_limits_window_idx ON rate_limits (window_start);
 CREATE INDEX notification_events_created_idx ON notification_events (created_at);

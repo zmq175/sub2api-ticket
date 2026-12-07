@@ -1,6 +1,13 @@
+import { CompiledQuery } from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { purgeOrphanAttachments } from '../src/domain/attachments'
-import { purgeRetention, putRetentionSettings, RETENTION_BATCH } from '../src/domain/retention'
+import {
+  closedAttachmentsQuery,
+  purgeRetention,
+  putRetentionSettings,
+  RETENTION_BATCH,
+  retentionDeletes,
+} from '../src/domain/retention'
 import { uuidv7 } from '../src/ids'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
@@ -535,5 +542,73 @@ describe.each(dialectsUnderTest())('data retention (%s)', (d) => {
         expect([r.status, (await j(r)).error.code]).toEqual([403, code])
       }
     }
+  })
+
+  test('reopen race: a ticket changed during a run still loses the selected images; an open ticket is never selected', async () => {
+    const c = await setup()
+    const closed = await c.ticketWithImage()
+    const open = await c.ticketWithImage()
+    await c.close(closed.number)
+    c.advance(31 * DAY)
+    await c.setRetention({ outboxDays: 90, auditDays: 0, closedAttachmentDays: 30 })
+    // `closed` is terminal in the app; only a hand edit can reopen it, here between the select
+    // and the deletes
+    const r = await purgeRetention(c.deps, {
+      afterSelect: async () => {
+        await c.db
+          .updateTable('tickets')
+          .set({ status: 'open', closedAt: null })
+          .where('id', '=', closed.ticketId)
+          .execute()
+      },
+    })
+    expect(r.attachments).toBe(1)
+    expect(c.s.deletes).toEqual([closed.att.storageKey])
+    const rows = await c.db.selectFrom('attachments').select(['id', 'purgedAt']).execute()
+    // purged and marked to match: the file is gone either way
+    expect(rows.find((x) => x.id === closed.att.id)?.purgedAt).toBe(c.deps.now())
+    // the open ticket's image (31 days old) was never a candidate
+    expect(rows.find((x) => x.id === open.att.id)?.purgedAt).toBeNull()
+    expect(await c.s.mem.get(open.att.storageKey)).not.toBeNull()
+    // and now that both are open, nothing more is selected
+    expect(await purgeRetention(c.deps)).toMatchObject({ attachments: 0 })
+    expect(c.s.deletes).toHaveLength(1)
+  })
+})
+
+describe('retention query plans (sqlite)', () => {
+  test('every retention statement is an index range, never a table scan', async () => {
+    const c = await createTestContext({ dialect: 'sqlite' })
+    const now = c.deps.now()
+    const s = { outboxDays: 7, auditDays: 30, closedAttachmentDays: 30 }
+    const queries = [
+      ...retentionDeletes(c.db, s, now).map((d) => [d.kind, d.query] as const),
+      ['attachments', closedAttachmentsQuery(c.db, now - 30 * DAY, 10)] as const,
+    ]
+    const plans: Record<string, string[]> = {}
+    for (const [name, q] of queries) {
+      const r = await c.db.executeQuery<{ detail: string }>(
+        CompiledQuery.raw(`EXPLAIN QUERY PLAN ${q.sql}`, [...q.parameters]),
+      )
+      plans[name] = r.rows.map((x) => x.detail)
+    }
+    for (const [name, plan] of Object.entries(plans)) {
+      expect([name, plan.filter((d) => /^SCAN /.test(d) || /TEMP B-TREE/.test(d))]).toEqual([
+        name,
+        [],
+      ])
+    }
+    expect(plans.events).toContain(
+      'SEARCH notification_events USING INDEX notification_events_created_idx (created_at<?)',
+    )
+    expect(plans.outbox).toContain(
+      'SEARCH email_outbox USING INDEX email_outbox_created_idx (created_at<?)',
+    )
+    expect(plans.audit).toContain(
+      'SEARCH audit_logs USING INDEX audit_logs_created_idx (created_at<?)',
+    )
+    expect(plans.attachments).toContain(
+      'SEARCH attachments USING INDEX attachments_unpurged_created_idx (created_at<?)',
+    )
   })
 })

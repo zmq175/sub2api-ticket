@@ -240,6 +240,7 @@ describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
         'backups_status_created_idx',
         'rate_limits_window_idx',
         'notification_events_created_idx',
+        'attachments_unpurged_created_idx',
       ]),
     )
 

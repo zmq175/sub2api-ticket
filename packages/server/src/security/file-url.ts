@@ -66,19 +66,19 @@ export async function signFileUrl(
 }
 
 /**
- * `current` is the link generation now (null when it cannot be read: every URL is invalid). A URL
- * of another generation is invalid even if it has also expired.
+ * Checks the MAC over (id, exp, g from the URL) first, reading nothing; only a genuine URL costs a
+ * call to `currentGeneration` (a settings read). A URL of another generation, or any URL while
+ * the generation cannot be read (null), is invalid, even if it has also expired.
  */
 export async function verifyFileUrl(
   secret: string,
   id: string,
   q: { exp: string; sig: string; g: string },
   now: number,
-  current: number | null,
+  currentGeneration: () => Promise<number | null>,
 ): Promise<'ok' | 'expired' | 'invalid'> {
   const { exp, sig, g } = q
   if (!/^\d{1,16}$/.test(exp) || !SIG_RE.test(sig) || !GENERATION_RE.test(g)) return 'invalid'
-  if (current === null || g !== String(current)) return 'invalid'
   const sigBytes = fromBase64Url(sig)
   // Reject non-canonical encodings (the last char carries spare bits).
   if (toBase64Url(sigBytes) !== sig) return 'invalid'
@@ -89,5 +89,7 @@ export async function verifyFileUrl(
     macInput(id, exp, g),
   )
   if (!valid) return 'invalid'
+  const current = await currentGeneration()
+  if (current === null || g !== String(current)) return 'invalid'
   return now > Number(exp) ? 'expired' : 'ok'
 }

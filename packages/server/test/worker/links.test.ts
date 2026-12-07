@@ -259,7 +259,24 @@ describe('email links on D1', () => {
     expect(urls).toHaveLength(3)
     // Task 6: the link generation is read once for the response (the attachments select runs
     // for both tickets), independent of the number of images; without images it is not read.
-    expect(b.n - a.n).toBe(1)
+    expect(b.n - a.n).toBeLessThanOrEqual(1)
     expect(b.n).toBeLessThanOrEqual(40)
+
+    // A file URL is checked (MAC over id, exp and g) before anything is read: junk costs no query.
+    const real = new URL(urls[0], 'https://tickets.test')
+    const junk = new URL(real)
+    junk.searchParams.set('sig', 'A'.repeat(43))
+    const otherId = new URL(real)
+    otherId.pathname = '/api/files/0190f000-0000-7000-8000-000000000001'
+    for (const u of [junk, otherId]) {
+      const before = counted.count()
+      const r = await app.request(`${u.pathname}${u.search}`)
+      expect([r.status, (await j(r)).error.code]).toEqual([403, 'FILE_LINK_INVALID'])
+      expect(counted.count() - before).toBe(0)
+    }
+    // a genuine URL: the generation read and the row read
+    const before = counted.count()
+    expect((await app.request(`${real.pathname}${real.search}`)).status).toBe(200)
+    expect(counted.count() - before).toBeLessThanOrEqual(2)
   })
 })

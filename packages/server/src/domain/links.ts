@@ -75,14 +75,23 @@ export async function getLinkAccess(
 const MAX_ATTEMPTS = 5
 
 /**
- * Raises the generation to `max(prev + 1, now)` and audits `links.revoke { generation }`; `prev`
- * counts as 0 when the row is unreadable, so a repaired row is still above every generation issued
- * before (they never exceed the clock at the time they were written), and in normal operation it
- * keeps increasing. The stored value `{ generation, nonce }` carries a random nonce: the write is
- * a compare-and-set on the value read, and the audit is guarded on this attempt's own nonce, so
- * two revocations in the same millisecond give two increments with two audits (a lost race reads
- * again), never one increment with two audits. Queries per attempt: read, batch (write + guarded
- * audit; the batch reports whether each landed).
+ * Repairing an unreadable row: the lost generation may have run ahead of the clock (`prev + 1`
+ * outpaces it during a burst of revocations, and clocks drift), so the new one is the clock plus
+ * this margin rather than the clock itself.
+ */
+const REPAIR_MARGIN_MS = 3_600_000
+
+/**
+ * Raises the generation and audits `links.revoke { generation }`. Normally the new generation is
+ * `max(prev + 1, now)`: strictly increasing, and close to the clock. When the row is unreadable
+ * (`prev` unknown) it is `now + REPAIR_MARGIN_MS`: every generation issued before was either the
+ * clock at its revocation or `prev + 1` on top of one, so it stays above them unless more than
+ * REPAIR_MARGIN_MS worth of revocations ran ahead of the clock (or the clock moved back as far).
+ * The stored value `{ generation, nonce }` carries a random nonce: the write is a compare-and-set
+ * on the value read, and the audit is guarded on this attempt's own nonce, so two revocations in
+ * the same millisecond give two increments with two audits (a lost race reads again), never one
+ * increment with two audits. Queries per attempt: read, batch (write + guarded audit; the batch
+ * reports whether each landed).
  */
 export async function revokeLinks(
   deps: AppDeps,
@@ -104,8 +113,9 @@ export async function revokeLinks(
     }
     await hooks.afterRead?.()
     const now = deps.now()
-    const prev = linkGenerationOf(current) ?? 0
-    const generation = Math.min(Math.max(prev + 1, now), Number.MAX_SAFE_INTEGER - 1)
+    const prev = linkGenerationOf(current)
+    const next = prev === null ? now + REPAIR_MARGIN_MS : Math.max(prev + 1, now)
+    const generation = Math.min(next, Number.MAX_SAFE_INTEGER - 1)
     const valueJson = JSON.stringify({ generation, nonce: crypto.randomUUID() })
     const write = row
       ? db

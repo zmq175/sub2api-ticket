@@ -735,10 +735,10 @@ describe.each(dialectsUnderTest())('deep links and scoped sessions (%s)', (d) =>
     await c.call(s, 'GET', '/api/me')
     expect(unreadable()).toBe(2)
 
-    // revoking repairs the row: max(prev + 1, now) with prev = 0, so the clock
+    // revoking repairs the row: the lost generation is unknown, so the clock plus an hour
     const r = await c.call(c.admin, 'POST', '/api/admin/links/revoke')
-    expect([r.status, await j(r)]).toEqual([200, { generation: c.deps.now() }])
-    const g = c.deps.now()
+    const g = c.deps.now() + 3600_000
+    expect([r.status, await j(r)]).toEqual([200, { generation: g }])
     const ok = await linkSession(c, { ...c.a, userId: c.user.userId, generation: g })
     expect((await c.call(ok, 'GET', '/api/me')).status).toBe(200)
     const fresh = await img.urlNow()

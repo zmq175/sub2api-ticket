@@ -235,8 +235,14 @@ export async function serveFile(
   q: { exp: string; sig: string; g: string },
   method: 'GET' | 'HEAD',
 ): Promise<Response> {
-  const { generation } = await getLinkAccess(deps)
-  const check = await verifyFileUrl(deps.env.APP_SECRET, id, q, deps.now(), generation)
+  // The link generation is read only once the URL's MAC has verified: junk costs no query.
+  const check = await verifyFileUrl(
+    deps.env.APP_SECRET,
+    id,
+    q,
+    deps.now(),
+    async () => (await getLinkAccess(deps)).generation,
+  )
   if (check === 'invalid') throw new AppError(403, 'FILE_LINK_INVALID', 'File link is invalid')
   if (check === 'expired') throw new AppError(403, 'FILE_LINK_EXPIRED', 'File link has expired')
   const found = await deps.db
