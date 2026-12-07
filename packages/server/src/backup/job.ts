@@ -32,6 +32,7 @@ import { mergeFields, readSettingsJson } from '../domain/settings'
 import { BACKUP_KEY, GENERAL_KEY } from '../domain/settings-keys'
 import { AppError } from '../errors'
 import { uuidv7 } from '../ids'
+import type { StoredObject } from '../storage/types'
 import { APP_VERSION } from '../version'
 import { currentSchema } from './rows'
 import { secretCheck } from './secret-check'
@@ -229,6 +230,67 @@ export async function listBackups(deps: Pick<AppDeps, 'db'>): Promise<BackupDto[
     for (const u of users) names.set(u.id, u.username)
   }
   return rows.map((r) => toBackupDto(r, names))
+}
+
+/**
+ * The archive of a finished job: its segments, in order, as one stream. Segment 0 is fetched
+ * before returning, so a missing first segment is a 503 STORAGE_UNAVAILABLE before any response
+ * starts. Each later segment is fetched when the previous one has been read to the end (one
+ * segment in flight, never buffered whole); a missing or unreadable one errors the stream (the
+ * client gets a truncated gzip) and is logged.
+ */
+export async function openBackupStream(
+  deps: Pick<AppDeps, 'storage' | 'logger'>,
+  row: Pick<BackupRow, 'id' | 'segments'>,
+): Promise<ReadableStream<Uint8Array>> {
+  let first: StoredObject | null = null
+  let readError: unknown
+  try {
+    first = row.segments > 0 ? await deps.storage.get(segmentKey(row.id, 0)) : null
+  } catch (err) {
+    readError = err
+  }
+  if (!first) {
+    deps.logger.error('backup segment missing or unreadable', {
+      backupId: row.id,
+      segment: 0,
+      err: readError,
+    })
+    throw new AppError(503, 'STORAGE_UNAVAILABLE', 'The backup could not be read from storage')
+  }
+  let index = 0
+  let reader = first.body.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        for (;;) {
+          const chunk = await reader.read()
+          if (!chunk.done) {
+            controller.enqueue(chunk.value)
+            return
+          }
+          index++
+          if (index >= row.segments) {
+            controller.close()
+            return
+          }
+          const next = await deps.storage.get(segmentKey(row.id, index))
+          if (!next) throw new Error('segment object not found')
+          reader = next.body.getReader()
+        }
+      } catch (err) {
+        deps.logger.error('backup segment missing during download', {
+          backupId: row.id,
+          segment: index,
+          err,
+        })
+        controller.error(err)
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => {})
+    },
+  })
 }
 
 function parseState(json: string): WriterState | null {
