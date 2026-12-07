@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import pg from 'pg'
+import { afterEach, beforeEach } from 'vitest'
 import { createApp } from '../src/app'
 import { createPostgresDb, createSqliteDb } from '../src/db/dialects'
 import { migrateNode } from '../src/db/migrate'
@@ -28,6 +29,29 @@ export function dialectsUnderTest(): Dialect[] {
 }
 
 const opened: Db[] = []
+// dbs opened while a test body runs; released in afterEach so a file never holds many PG pools
+let inTest = false
+const testScoped: Db[] = []
+
+beforeEach(() => {
+  inTest = true
+})
+
+afterEach(async () => {
+  inTest = false
+  const dbs = testScoped.splice(0)
+  await Promise.all(dbs.map(destroyQuietly))
+})
+
+async function destroyQuietly(db: Db): Promise<void> {
+  const i = opened.indexOf(db)
+  if (i >= 0) opened.splice(i, 1)
+  try {
+    await db.destroy()
+  } catch {
+    // already destroyed by the test itself
+  }
+}
 const schemas: string[] = []
 
 /** A new, isolated database; migrated to the latest version unless `migrate: false`. */
@@ -47,17 +71,18 @@ export async function freshDb(dialect: Dialect, { migrate = true } = {}): Promis
       await admin.end()
     }
     schemas.push(schema)
-    db = createPostgresDb(url, { searchPath: schema })
+    db = createPostgresDb(url, { searchPath: schema, max: 2 })
   } else {
     throw new Error('d1 is exercised by the Workers test pool, not freshDb')
   }
   opened.push(db)
+  if (inTest && dialect === 'postgres') testScoped.push(db)
   if (migrate) await migrateNode(db, dialect, migrationsDir(dialect))
   return db
 }
 
 export async function closeAll(): Promise<void> {
-  await Promise.all(opened.splice(0).map((d) => d.destroy()))
+  await Promise.all(opened.splice(0).map(destroyQuietly))
   const url = process.env.TEST_DATABASE_URL
   const dropped = schemas.splice(0)
   if (url && dropped.length > 0) {

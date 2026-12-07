@@ -21,6 +21,8 @@ export function createSqliteDb(path: string): Db {
 
 export interface PostgresOptions {
   searchPath?: string
+  /** Max pooled connections; defaults to pg's own default (10). Tests set a small cap. */
+  max?: number
   /**
    * Called when an idle pooled client errors (e.g. the server closed the connection). Without a
    * listener, pg.Pool re-emits it as an unhandled 'error' event and the Node process exits.
@@ -31,6 +33,7 @@ export interface PostgresOptions {
 export function createPgPool(url: string, opts: PostgresOptions = {}): pg.Pool {
   const pool = new pg.Pool({
     connectionString: url,
+    ...(opts.max ? { max: opts.max } : {}),
     ...(opts.searchPath ? { options: `-c search_path=${opts.searchPath}` } : {}),
   })
   // The broken client is already removed from the pool; the next query opens a fresh one.
