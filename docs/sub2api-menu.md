@@ -21,8 +21,9 @@ agents are usually not sub2api admins.
 
 ## How the embedding works
 
-- sub2api shows the page in an iframe and adds the user's sign-in token and a few display
-  parameters (`token`, `user_id`, `theme`, `lang`, `ui_mode=embedded`) to the URL.
+- sub2api shows the page in an iframe and adds the user's sign-in token, the user id, the address
+  of the sub2api page and a few display parameters (`token`, `user_id`, `src_url`, `src_host`,
+  `theme`, `lang`, `ui_mode=embedded`) to the URL.
 - The app removes the token and the user id (`token`, `user_id`, and sub2api's `src_url` /
   `src_host`) from the address bar at once; `theme`, `lang` and `ui_mode` stay. It sends the token
   to its own server, which checks it with `SUB2API_BASE_URL/api/v1/user/profile`. The token is never stored or logged. The
