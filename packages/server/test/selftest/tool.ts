@@ -77,7 +77,8 @@ async function main([cmd, a, b]: string[]): Promise<void> {
     )
     if (rows.length === 0) fail('the seed has no attachments')
     const store = createLocalStore(b)
-    for (const r of rows) await store.put(r.storageKey, new TextEncoder().encode('selftest'), r.mime)
+    for (const r of rows)
+      await store.put(r.storageKey, new TextEncoder().encode('selftest'), r.mime)
   } else {
     fail(`unknown command ${cmd}`)
   }

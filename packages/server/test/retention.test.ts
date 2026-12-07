@@ -470,9 +470,9 @@ describe.each(dialectsUnderTest())('data retention (%s)', (d) => {
     // window 1: open[0], open[1]; window 2: open[1] (again: just before the window's last time),
     // open[2]; window 3: open[2], closed → purged
     expect(await run()).toMatchObject({ attachments: 0 })
-    expect(await cursor()).toBe(open[1]?.att.createdAt - 1)
+    expect(await cursor()).toBe((open[1]?.att.createdAt ?? 0) - 1)
     expect(await run()).toMatchObject({ attachments: 0 })
-    expect(await cursor()).toBe(open[2]?.att.createdAt - 1)
+    expect(await cursor()).toBe((open[2]?.att.createdAt ?? 0) - 1)
     expect(await run()).toMatchObject({ attachments: 1 })
     expect(c.s.deletes).toEqual([closed.att.storageKey])
     // the end of the range: the next pass starts from the oldest file again
