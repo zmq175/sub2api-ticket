@@ -235,6 +235,8 @@ async function renderMail(
 
   const staff = events.some((e) => STAFF_KINDS.has(e.kind))
   let link: string
+  // The resolved mail's rating link: the ticket page scrolled to its rating form.
+  let ratingLink: string
   if (notif.linksEnabled) {
     const k = await signTicketLink(secret, {
       ticketId: ticket.id,
@@ -242,8 +244,10 @@ async function renderMail(
       exp: now + LINK_TTL_MS,
     })
     link = `${publicUrl}${staff ? '/agent' : ''}/t/${ticket.number}?k=${k}`
+    ratingLink = `${link}#rate`
   } else {
     link = safeLink(notif.openInSiteUrl, publicUrl)
+    ratingLink = link
   }
 
   const last = payloadOf(events.at(-1) as EventRow)
@@ -280,6 +284,7 @@ async function renderMail(
     'ticket.subject': ticket.subject,
     'ticket.status': STATUS_LABEL[locale][status] ?? status,
     link,
+    'rating.link': ratingLink,
     'recipient.name': recipient.username,
     // `excerpt` may be "" (attachments only) or null: both show the placeholder. The resolved
     // mail quotes the resolving reply only when there is one (its template uses {{#if}}).

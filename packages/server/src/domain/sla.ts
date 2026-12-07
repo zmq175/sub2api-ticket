@@ -149,7 +149,7 @@ function offsetAt(ms: number, timeZone: string): number {
  * skipped by a jump matches neither and resolves with the pre-jump offset, i.e. just past the
  * jump (NY 02:30 -> 03:30 EDT, Berlin 02:30 -> 03:30 CEST). Works the same east and west of UTC.
  */
-function localToUtc(local: number, timeZone: string): number {
+export function localToUtc(local: number, timeZone: string): number {
   const early = offsetAt(local - DAY, timeZone)
   if (offsetAt(local - early, timeZone) === early) return local - early
   const late = offsetAt(local + DAY, timeZone)
@@ -176,7 +176,9 @@ function windowOf(
   ]
 }
 
-const localDayOf = (ms: number, timeZone: string) => Math.floor((ms + offsetAt(ms, timeZone)) / DAY)
+/** The local calendar day of `ms` in `timeZone`, as a day number (days since 1970-01-01). */
+export const localDayOf = (ms: number, timeZone: string) =>
+  Math.floor((ms + offsetAt(ms, timeZone)) / DAY)
 
 /** The instant `minutes` business minutes after `start`. 0 minutes is `start` itself. */
 export function addBusinessMinutes(start: number, minutes: number, hours: Hours): number {

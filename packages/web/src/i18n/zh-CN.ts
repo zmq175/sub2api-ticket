@@ -366,6 +366,7 @@ export default {
     TAG_EXISTS: '已有同名标签',
     TOO_MANY_TAGS: '每张工单最多 10 个标签',
     TAG_NOT_FOUND: '未找到该标签',
+    ALREADY_RATED: '这张工单已经评过分了',
     INVALID_ASSIGNEE: '默认处理人必须是在职客服',
     CANNOT_MODIFY_SELF: '不能降级、停用或移除自己',
   },

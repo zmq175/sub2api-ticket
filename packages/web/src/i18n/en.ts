@@ -371,6 +371,7 @@ export default {
     TAG_EXISTS: 'A tag with that name already exists',
     TOO_MANY_TAGS: 'A ticket can have at most 10 tags',
     TAG_NOT_FOUND: 'Tag not found',
+    ALREADY_RATED: 'This ticket has already been rated',
     INVALID_ASSIGNEE: 'The default assignee must be an active agent',
     CANNOT_MODIFY_SELF: 'You cannot demote, disable or remove yourself',
   },

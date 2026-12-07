@@ -51,6 +51,8 @@ export function templateVariables(kind: TemplateKind): string[] {
   const vars: string[] = [...COMMON]
   if (REPLY_KINDS.includes(kind)) vars.push('reply.excerpt', 'reply.author')
   if (kind === 'ticket_assigned') vars.push('actor.name')
+  // `rating.link`: the ticket page at its rating form (the site address when links are off).
+  if (kind === 'ticket_resolved') vars.push('rating.link')
   if (kind === 'digest') vars.push('updates')
   // `sla.target`: the deadline's name in the mail's language; `sla.overdue`: non-empty once the
   // deadline has passed (for `{{#if sla.overdue}}`).
@@ -290,8 +292,8 @@ export function markdownToText(markdown: string): string {
     .trim()
 }
 
-/** A server-built absolute URL, substituted as-is (checked by renderTemplate). */
-const RAW_VARS = new Set(['link'])
+/** Server-built absolute URLs, substituted as-is (checked by renderTemplate). */
+const RAW_VARS = new Set(['link', 'rating.link'])
 
 function substitute(
   text: string,
@@ -366,10 +368,13 @@ export function renderTemplate(
   validateTemplate({ subject: tpl.subject.replace(/[\r\n]+/g, ' '), body: tpl.body }, opts.kind)
   const subjectTpl = applySections(tpl.subject, vars)
   const bodyTpl = applySections(tpl.body, vars)
-  if (vars.link !== undefined && !SAFE_LINK.test(vars.link)) {
-    throw new Error(
-      'renderTemplate: link must be an absolute http(s) URL without whitespace or ()<>',
-    )
+  for (const name of RAW_VARS) {
+    const v = vars[name]
+    if (v !== undefined && !SAFE_LINK.test(v)) {
+      throw new Error(
+        `renderTemplate: ${name} must be an absolute http(s) URL without whitespace or ()<>`,
+      )
+    }
   }
   const items = opts.updateItems ?? []
   // Digest lines in the subject (never used by the defaults) stay literal text.
@@ -452,11 +457,11 @@ export const DEFAULT_TEMPLATES: Record<TemplateKind, Copy> = {
   ticket_resolved: {
     zh: {
       subject: `${S} 工单 {{ticket.no}} 已解决：{{ticket.subject}}`,
-      body: '你好 {{recipient.name}}，\n\n你的工单 **{{ticket.no}} {{ticket.subject}}** 已标记为“{{ticket.status}}”。\n\n{{#if reply.excerpt}}{{reply.author}} 写道：\n\n> {{reply.excerpt}}\n\n{{/if}}如果问题还没有解决，可以随时在工单里回复，我们会重新跟进。\n\n[查看工单]({{link}})',
+      body: '你好 {{recipient.name}}，\n\n你的工单 **{{ticket.no}} {{ticket.subject}}** 已标记为“{{ticket.status}}”。\n\n{{#if reply.excerpt}}{{reply.author}} 写道：\n\n> {{reply.excerpt}}\n\n{{/if}}如果问题还没有解决，可以随时在工单里回复，我们会重新跟进。\n\n欢迎[为本次服务评分]({{rating.link}})，帮助我们做得更好。\n\n[查看工单]({{link}})',
     },
     en: {
       subject: `${S} Ticket {{ticket.no}} is resolved: {{ticket.subject}}`,
-      body: 'Hi {{recipient.name}},\n\nYour ticket **{{ticket.no}} {{ticket.subject}}** is now marked as "{{ticket.status}}".\n\n{{#if reply.excerpt}}{{reply.author}} wrote:\n\n> {{reply.excerpt}}\n\n{{/if}}If the problem is not solved, reply on the ticket any time and we will pick it up again.\n\n[View ticket]({{link}})',
+      body: 'Hi {{recipient.name}},\n\nYour ticket **{{ticket.no}} {{ticket.subject}}** is now marked as "{{ticket.status}}".\n\n{{#if reply.excerpt}}{{reply.author}} wrote:\n\n> {{reply.excerpt}}\n\n{{/if}}If the problem is not solved, reply on the ticket any time and we will pick it up again.\n\nHow did we do? [Rate this support]({{rating.link}}) to help us improve.\n\n[View ticket]({{link}})',
     },
   },
   ticket_assigned: {
@@ -511,6 +516,7 @@ export function sampleVars(kind: TemplateKind, locale: Locale): Record<string, s
     'ticket.subject': zh ? '无法登录账号' : 'Cannot sign in to my account',
     'ticket.status': zh ? '处理中' : 'In progress',
     link: 'https://tickets.example.com/tickets/123',
+    'rating.link': 'https://tickets.example.com/tickets/123#rate',
     'recipient.name': zh ? '小明' : 'Alex',
     'reply.author': zh ? '小李' : 'Sam',
     'reply.excerpt': zh

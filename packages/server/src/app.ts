@@ -12,6 +12,7 @@ import { registerAdminSettingsRoutes } from './routes/admin-settings'
 import { registerAgentRoutes } from './routes/agent'
 import { registerAttachmentRoutes } from './routes/attachments'
 import { registerEmailRoutes, registerOneClickUnsubscribe } from './routes/email'
+import { registerReportRoutes } from './routes/reports'
 import { registerTicketRoutes } from './routes/tickets'
 import { registerWorkspaceRoutes } from './routes/workspace'
 import { securityHeaders } from './security/headers'
@@ -75,6 +76,7 @@ export function createApp(deps: AppDeps, mount?: (api: Hono, deps: AppDeps) => v
   registerWorkspaceRoutes(api, deps)
   registerAttachmentRoutes(api, deps)
   registerEmailRoutes(api, deps)
+  registerReportRoutes(api, deps)
   mount?.(api, deps)
   api.all('*', (c) => c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
   app.route('/api', api)

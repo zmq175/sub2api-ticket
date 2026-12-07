@@ -1,8 +1,15 @@
-import { CreateTicketBody, MAX_PAGE_SIZE, ReplyBody, TICKET_STATUSES } from '@sub2api-ticket/shared'
+import {
+  CreateTicketBody,
+  MAX_PAGE_SIZE,
+  RatingBody,
+  ReplyBody,
+  TICKET_STATUSES,
+} from '@sub2api-ticket/shared'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { type AuthEnv, allowScoped, requireAuth, scopeRestricted } from '../auth/middleware'
 import type { AppDeps } from '../deps'
+import { rateTicket } from '../domain/satisfaction'
 import {
   closeTicket,
   createTicket,
@@ -57,6 +64,11 @@ export function registerTicketRoutes(api: Hono, deps: AppDeps): void {
   t.post('/tickets/:number/reopen', ticketAuth, async (c) =>
     c.json(await reopenTicket(deps, viewer(c), parseNumber(c.req.param('number')))),
   )
+  // Requester only, once (checked in the domain); link sessions may rate their own ticket.
+  t.post('/tickets/:number/rating', ticketAuth, async (c) => {
+    const body = RatingBody.parse(await c.req.json())
+    return c.json(await rateTicket(deps, viewer(c), parseNumber(c.req.param('number')), body))
+  })
   t.post('/tickets/:number/close', auth, async (c) =>
     c.json(await closeTicket(deps, viewer(c), parseNumber(c.req.param('number')))),
   )

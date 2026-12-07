@@ -9,6 +9,7 @@ import type {
   RequesterSummary,
   Role,
   TicketEventPayload,
+  TicketRatingDto,
   TicketSlaDto,
   TicketStatus,
 } from '@sub2api-ticket/shared'
@@ -66,6 +67,8 @@ export interface TicketDto {
   firstResponseAt: number | null
   resolvedAt: number | null
   closedAt: number | null
+  /** The requester's satisfaction rating (both views); null until rated. */
+  rating: TicketRatingDto | null
   /** Staff views only; omitted for requesters. */
   sla?: TicketSlaDto
   /** Staff views only; omitted for requesters. Sorted case-insensitively. */
@@ -238,6 +241,10 @@ export async function toTicketDtos(
       firstResponseAt: num(r.firstResponseAt),
       resolvedAt: num(r.resolvedAt),
       closedAt: num(r.closedAt),
+      rating:
+        r.rating === null
+          ? null
+          : { rating: Number(r.rating), comment: r.ratingComment, at: Number(r.ratedAt) },
       ...(opts.staffAt === undefined
         ? {}
         : { sla: toSlaDto(r, opts.staffAt), tags: tags?.get(r.id) ?? [] }),
