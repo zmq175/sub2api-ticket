@@ -59,3 +59,23 @@ export function createLogger(
   }
   return { debug: emit('debug'), info: emit('info'), warn: emit('warn'), error: emit('error') }
 }
+
+const HOUR_MS = 3_600_000
+/** Per logger (one per process or isolate): when each throttled message was last written. */
+const lastLogged = new WeakMap<Logger, Map<string, number>>()
+
+/**
+ * True at most once per `intervalMs` for (`logger`, `key`): for errors a broken setting would
+ * otherwise write on every request or delivery. `now` is the caller's clock (deps.now()).
+ */
+export function shouldLog(logger: Logger, key: string, now: number, intervalMs = HOUR_MS): boolean {
+  let seen = lastLogged.get(logger)
+  if (!seen) {
+    seen = new Map()
+    lastLogged.set(logger, seen)
+  }
+  const last = seen.get(key)
+  if (last !== undefined && now - last < intervalMs && now >= last) return false
+  seen.set(key, now)
+  return true
+}

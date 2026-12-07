@@ -1,8 +1,10 @@
 import {
   AutomationSettings,
+  BackupSettings,
   GeneralSettings,
   LimitsSettings,
   LOGO_MAX_BYTES,
+  RetentionSettings,
   SlaSettings,
   UserContextSettings,
   WorkspaceSettings,
@@ -11,6 +13,7 @@ import type { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { type AuthEnv, requireAuth, requireRole } from '../auth/middleware'
 import type { AppDeps } from '../deps'
+import { getBackupSettings, putBackupSettings } from '../domain/backup-settings'
 import {
   decodeLogo,
   deleteLogo,
@@ -22,6 +25,7 @@ import {
 } from '../domain/general-settings'
 import { getLimitsDto, putLimits } from '../domain/limits'
 import { revokeLinks } from '../domain/links'
+import { getRetentionSettings, putRetentionSettings } from '../domain/retention'
 import {
   getAutomationSettings,
   getSlaSettings,
@@ -107,6 +111,20 @@ export function registerAdminSettingsRoutes(api: Hono, deps: AppDeps): void {
   a.put('/admin/settings/user-context', auth, admin, async (c) => {
     const body = UserContextSettings.parse(await c.req.json())
     return c.json(await putUserContextSettings(deps, c.get('user').id, body))
+  })
+
+  a.get('/admin/settings/backup', auth, admin, async (c) => c.json(await getBackupSettings(deps)))
+  a.put('/admin/settings/backup', auth, admin, async (c) => {
+    const body = BackupSettings.parse(await c.req.json())
+    return c.json(await putBackupSettings(deps, c.get('user').id, body))
+  })
+
+  a.get('/admin/settings/retention', auth, admin, async (c) =>
+    c.json(await getRetentionSettings(deps)),
+  )
+  a.put('/admin/settings/retention', auth, admin, async (c) => {
+    const body = RetentionSettings.parse(await c.req.json())
+    return c.json(await putRetentionSettings(deps, c.get('user').id, body))
   })
 
   // Raises the link generation: every issued mail link and link session stops working at once.

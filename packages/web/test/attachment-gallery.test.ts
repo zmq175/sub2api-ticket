@@ -17,6 +17,7 @@ const att = (n: number, over: Partial<AttachmentDto> = {}): AttachmentDto => ({
   filename: `pic${n}.png`,
   url: `/api/files/a${n}?exp=1&sig=s`,
   expiresAt: 1,
+  purgedAt: null,
   ...over,
 })
 
@@ -82,6 +83,119 @@ describe('AttachmentGallery', () => {
     await flushPromises()
     expect(dialog()).toBeNull()
     expect(document.activeElement).toBe(thumb?.element)
+    w.unmount()
+  })
+})
+
+describe('AttachmentGallery purged attachments', () => {
+  const purged = (n: number) =>
+    att(n, { url: null, expiresAt: null, purgedAt: 5, width: null, height: null })
+
+  it('shows a placeholder instead of an image and never asks for a link refresh', async () => {
+    const w = mount(AttachmentGallery, {
+      props: { attachments: [purged(1), att(2)] },
+      global: { plugins: [i18n] },
+    })
+    const placeholders = w.findAll('[data-test="attachment-unavailable"]')
+    expect(placeholders).toHaveLength(1)
+    expect(placeholders[0]?.text()).toBe(i18n.global.t('attachments.purged'))
+    // One <img> only (the live attachment), none for the purged one.
+    const imgs = w.findAll('img')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0]?.attributes('src')).toBe('/api/files/a2?exp=1&sig=s')
+    expect(w.html()).not.toContain('a1?')
+    // The placeholder is not a button: nothing to open.
+    expect(placeholders[0]?.element.closest('button')).toBeNull()
+    await placeholders[0]?.trigger('click')
+    expect(w.emitted('expired')).toBeUndefined()
+  })
+
+  it('an all-purged gallery renders no image and emits nothing', () => {
+    const w = mount(AttachmentGallery, {
+      props: { attachments: [purged(1), purged(2)] },
+      global: { plugins: [i18n] },
+    })
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.findAll('[data-test="attachment-unavailable"]')).toHaveLength(2)
+    expect(w.emitted('expired')).toBeUndefined()
+  })
+
+  it('a null url without purgedAt says the image is unavailable, not deleted', async () => {
+    // The server also returns url: null when it cannot sign links (e.g. a damaged link setting).
+    const w = mount(AttachmentGallery, {
+      props: { attachments: [att(1, { url: null, expiresAt: null, purgedAt: null }), purged(2)] },
+      global: { plugins: [i18n] },
+    })
+    const placeholders = w.findAll('[data-test="attachment-unavailable"]')
+    expect(placeholders).toHaveLength(2)
+    expect(placeholders[0]?.text()).toBe(i18n.global.t('attachments.unavailable'))
+    expect(placeholders[0]?.text()).not.toBe(i18n.global.t('attachments.purged'))
+    expect(placeholders[1]?.text()).toBe(i18n.global.t('attachments.purged'))
+    expect(w.find('img').exists()).toBe(false)
+    await placeholders[0]?.trigger('click')
+    expect(w.emitted('expired')).toBeUndefined()
+  })
+
+  it('the lightbox pages only through the images that still exist', async () => {
+    const w = mount(AttachmentGallery, {
+      props: { attachments: [att(1), purged(2), att(3)] },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    const text = () => document.body.querySelector('[role="dialog"]')?.textContent ?? ''
+    await w.findAll('button')[1]?.trigger('click')
+    await flushPromises()
+    expect(text()).toContain('pic3.png')
+    expect(text()).toContain('2 / 2')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
+    await flushPromises()
+    expect(text()).toContain('pic1.png')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    w.unmount()
+  })
+})
+
+describe('ImageLightbox purged item', () => {
+  it('shows the placeholder without an image or an open link', async () => {
+    const w = mount(ImageLightbox, {
+      props: {
+        items: [att(1, { url: null, expiresAt: null, purgedAt: 5 })],
+        index: 0,
+        open: true,
+      },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const dlg = document.body.querySelector<HTMLElement>('[role="dialog"]')
+    expect(dlg?.querySelector('[data-test="lightbox-unavailable"]')?.textContent?.trim()).toBe(
+      i18n.global.t('attachments.purged'),
+    )
+    expect(dlg?.querySelector('img')).toBeNull()
+    expect(dlg?.querySelector('a[target="_blank"]')).toBeNull()
+    w.unmount()
+  })
+})
+
+describe('ImageLightbox unavailable item', () => {
+  it('a null url without purgedAt shows the neutral text', async () => {
+    const w = mount(ImageLightbox, {
+      props: {
+        items: [att(1, { url: null, expiresAt: null, purgedAt: null })],
+        index: 0,
+        open: true,
+      },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const dlg = document.body.querySelector<HTMLElement>('[role="dialog"]')
+    expect(dlg?.querySelector('[data-test="lightbox-unavailable"]')?.textContent?.trim()).toBe(
+      i18n.global.t('attachments.unavailable'),
+    )
+    expect(dlg?.querySelector('img')).toBeNull()
+    expect(dlg?.querySelector('a[target="_blank"]')).toBeNull()
     w.unmount()
   })
 })

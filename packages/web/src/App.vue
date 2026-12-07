@@ -25,6 +25,7 @@ const links = computed(() => {
   const settings = t('nav.groupSettings')
   const email = t('nav.email')
   const reports = t('nav.groupReports')
+  const data = t('nav.groupData')
   const l: NavLink[] = [{ to: '/', label: t('nav.myTickets') }]
   if (isStaff()) {
     l.push(
@@ -47,6 +48,8 @@ const links = computed(() => {
       { to: '/admin/email/settings', label: t('nav.emailSettings'), group: email },
       { to: '/admin/email/templates', label: t('nav.emailTemplates'), group: email },
       { to: '/admin/email/outbox', label: t('nav.emailOutbox'), group: email },
+      { to: '/admin/backups', label: t('nav.backups'), group: data },
+      { to: '/admin/settings/retention', label: t('nav.retention'), group: data },
     )
   }
   if (isStaff()) l.push({ to: '/stats', label: t('nav.stats'), group: reports })

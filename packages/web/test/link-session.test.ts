@@ -7,6 +7,11 @@ import SessionError from '../src/pages/SessionError.vue'
 import { createAppRouter } from '../src/router'
 import { bootstrapSession, SESSION_KEY } from '../src/session'
 
+// The redirect test checks paths only. Navigating to /t/7 or /agent/t/7 resolves the route's lazy
+// component, and loading the real ticket page compiles its whole component tree (about 0.9 s on
+// its own, over the 5 s test timeout when the server and web suites run in parallel).
+vi.mock('../src/pages/TicketDetail.vue', () => ({ default: { render: () => null } }))
+
 const user = { id: 'u1', email: 'a@b.c', username: 'alice', role: 'user' }
 const linkResult = {
   session: 'sess',

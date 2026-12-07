@@ -16,6 +16,13 @@ export const USERS: Record<string, { id: number; email: string; username: string
     'agent-token': { id: 102, email: 'Agent@E2E.test', username: 'bob', role: 'user' },
     // Second agent (workspace.spec.ts): round robin, presence.
     'agent2-token': { id: 104, email: 'agent2@e2e.test', username: 'dave', role: 'user' },
+    // Demo people for the README screenshots (screenshots.spec.ts); a sub2api admin is an admin
+    // here too.
+    'demo-admin-token': { id: 201, email: 'morgan@example.com', username: 'Morgan', role: 'admin' },
+    'demo-agent-token': { id: 202, email: 'alex@example.com', username: 'Alex', role: 'user' },
+    'demo-agent2-token': { id: 203, email: 'priya@example.com', username: 'Priya', role: 'user' },
+    'demo-user-token': { id: 204, email: 'jamie@example.com', username: 'jamie', role: 'user' },
+    'demo-user2-token': { id: 205, email: 'sam@example.com', username: 'sam.k', role: 'user' },
   }
 
 const app = new Hono()

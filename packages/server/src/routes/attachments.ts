@@ -59,8 +59,7 @@ export function registerAttachmentRoutes(api: Hono, deps: AppDeps): void {
     serveFile(
       deps,
       c.req.param('id'),
-      c.req.query('exp') ?? '',
-      c.req.query('sig') ?? '',
+      { exp: c.req.query('exp') ?? '', sig: c.req.query('sig') ?? '', g: c.req.query('g') ?? '' },
       c.req.method === 'HEAD' ? 'HEAD' : 'GET',
     ),
   )

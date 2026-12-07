@@ -1,6 +1,11 @@
 import { afterAll, describe, expect, test } from 'vitest'
 import { NODE_MAIL_CAPABILITIES, workerMailCapabilities } from '../src/deps'
-import { getDecryptedEmailConfig, getEmailSettings } from '../src/domain/email-settings'
+import {
+  getDecryptedEmailConfig,
+  getEmailSettings,
+  resolveEmailConfig,
+} from '../src/domain/email-settings'
+import { sealSecret } from '../src/security/secret-box'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs } from './helpers'
 
 afterAll(closeAll)
@@ -359,5 +364,36 @@ describe.each(dialectsUnderTest())('email settings (%s)', (d) => {
       defaultLocale: 'en',
     })
     expect(await ex(14)).toBe('en')
+  })
+
+  test('sealed-secret decrypt failure is logged at most once per hour per process', async () => {
+    const { req, admin, deps, db, logs, advance } = await setup()
+    await req('settings', admin, 'PUT', smtpBody())
+    // a password sealed with another APP_SECRET (e.g. the secret was rotated)
+    const row = await db
+      .selectFrom('settings')
+      .select('valueJson')
+      .where('key', '=', 'email')
+      .executeTakeFirstOrThrow()
+    const stored = JSON.parse(row.valueJson)
+    stored.smtp.passwordSealed = await sealSecret(
+      'another-app-secret-another-app-secret-00',
+      PASSWORD,
+    )
+    await db
+      .updateTable('settings')
+      .set({ valueJson: JSON.stringify(stored) })
+      .where('key', '=', 'email')
+      .execute()
+    const errors = () => logs.filter((l) => l.includes('email secret cannot be opened')).length
+    for (let i = 0; i < 5; i++) {
+      expect(await resolveEmailConfig(deps)).toMatchObject({ state: 'unusable' })
+      advance(60_000)
+    }
+    expect(errors()).toBe(1)
+    advance(3600_000)
+    expect(await resolveEmailConfig(deps)).toMatchObject({ state: 'unusable' })
+    expect(await resolveEmailConfig(deps)).toMatchObject({ state: 'unusable' })
+    expect(errors()).toBe(2)
   })
 })

@@ -1,10 +1,11 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import BetterSqlite3 from 'better-sqlite3'
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import { parseEnv } from '../src/env'
-import { startNodeServer } from '../src/runtime/node'
+import { exitOnSignals, SHUTDOWN_FORCE_EXIT_MS, startNodeServer } from '../src/runtime/node'
 import { signUnsubscribe } from '../src/security/ticket-link'
 import { migrationsDir } from './helpers'
 
@@ -218,5 +219,40 @@ describe('node runtime', () => {
       vi.useRealTimers()
       seed.close()
     }
+  })
+})
+
+describe('node runtime shutdown', () => {
+  test('SIGTERM exits within 10 s even if close hangs', async () => {
+    vi.useFakeTimers()
+    try {
+      const signals = new EventEmitter()
+      const exit = vi.fn()
+      const proc = {
+        once: (sig: string, fn: () => void) => signals.once(sig, fn),
+        exit,
+      } as unknown as Pick<NodeJS.Process, 'once' | 'exit'>
+      exitOnSignals({ close: () => new Promise<void>(() => {}) }, proc)
+      signals.emit('SIGTERM')
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_FORCE_EXIT_MS - 1)
+      expect(exit).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(exit).toHaveBeenCalledWith(1)
+      expect(SHUTDOWN_FORCE_EXIT_MS).toBe(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('SIGTERM with a close that finishes exits 0', async () => {
+    const signals = new EventEmitter()
+    const exit = vi.fn()
+    const proc = {
+      once: (sig: string, fn: () => void) => signals.once(sig, fn),
+      exit,
+    } as unknown as Pick<NodeJS.Process, 'once' | 'exit'>
+    exitOnSignals({ close: async () => {} }, proc)
+    signals.emit('SIGINT')
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0))
   })
 })

@@ -1,11 +1,15 @@
 {
   "name": "@sub2api-ticket/server",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "sub2api-ticket": "bin/sub2api-ticket"
+  },
   "scripts": {
     "build": "tsup",
     "start": "node dist/node.js",
+    "cli": "node dist/cli.js",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:workers": "vitest run -c vitest.workers.config.ts",
@@ -35,6 +39,7 @@
     "tsup": "^9.0.0",
     "typescript": "6.0.3",
     "vitest": "4.1.12",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.171.0",
+    "yaml": "^2.9.1"
   }
 }

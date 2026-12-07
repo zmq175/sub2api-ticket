@@ -29,6 +29,12 @@ RUN pnpm --filter @sub2api-ticket/web build \
 
 # ---- runtime ----------------------------------------------------------------------------------
 FROM node:24-slim AS runtime
+ARG VERSION=dev
+LABEL org.opencontainers.image.source="https://github.com/zmq175/sub2api-ticket" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.title="sub2api-ticket" \
+      org.opencontainers.image.description="Support ticket center for sub2api (not an official sub2api project)"
 ENV NODE_ENV=production \
     DB_DRIVER=sqlite \
     SQLITE_PATH=/data/tickets.db \
@@ -44,6 +50,8 @@ COPY --from=build /app/packages/web/dist ./web
 # Attachments live under /data next to the database, so one volume (and its backup) covers both.
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
+COPY --from=build /app/packages/server/bin ./bin
+RUN ln -s /app/bin/sub2api-ticket /usr/local/bin/sub2api-ticket
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

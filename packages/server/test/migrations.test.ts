@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { sql } from 'kysely'
 import { afterAll, describe, expect, test } from 'vitest'
 import { migrateNode } from '../src/db/migrate'
+import { liveSchema, seedOneRowPerTable } from './fixtures/backup-seed'
 import { closeAll, dialectsUnderTest, freshDb, migrationsDir } from './helpers'
 
 const dirs: string[] = []
@@ -88,7 +89,9 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
 
     // SQLite's clock has whole-second precision.
     const before = Math.floor(Date.now() / 1000) * 1000
-    expect(await migrateNode(db, dialect, migrationsDir(dialect))).toEqual(['0005_workspace.sql'])
+    expect(await migrateNode(db, dialect, migrationsBefore(dialect, '0006'))).toEqual([
+      '0005_workspace.sql',
+    ])
     const after = Date.now()
 
     const rows = await db
@@ -176,5 +179,172 @@ describe.each(dialectsUnderTest())('migration 0005 (%s)', (d) => {
       const r = await sql<{ n: number }>`select count(*) as n from ${sql.table(t)}`.execute(db)
       expect(Number(r.rows[0]?.n)).toBe(1)
     }
+  })
+})
+
+describe.each(dialectsUnderTest())('migration 0006 (%s)', (d) => {
+  test('migration 0006 applies on top of 0005', async () => {
+    const dialect = d as 'sqlite' | 'postgres'
+    const db = await freshDb(d, { migrate: false })
+    await migrateNode(db, dialect, migrationsBefore(dialect, '0006'))
+    await seedOneRowPerTable(db)
+    expect(await migrateNode(db, dialect, migrationsDir(dialect))).toEqual(['0006_backup.sql'])
+
+    // Existing attachments are not purged.
+    const att = await db.selectFrom('attachments').select(['id', 'purgedAt']).execute()
+    expect(att).toEqual([{ id: 'seed-a', purgedAt: null }])
+    const live = await liveSchema(db, d)
+    expect(live.get('attachments')).toContain('purged_at')
+    expect(live.get('backups')).toEqual(
+      [
+        'id',
+        'status',
+        'trigger',
+        'scheduled_for',
+        'include_attachments',
+        'created_by',
+        'created_at',
+        'started_at',
+        'finished_at',
+        'as_of',
+        'app_version',
+        'schema_version',
+        'state_json',
+        'segments',
+        'size_bytes',
+        'summary_json',
+        'slice_rows',
+        'kills',
+        'clean_steps',
+        'failures',
+        'step_started_at',
+        'lease_until',
+        'error_code',
+        'error',
+        'deleted_segments',
+        'updated_at',
+      ].sort(),
+    )
+
+    const indexes =
+      dialect === 'postgres'
+        ? await sql<{ name: string }>`select indexname as name from pg_indexes
+            where schemaname = current_schema()`.execute(db)
+        : await sql<{ name: string }>`select name from sqlite_master where type = 'index'`.execute(
+            db,
+          )
+    expect(indexes.rows.map((r) => r.name)).toEqual(
+      expect.arrayContaining([
+        'backups_schedule_uq',
+        'backups_active_uq',
+        'backups_status_created_idx',
+        'rate_limits_window_idx',
+        'notification_events_created_idx',
+        'attachments_unpurged_created_idx',
+      ]),
+    )
+
+    const job = (id: string, trigger: string, scheduledFor: string | null, status = 'done') => ({
+      id,
+      status,
+      trigger,
+      scheduledFor,
+      createdBy: null,
+      createdAt: 1,
+      startedAt: null,
+      finishedAt: null,
+      asOf: null,
+      appVersion: '0.0.0',
+      schemaVersion: null,
+      stateJson: '{}',
+      summaryJson: null,
+      sliceRows: 2000,
+      stepStartedAt: null,
+      leaseUntil: null,
+      errorCode: null,
+      error: null,
+      updatedAt: 1,
+    })
+    await db
+      .insertInto('backups')
+      .values(job('b1', 'schedule', '2026-12-08', 'queued'))
+      .execute()
+    // One scheduled run per day...
+    await expect(
+      db
+        .insertInto('backups')
+        .values(job('b2', 'schedule', '2026-12-08'))
+        .execute(),
+    ).rejects.toThrow()
+    await db
+      .insertInto('backups')
+      .values(job('b3', 'schedule', '2026-12-09'))
+      .execute()
+    // ...but manual runs are not limited by the index.
+    await db
+      .insertInto('backups')
+      .values(job('b4', 'manual', null))
+      .execute()
+    await db
+      .insertInto('backups')
+      .values(job('b5', 'manual', null))
+      .execute()
+    await db
+      .insertInto('backups')
+      .values(job('b6', 'manual', '2026-12-08'))
+      .execute()
+    // One active (queued or running) job at a time; deleting and finished jobs do not count.
+    for (const [id, status] of [
+      ['b7', 'queued'],
+      ['b8', 'running'],
+    ] as const) {
+      await expect(
+        db
+          .insertInto('backups')
+          .values(job(id, 'manual', null, status))
+          .execute(),
+      ).rejects.toThrow()
+    }
+    await db
+      .insertInto('backups')
+      .values(job('b9', 'manual', null, 'deleting'))
+      .execute()
+    const rows = await db
+      .selectFrom('backups')
+      .select([
+        'id',
+        'includeAttachments',
+        'segments',
+        'sizeBytes',
+        'kills',
+        'cleanSteps',
+        'failures',
+        'deletedSegments',
+      ])
+      .orderBy('id')
+      .execute()
+    expect(rows.map((r) => r.id)).toEqual(['b1', 'b3', 'b4', 'b5', 'b6', 'b9'])
+    expect(rows[0]).toEqual({
+      id: 'b1',
+      includeAttachments: 0,
+      segments: 0,
+      sizeBytes: 0,
+      kills: 0,
+      cleanSteps: 0,
+      failures: 0,
+      deletedSegments: 0,
+    })
+    // Sizes past 2^31 fit (PG BIGINT).
+    await db
+      .updateTable('backups')
+      .set({ sizeBytes: 2 ** 40 })
+      .where('id', '=', 'b1')
+      .execute()
+    const big = await db
+      .selectFrom('backups')
+      .select('sizeBytes')
+      .where('id', '=', 'b1')
+      .executeTakeFirst()
+    expect(big?.sizeBytes).toBe(2 ** 40)
   })
 })

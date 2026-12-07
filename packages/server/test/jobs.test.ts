@@ -3,7 +3,13 @@ import { purgeOrphanAttachments } from '../src/domain/attachments'
 import { sweepRateLimits } from '../src/domain/rate-limit'
 import { parseEnv } from '../src/env'
 import { uuidv7 } from '../src/ids'
-import { jobs, jobsForCron, runScheduledJobs, startNodeScheduler } from '../src/jobs/scheduled'
+import {
+  firstTickOfHour,
+  jobs,
+  jobsForCron,
+  runScheduledJobs,
+  startNodeScheduler,
+} from '../src/jobs/scheduled'
 import { createMemoryStore } from '../src/storage/memory'
 import type { BlobStore } from '../src/storage/types'
 import {
@@ -77,13 +83,56 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const young = await seed(c, u.userId, 47)
     const old = await seed(c, u.userId, 49)
     const linked = await seed(c, u.userId, 49, u.session)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 1, failed: 0, skipped: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 1,
+      failed: 0,
+      skipped: 0,
+      storageDown: 0,
+    })
     expect(await rowExists(c, old.id)).toBe(false)
     expect(await objExists(c, old.key)).toBe(false)
     for (const a of [young, linked]) {
       expect(await rowExists(c, a.id)).toBe(true)
       expect(await objExists(c, a.key)).toBe(true)
     }
+  })
+
+  test('an orphan row pointing at a backup segment is dropped without touching storage', async () => {
+    const mem = createMemoryStore()
+    const calls: string[] = []
+    const store: BlobStore = {
+      kind: mem.kind,
+      put: (...a) => mem.put(...a),
+      get: (k) => mem.get(k),
+      check: () => mem.check(),
+      delete: async (k) => {
+        calls.push(k)
+        return mem.delete(k)
+      },
+    }
+    const c = await createTestContext({ dialect: d, storage: store })
+    const u = await loginAs(c, { id: 10, email: 'u@x.com' })
+    const old = await seed(c, u.userId, 49)
+    const segment = 'backups/0190a5c0-0000-7000-8000-000000000001/00000.part'
+    await mem.put(segment, bytes, 'application/octet-stream')
+    await c.db
+      .updateTable('attachments')
+      .set({ storageKey: segment })
+      .where('id', '=', old.id)
+      .execute()
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 0,
+      failed: 1,
+      skipped: 0,
+      storageDown: 0,
+    })
+    expect(calls).toEqual([])
+    expect(await mem.get(segment)).not.toBeNull()
+    // The row is gone, so it cannot block later purges.
+    expect(await rowExists(c, old.id)).toBe(false)
+    expect(
+      c.logs.some((l) => l.includes('non-attachment storage key') && l.includes(segment)),
+    ).toBe(true)
   })
 
   test('storage delete failure leaves no row, logs the key, counts failed', async () => {
@@ -100,7 +149,12 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
     const c = await createTestContext({ dialect: d, storage: store })
     const u = await loginAs(c, { id: 10, email: 'u@x.com' })
     const old = await seed(c, u.userId, 49)
-    expect(await purgeOrphanAttachments(c.deps)).toEqual({ deleted: 0, failed: 1, skipped: 0 })
+    expect(await purgeOrphanAttachments(c.deps)).toEqual({
+      deleted: 0,
+      failed: 1,
+      skipped: 0,
+      storageDown: 0,
+    })
     expect(await rowExists(c, old.id)).toBe(false)
     expect(
       c.logs.some((l) => l.includes('orphan blob left after purge') && l.includes(old.key)),
@@ -130,7 +184,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
         },
       },
     )
-    expect(res).toEqual({ deleted: 0, failed: 0, skipped: 1 })
+    expect(res).toEqual({ deleted: 0, failed: 0, skipped: 1, storageDown: 0 })
     expect(await objExists(c, race.key)).toBe(true)
     const row = await c.db
       .selectFrom('attachments')
@@ -149,6 +203,7 @@ describe.each(dialectsUnderTest())('orphan attachment purge (%s)', (d) => {
       deleted: 1,
       failed: 0,
       skipped: 0,
+      storageDown: 0,
     })
     expect(await rowExists(c, a.id)).toBe(false)
     expect(await rowExists(c, b.id)).toBe(true)
@@ -269,6 +324,8 @@ describe('scheduled jobs', () => {
       ['deliverOutbox', 1],
       ['purgeOrphanAttachments', 15],
       ['sweepRateLimits', 15],
+      ['purgeRetention', 5],
+      ['backupTick', 5],
     ])
   })
 
@@ -286,6 +343,8 @@ describe('scheduled jobs', () => {
       'autoResolve',
       'autoClose',
       'purgePresence',
+      'purgeRetention',
+      'backupTick',
     ])
     expect(jobsForCron('0 * * * *')).toBeNull()
   })
@@ -334,6 +393,28 @@ describe('scheduled jobs', () => {
     s.stop()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(ats).toHaveLength(3)
+  })
+
+  test('retention runs once an hour on Node: the first 5-minute tick of each hour', async () => {
+    vi.useFakeTimers()
+    const c = await createTestContext({ dialect: 'sqlite' })
+    const retentionOnly = jobs.filter((j) => j.name === 'purgeRetention')
+    // the e2e-style short interval: tick n is minute n
+    const s = startNodeScheduler(c.deps, 1000, (d, at) => runScheduledJobs(d, at, retentionOnly))
+    await vi.advanceTimersByTimeAsync(1000 * 61)
+    s.stop()
+    const runs = c.logs
+      .map((l) => JSON.parse(l) as { msg: string; data?: Record<string, unknown> })
+      .filter((r) => r.msg === 'scheduled job finished' && r.data?.job === 'purgeRetention')
+    // ticks 0, 5, …, 60 are due for a 5-minute job; only minutes 0 and 60 do the work
+    expect(runs).toHaveLength(13)
+    expect(runs.filter((r) => r.data?.skipped === 1)).toHaveLength(11)
+    expect(runs.filter((r) => 'events' in (r.data ?? {}))).toHaveLength(2)
+    // the wall-clock path: minute 0–4 of a UTC hour only
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 0))).toBe(true)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 4, 59, 999))).toBe(true)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 5))).toBe(false)
+    expect(firstTickOfHour(Date.UTC(2026, 11, 8, 3, 55))).toBe(false)
   })
 
   test('SCHEDULER_INTERVAL_MS defaults to 60000 and is bounded', () => {

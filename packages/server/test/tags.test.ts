@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'vitest'
+import { deleteTag, renameTag } from '../src/domain/tags'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
 afterAll(closeAll)
@@ -218,5 +219,22 @@ describe.each(dialectsUnderTest())('tags (%s)', (d) => {
     // the freed name can be used again
     r = await c.putTags(c.agent, t1.number, ['Api', 'payments'])
     expect(await j(r)).toEqual({ tags: ['Api', 'payments'] })
+  })
+
+  test('renameTag racing deleteTag returns 404 and writes no audit', async () => {
+    const c = await setup()
+    const t = await c.create()
+    await c.putTags(c.agent, t.number, ['Billing'])
+    const [tag] = await c.tagRows()
+    if (!tag) throw new Error('missing tag')
+    await expect(
+      renameTag(c.deps, c.admin.userId, tag.id, 'Payments', {
+        // the tag is deleted between rename's read and its write
+        afterRead: () => deleteTag(c.deps, c.admin.userId, tag.id),
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'TAG_NOT_FOUND' })
+    expect(await c.tagRows()).toEqual([])
+    expect(await c.audits('tag.rename')).toEqual([])
+    expect(await c.audits('tag.delete')).toHaveLength(1)
   })
 })

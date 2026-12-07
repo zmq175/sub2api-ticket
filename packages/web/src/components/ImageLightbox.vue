@@ -85,6 +85,7 @@ const sizeText = computed(() => {
       <span v-if="sizeText" class="text-white/70">{{ sizeText }}</span>
       <span class="text-white/70">{{ index + 1 }} / {{ items.length }}</span>
       <a
+        v-if="current.url !== null"
         :href="current.url"
         target="_blank"
         rel="noopener noreferrer"
@@ -92,6 +93,7 @@ const sizeText = computed(() => {
       >
         {{ $t('attachments.openNewTab') }}
       </a>
+      <span v-else class="ml-auto" />
       <button
         ref="closeBtn"
         type="button"
@@ -113,7 +115,12 @@ const sizeText = computed(() => {
       >
         ‹
       </button>
+      <!-- No URL: deleted by the retention policy (purgedAt set) or links unavailable. -->
+      <p v-if="current.url === null" data-test="lightbox-unavailable" class="text-sm text-white/70">
+        {{ current.purgedAt !== null ? $t('attachments.purged') : $t('attachments.unavailable') }}
+      </p>
       <img
+        v-else
         :key="current.id"
         :src="current.url"
         :alt="current.filename ?? $t('attachments.imageN', { n: index + 1 })"

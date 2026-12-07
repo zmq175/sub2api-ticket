@@ -296,7 +296,9 @@ describe('workers runtime (D1)', () => {
 
     const a = db.insertInto('counters').values({ name: 'a', value: 1 }).compile()
     const b = db.insertInto('counters').values({ name: 'b', value: 2 }).compile()
-    await atomic(db, 'd1', [a, b])
+    const miss = db.updateTable('counters').set({ value: 9 }).where('name', '=', 'none').compile()
+    // the rows each statement changed (backup write-backs check that their guard held)
+    expect(await atomic(db, 'd1', [a, b, miss])).toEqual([1, 1, 0])
     expect(
       await db.selectFrom('counters').where('name', 'in', ['a', 'b']).selectAll().execute(),
     ).toHaveLength(2)

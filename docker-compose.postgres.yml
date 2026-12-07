@@ -21,7 +21,8 @@ services:
       retries: 10
   app:
     build: .
-    image: sub2api-ticket:latest
+    # Release image (from v0.1.0); `docker compose up --build` builds this tag from source instead.
+    image: ghcr.io/zmq175/sub2api-ticket:${TICKET_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       db:
@@ -47,17 +48,18 @@ services:
 
       # Attachments default to the local disk under /data (same volume as the database). To use an
       # S3-compatible object store instead (MinIO, Cloudflare R2, Alibaba Cloud OSS, ...), uncomment
-      # and fill in the following. The bucket MUST be private: files are only served via signed URLs.
+      # the following and put the S3_* values in .env (the values after `:-` are the defaults used
+      # when .env does not set them). The bucket MUST be private: files are only served via signed URLs.
       # /healthz checks the bucket with HEAD bucket, so the access key needs s3:ListBucket (or
       # bucket-level HEAD) permission in addition to object get/put/delete.
       # STORAGE_DRIVER: s3
-      # S3_ENDPOINT: https://s3.example.com
-      # S3_BUCKET: sub2api-ticket-attachments
-      # S3_REGION: auto              # `auto` is for Cloudflare R2 only. AWS: the real region
-      #                              # (e.g. us-east-1); Alibaba Cloud OSS: e.g. oss-cn-hangzhou.
+      # S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.example.com}
+      # S3_BUCKET: ${S3_BUCKET:-sub2api-ticket-attachments}
+      # S3_REGION: ${S3_REGION:-auto}  # `auto` is for Cloudflare R2 only. AWS: the real region
+      #                                 # (e.g. us-east-1); Alibaba Cloud OSS: e.g. oss-cn-hangzhou.
       # S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
       # S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      # S3_FORCE_PATH_STYLE: "true"  # MinIO / R2: "true". Alibaba Cloud OSS: "false".
+      # S3_FORCE_PATH_STYLE: "${S3_FORCE_PATH_STYLE:-true}"  # MinIO / R2: "true". Alibaba Cloud OSS: "false".
       # Reverse proxies in front of the app must allow request bodies >= the configured max image
       # size (e.g. nginx `client_max_body_size 26m;`). Upgrading from P1: see docs/UPGRADING.md.
     volumes:

@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test, vi } from 'vitest'
 import { attachmentsByMessage } from '../src/domain/attachments'
 import { createMemoryStore } from '../src/storage/memory'
+import { isAttachmentKey } from '../src/storage/types'
 import { cat, GPS_SENTINEL, hasBytes, makeJpegWithGps, makePng } from './attachment-fixtures'
 import { closeAll, createTestContext, dialectsUnderTest, loginAs, seedCategory } from './helpers'
 
@@ -61,6 +62,8 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     const dto = await j(r)
     expect(keys).toHaveLength(1)
     expect(keys[0]).toMatch(/^att\/\d{4}\/\d{2}\/[0-9a-f-]{36}$/)
+    // The generator and the read-side check (isAttachmentKey) agree.
+    expect(isAttachmentKey(keys[0] as string)).toBe(true)
     expect(keys[0]).toContain(`att/${new Date(deps.now()).getUTCFullYear()}/`)
     const stored = await storage.get(keys[0] as string)
     const bytes = new Uint8Array(await new Response(stored?.body).arrayBuffer())
@@ -73,7 +76,7 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
       filename: 'a.jpg',
     })
     expect(dto.size).toBeLessThan(input.length)
-    expect(dto.url).toMatch(/^\/api\/files\/.+\?exp=\d+&sig=[\w-]+$/)
+    expect(dto.url).toMatch(/^\/api\/files\/.+\?exp=\d+&sig=[\w-]+&g=0$/)
     const row = await db.selectFrom('attachments').selectAll().executeTakeFirstOrThrow()
     expect(row).toMatchObject({
       id: dto.id,
@@ -423,8 +426,43 @@ describe.each(dialectsUnderTest())('attachments (%s)', (d) => {
     expect(r.status).toBe(404)
     expect((await j(r)).error.code).toBe('ATTACHMENT_NOT_FOUND')
     const { signFileUrl } = await import('../src/security/file-url')
-    const ghost = await signFileUrl(deps.env.APP_SECRET, 'nope', deps.now())
+    const ghost = await signFileUrl(deps.env.APP_SECRET, 'nope', deps.now(), 0)
     expect((await app.request(ghost.url)).status).toBe(404)
+  })
+
+  test('a row pointing at a backup segment is never served or deleted from storage', async () => {
+    const { upload, user, app, get, db, storage, logs } = await setup()
+    const segment = 'backups/0190a5c0-0000-7000-8000-000000000001/00000.part'
+    await storage.put(segment, new Uint8Array([1, 2, 3]), 'application/octet-stream')
+    const calls: string[] = []
+    const origGet = storage.get.bind(storage)
+    const origDelete = storage.delete.bind(storage)
+    storage.get = async (k) => {
+      calls.push(`get ${k}`)
+      return origGet(k)
+    }
+    storage.delete = async (k) => {
+      calls.push(`delete ${k}`)
+      return origDelete(k)
+    }
+    const a = await j(await upload(user, makePng()))
+    await db
+      .updateTable('attachments')
+      .set({ storageKey: segment })
+      .where('id', '=', a.id)
+      .execute()
+
+    for (const method of ['GET', 'HEAD']) {
+      const r = await app.request(a.url, { method })
+      expect(r.status).toBe(404)
+      if (method === 'GET') expect((await j(r)).error.code).toBe('ATTACHMENT_NOT_FOUND')
+    }
+    expect((await get(user, `/api/attachments/${a.id}`, 'DELETE')).status).toBe(204)
+    expect(calls).toEqual([])
+    expect(await origGet(segment)).not.toBeNull()
+    expect(logs.some((l) => l.includes('non-attachment storage key') && l.includes(segment))).toBe(
+      true,
+    )
   })
 
   test('delete own unlinked attachment', async () => {

@@ -527,7 +527,7 @@ describe('EmailSettingsAdmin (P4)', () => {
     if (p === '/api/admin/email/settings') return json(email)
     if (p === '/api/admin/email/notifications')
       return init?.method === 'PUT' ? json(JSON.parse(init.body as string)) : json(notif)
-    if (p === '/api/admin/links/revoke') return json({ generation: 3 })
+    if (p === '/api/admin/links/revoke') return json({ generation: 1796000000000 })
     return json({})
   }
 
@@ -562,9 +562,10 @@ describe('EmailSettingsAdmin (P4)', () => {
     await w.get('[data-test="revoke-confirm"]').trigger('click')
     await flushPromises()
     expect(callsTo(f, '/api/admin/links/revoke', 'POST')).toHaveLength(1)
-    expect(w.get('[data-test="revoke-result"]').text()).toBe(
-      tt('emailSettings.revokeDone', { n: 3 }),
-    )
+    // The generation is a clock value (max(prev + 1, now)): meaningless to an admin, not shown.
+    const result = w.get('[data-test="revoke-result"]').text()
+    expect(result).toBe(tt('emailSettings.revokeDone'))
+    expect(result).not.toContain('1796000000000')
   })
 })
 

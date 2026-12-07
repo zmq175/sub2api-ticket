@@ -1,18 +1,34 @@
 // Background jobs shared by both runtimes. Workers-safe: no Node-only imports.
 
+import { backupTick } from '../backup/job'
 import type { AppDeps } from '../deps'
 import { purgeOrphanAttachments } from '../domain/attachments'
 import { autoClose, autoResolve, slaWarnings } from '../domain/automation'
 import { coalesceNotifications, deliverOutbox } from '../domain/outbox'
 import { purgePresence } from '../domain/presence'
 import { sweepRateLimits } from '../domain/rate-limit'
+import { purgeRetention } from '../domain/retention'
 
 export interface Job {
   name: string
   /** Runs when the minute index `floor(at / 60000)` is a multiple of this. */
   everyMinutes: number
-  /** Returns counters to log. */
-  run(deps: AppDeps): Promise<Record<string, number>>
+  /**
+   * Returns counters to log. `at` is the tick's scheduled time (Workers: the cron
+   * `scheduledTime`; Node: the scheduler's tick time), for jobs that run less often than their
+   * cron (see `firstTickOfHour`).
+   */
+  run(deps: AppDeps, at: number): Promise<Record<string, number>>
+}
+
+const MINUTE = 60_000
+
+/**
+ * True on the first 5-minute tick of each UTC hour (minute 0–4 of `at`): retention runs once an
+ * hour, at no D1 cost on the other eleven ticks. A missed tick just waits for the next hour.
+ */
+export function firstTickOfHour(at: number): boolean {
+  return Math.floor(at / MINUTE) % 60 < 5
 }
 
 /**
@@ -39,6 +55,21 @@ export const jobs: Job[] = [
     everyMinutes: 15,
     run: (d) => sweepRateLimits(d.db, d.now(), 1000, d.dialect === 'd1' ? 5 : 10),
   },
+  // Data retention, once an hour (D1: ≤ 6 queries, EXPECTED_RETENTION_D1_QUERIES; ≤ 10 R2
+  // deletes; 0 queries on the other ticks).
+  {
+    name: 'purgeRetention',
+    everyMinutes: 5,
+    run: async (d, at): Promise<Record<string, number>> =>
+      firstTickOfHour(at) ? { ...(await purgeRetention(d)) } : { skipped: 1 },
+  },
+  // Last, so a step the platform kills for CPU time (Workers Free) never stops the automation
+  // run in the same invocation. D1: ≤ 13 queries (EXPECTED_BACKUP_D1_QUERIES).
+  {
+    name: 'backupTick',
+    everyMinutes: 5,
+    run: async (d) => ({ ...(await backupTick(d)) }),
+  },
 ]
 
 /** Workers cron triggers (wrangler.jsonc). Each invocation runs only its own jobs. */
@@ -58,8 +89,6 @@ export function jobsForCron(cron: string, list: Job[] = jobs): Job[] | null {
   return every === undefined ? null : list.filter((j) => j.everyMinutes === every)
 }
 
-const MINUTE = 60_000
-
 /**
  * Runs, in order, every job due at `at` (epoch ms; Workers pass the cron `scheduledTime`).
  * A failing job is logged and never stops the others.
@@ -73,15 +102,19 @@ export async function runScheduledJobs(
   await runJobs(
     deps,
     list.filter((j) => minute % j.everyMinutes === 0),
+    at,
   )
 }
 
-/** Runs the jobs one after another; a failing job is logged and never stops the others. */
-export async function runJobs(deps: AppDeps, list: Job[]): Promise<void> {
+/**
+ * Runs the jobs one after another; a failing job is logged and never stops the others. `at` is
+ * the tick's scheduled time, passed to each job.
+ */
+export async function runJobs(deps: AppDeps, list: Job[], at: number = deps.now()): Promise<void> {
   for (const job of list) {
     const started = Date.now()
     try {
-      const result = await job.run(deps)
+      const result = await job.run(deps, at)
       deps.logger.info('scheduled job finished', {
         job: job.name,
         ...result,

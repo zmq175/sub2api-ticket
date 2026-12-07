@@ -105,3 +105,13 @@ describe('P4 error codes (contract)', () => {
     expect(Object.keys(zh.errors)).toContain(code)
   })
 })
+
+describe('P5 error codes (contract)', () => {
+  it.each(['BACKUP_RUNNING', 'BACKUP_NOT_FOUND', 'BACKUP_NOT_READY', 'DOWNLOAD_LINK_INVALID'])(
+    '%s',
+    (code) => {
+      expect(Object.keys(en.errors)).toContain(code)
+      expect(Object.keys(zh.errors)).toContain(code)
+    },
+  )
+})

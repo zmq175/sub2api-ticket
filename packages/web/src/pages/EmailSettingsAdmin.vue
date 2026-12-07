@@ -226,8 +226,8 @@ async function revokeLinks() {
   revokeBusy.value = true
   revokeResult.value = null
   try {
-    const r = await api<LinksRevokeDto>('/api/admin/links/revoke', { method: 'POST' })
-    revokeResult.value = { ok: true, text: t('emailSettings.revokeDone', { n: r.generation }) }
+    await api<LinksRevokeDto>('/api/admin/links/revoke', { method: 'POST' })
+    revokeResult.value = { ok: true, text: t('emailSettings.revokeDone') }
   } catch (e) {
     revokeResult.value = { ok: false, text: errorText(e) }
   } finally {

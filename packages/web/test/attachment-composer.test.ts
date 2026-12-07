@@ -29,6 +29,7 @@ function dto(id: string): AttachmentDto {
     filename: `${id}.png`,
     url: `/api/files/${id}`,
     expiresAt: 1,
+    purgedAt: null,
   }
 }
 function png(name = 'a.png', size = 10) {

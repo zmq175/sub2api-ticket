@@ -1,4 +1,5 @@
 export * from './attachments'
+export * from './backup'
 export * from './email'
 export * from './enums'
 export * from './events'

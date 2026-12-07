@@ -78,7 +78,10 @@ describe.each(dialectsUnderTest())('unsubscribe (%s)', (d) => {
   test('tampered unsubscribe token rejected', async () => {
     const c = await setup()
     const t = await signUnsubscribe(secret(c), c.user.userId, 'replies')
-    const forged = `${t.slice(0, -2)}${t.endsWith('A') ? 'B' : 'A'}${t.slice(-1)}`
+    // Replace the second-to-last character with one that differs from it (deciding by the last
+    // character left the token unchanged whenever the second-to-last already matched).
+    const forged = `${t.slice(0, -2)}${t.at(-2) === 'A' ? 'B' : 'A'}${t.slice(-1)}`
+    expect(forged).not.toBe(t)
     for (const bad of [forged, '', 'x'.repeat(600)]) {
       const r = await apiUnsub(c, bad)
       expect(r.status).toBe(403)

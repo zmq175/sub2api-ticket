@@ -14,7 +14,8 @@ const boolFlag = (dflt: 'true' | 'false') =>
 
 const emptyToUndef = (v: unknown) => (v === '' ? undefined : v)
 
-const schema = z.object({
+/** Field-by-field rules; `parseEnv` adds the cross-field checks. The CLI reuses single fields. */
+export const envSchema = z.object({
   SUB2API_BASE_URL: httpUrl.transform((s) => s.replace(/\/+$/, '')),
   PUBLIC_URL: httpUrl,
   APP_SECRET: z.string().min(32),
@@ -59,10 +60,10 @@ const S3_REQUIRED = [
   'S3_SECRET_ACCESS_KEY',
 ] as const
 
-export type Env = z.infer<typeof schema>
+export type Env = z.infer<typeof envSchema>
 
 export function parseEnv(raw: Record<string, string | undefined>): Env {
-  const r = schema.safeParse(raw)
+  const r = envSchema.safeParse(raw)
   const fields = r.success
     ? []
     : [...new Set(r.error.issues.map((i) => String(i.path[0] ?? '(env)')))]
